@@ -167,6 +167,7 @@ class SceneProgramTests(unittest.TestCase):
         output_start = min(a["t"] for a in aligned if owner(a) == "b")
         link_start = min(a["t"] for a in aligned if owner(a).startswith("link:"))
         self.assertGreaterEqual(link_start, output_start)
+        self.assertLess(min(a["t"] for a in aligned), 0.5)   # never an empty opening
 
     def test_fallback_plan_from_contract(self):
         from visual_quality import semantic_fallback_plan

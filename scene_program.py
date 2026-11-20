@@ -2165,8 +2165,11 @@ class _Timeline:
                 cursor = bi
             beat = ids[bi] if bi is not None and ids else ""
             groups += 1
+            # the opening object appears with the first word, so the picture
+            # is never empty while the voice already speaks
+            words = [] if n_ == 0 else ev["words"]
             for eid, kind, d, o, fx in ev["anims"]:
-                self.c.animate(eid, kind, d, beat, f"g{groups}", o, ev["words"], fx)
+                self.c.animate(eid, kind, d, beat, f"g{groups}", o, words, fx)
         return self.events
 
 
