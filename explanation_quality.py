@@ -8,6 +8,7 @@ or audience-name lookup tables.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Dict, Iterable, List
 
 
@@ -442,7 +443,9 @@ def _anchor_tokens(value: str) -> List[str]:
     # hyphen, en dash and minus. They are visually equivalent separators for
     # anchors such as "in-transit" and must not create false missing-anchor
     # retries.
-    normalized = str(value).casefold().translate(str.maketrans({
+    # Typography is not meaning: on-screen "CO₂" must match the contract's
+    # "CO2", so sub/superscripts are compatibility-folded before matching.
+    normalized = unicodedata.normalize("NFKC", str(value)).casefold().translate(str.maketrans({
         "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-",
         "\u2014": "-", "\u2212": "-",
     }))

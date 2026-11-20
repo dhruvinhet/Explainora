@@ -3333,7 +3333,13 @@ def _sanitize_text_content(value: Any) -> str:
     collapse stray whitespace; keep real punctuation and parentheses that are
     part of the explanation (e.g. \"(LLM)\", \"(APIs, browsers)\").
     """
-    text = unicodedata.normalize("NFKC", str(value))
+    # Compatibility-fold (fullwidth forms, ligatures) but keep real sub- and
+    # superscripts: NFKC turned H₂O into H2O and x² into x2 on screen.
+    text = unicodedata.normalize("NFC", "".join(
+        ch if unicodedata.decomposition(ch).startswith(("<sub>", "<super>"))
+        else unicodedata.normalize("NFKC", ch)
+        for ch in str(value)
+    ))
     # JSON models sometimes emit a literal backslash-n. Treat it as authored
     # line structure instead of drawing "\\n" on the canvas.
     text = text.replace("\\n", "\n")

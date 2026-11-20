@@ -123,3 +123,22 @@ def test_dense_storyboard_stays_inside_the_element_budget() -> None:
     plan = build_storyboard_scene(raw)
     assert len(plan["elements"]) <= visual_engine.MAX_ELEMENTS
     assert visual_engine.normalize_visual_plan(plan)["elements"]
+
+
+def test_chemical_formulas_get_real_subscripts_but_names_do_not() -> None:
+    from storyboard_engine import rich_text
+
+    assert rich_text("CO2 and O2") == "CO₂ and O₂"
+    assert rich_text("C6H12O6") == "C₆H₁₂O₆"
+    assert rich_text("H_2O") == "H₂O"
+    for name in ("F1", "V8", "MP3", "B2B", "NADPH", "DNA"):
+        assert rich_text(name) == name
+
+
+def test_rendered_text_keeps_subscripts_and_gate_matches_them() -> None:
+    import explanation_quality
+    import visual_engine
+
+    assert visual_engine._sanitize_text_content("CO₂ and x²") == "CO₂ and x²"
+    assert visual_engine._sanitize_text_content("ＡＢＣ") == "ABC"
+    assert explanation_quality._anchor_tokens("CO₂") == explanation_quality._anchor_tokens("CO2")

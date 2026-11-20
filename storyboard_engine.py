@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -89,14 +90,42 @@ def _script(body: str, table: Dict[int, int]) -> Optional[str]:
     return converted
 
 
-def rich_text(value: Any) -> str:
-    """Render explicit notation: H_2O -> H₂O, x^2 -> x², e^{n+1} -> eⁿ⁺¹.
+_ELEMENTS = set(
+    "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn "
+    "Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce "
+    "Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn "
+    "Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr".split()
+)
+_DIATOMIC = {"H2", "N2", "O2", "O3", "Cl2", "F2"}
 
-    Only explicit ``_`` / ``^`` markup is converted (never bare "CO2", which
-    could be a product name), and only into real Unicode sub/superscripts so
-    the result renders in every font and rasterizer.
+
+def _chemical_formula(match: re.Match) -> str:
+    """CO2 -> CO₂, C6H12O6 -> C₆H₁₂O₆ for tokens that are element formulas.
+
+    A token qualifies only when it is entirely element symbols with counts
+    and has at least two distinct elements (or is a common gas such as O2),
+    so names like "F1", "V8", "B2B" or "MP3" are never touched.
+    """
+    token = match.group(0)
+    parts = re.findall(r"([A-Z][a-z]?)(\d*)", token)
+    if "".join(symbol + count for symbol, count in parts) != token:
+        return token
+    if not any(count for _, count in parts) or any(symbol not in _ELEMENTS for symbol, _ in parts):
+        return token
+    if len({symbol for symbol, _ in parts}) < 2 and token not in _DIATOMIC:
+        return token
+    return "".join(symbol + _script(count, _SUB) if count else symbol for symbol, count in parts)
+
+
+def rich_text(value: Any) -> str:
+    """Render notation: H_2O -> H₂O, x^2 -> x², e^{n+1} -> eⁿ⁺¹, CO2 -> CO₂.
+
+    Explicit ``_`` / ``^`` markup is converted, plus bare tokens that are
+    chemical formulas (see _chemical_formula). Output uses real Unicode
+    sub/superscripts so it renders in every font and rasterizer.
     """
     text = str(value or "")
+    text = re.sub(r"(?<![A-Za-z0-9_^])(?:[A-Z][a-z]?\d*){1,8}(?![A-Za-z0-9_^{])", _chemical_formula, text)
 
     def sub(match: re.Match) -> str:
         body = match.group(1) if match.group(1) is not None else match.group(2)
@@ -113,21 +142,147 @@ def rich_text(value: Any) -> str:
     return re.sub(r"(?<=\d)\s*\*\s*(?=\d)", " × ", text)
 
 
+_INTER_ADVANCE = {  # em advances measured from Inter (opsz 14), regular / bold
+    ' ': (0.281, 0.237),
+    '!': (0.288, 0.338),
+    '"': (0.466, 0.552),
+    '#': (0.633, 0.649),
+    '$': (0.642, 0.655),
+    '%': (0.982, 1.016),
+    '&': (0.644, 0.672),
+    "'": (0.3, 0.339),
+    '(': (0.365, 0.377),
+    ')': (0.365, 0.377),
+    '*': (0.501, 0.559),
+    '+': (0.662, 0.679),
+    ',': (0.288, 0.334),
+    '-': (0.46, 0.468),
+    '.': (0.288, 0.334),
+    '/': (0.36, 0.388),
+    '0': (0.631, 0.674),
+    '1': (0.407, 0.431),
+    '2': (0.61, 0.63),
+    '3': (0.618, 0.646),
+    '4': (0.646, 0.676),
+    '5': (0.593, 0.622),
+    '6': (0.62, 0.649),
+    '7': (0.566, 0.582),
+    '8': (0.619, 0.651),
+    '9': (0.62, 0.649),
+    ':': (0.288, 0.334),
+    ';': (0.302, 0.343),
+    '<': (0.662, 0.679),
+    '=': (0.662, 0.679),
+    '>': (0.662, 0.679),
+    '?': (0.511, 0.56),
+    '@': (0.966, 1.016),
+    'A': (0.69, 0.747),
+    'B': (0.654, 0.662),
+    'C': (0.73, 0.74),
+    'D': (0.722, 0.722),
+    'E': (0.601, 0.607),
+    'F': (0.59, 0.587),
+    'G': (0.746, 0.75),
+    'H': (0.743, 0.747),
+    'I': (0.269, 0.281),
+    'J': (0.571, 0.584),
+    'K': (0.672, 0.719),
+    'L': (0.565, 0.565),
+    'M': (0.903, 0.932),
+    'N': (0.753, 0.762),
+    'O': (0.765, 0.771),
+    'P': (0.639, 0.648),
+    'Q': (0.765, 0.777),
+    'R': (0.644, 0.657),
+    'S': (0.642, 0.655),
+    'T': (0.646, 0.667),
+    'U': (0.744, 0.732),
+    'V': (0.69, 0.747),
+    'W': (0.985, 1.038),
+    'X': (0.682, 0.738),
+    'Y': (0.679, 0.731),
+    'Z': (0.629, 0.664),
+    '[': (0.365, 0.377),
+    '\\': (0.36, 0.388),
+    ']': (0.365, 0.377),
+    '^': (0.471, 0.487),
+    '_': (0.456, 0.476),
+    '`': (0.323, 0.365),
+    'a': (0.562, 0.581),
+    'b': (0.612, 0.63),
+    'c': (0.571, 0.588),
+    'd': (0.612, 0.63),
+    'e': (0.583, 0.596),
+    'f': (0.37, 0.398),
+    'g': (0.613, 0.632),
+    'h': (0.591, 0.623),
+    'i': (0.242, 0.271),
+    'j': (0.242, 0.271),
+    'k': (0.549, 0.58),
+    'l': (0.242, 0.271),
+    'm': (0.876, 0.913),
+    'n': (0.591, 0.623),
+    'o': (0.6, 0.613),
+    'p': (0.612, 0.63),
+    'q': (0.612, 0.63),
+    'r': (0.376, 0.407),
+    's': (0.528, 0.56),
+    't': (0.327, 0.366),
+    'u': (0.591, 0.623),
+    'v': (0.562, 0.6),
+    'w': (0.818, 0.85),
+    'x': (0.546, 0.58),
+    'y': (0.562, 0.602),
+    'z': (0.552, 0.573),
+    '{': (0.426, 0.469),
+    '|': (0.333, 0.372),
+    '}': (0.426, 0.469),
+    '~': (0.662, 0.679),
+    '₀': (0.459, 0.496),
+    '₁': (0.304, 0.333),
+    '₂': (0.442, 0.46),
+    '₃': (0.446, 0.472),
+    '₄': (0.46, 0.487),
+    '₅': (0.44, 0.474),
+    '₆': (0.444, 0.475),
+    '₇': (0.406, 0.424),
+    '₈': (0.45, 0.481),
+    '₉': (0.444, 0.475),
+    '⁰': (0.459, 0.496),
+    '¹': (0.304, 0.333),
+    '²': (0.442, 0.46),
+    '³': (0.446, 0.472),
+    '⁴': (0.46, 0.487),
+    '⁵': (0.44, 0.474),
+    '⁶': (0.444, 0.475),
+    '⁷': (0.406, 0.424),
+    '⁸': (0.45, 0.481),
+    '⁹': (0.444, 0.475),
+    'ⁿ': (0.435, 0.462),
+    'ᵗ': (0.245, 0.275),
+    '⁺': (0.429, 0.47),
+    '⁻': (0.429, 0.471),
+    '→': (0.954, 0.954),
+    '←': (0.954, 0.954),
+    '≤': (0.662, 0.679),
+    '≥': (0.662, 0.679),
+    '≠': (0.662, 0.679),
+    '×': (0.662, 0.679),
+    '•': (0.562, 0.474),
+    '–': (0.5, 0.5),
+    '—': (1.0, 1.0),
+    '’': (0.261, 0.311),
+    '“': (0.44, 0.54),
+    '”': (0.44, 0.532),
+    '…': (0.864, 1.002),
+    '°': (0.456, 0.459),
+}
+
+
 def text_width(text: str, size: float, bold: bool = False) -> float:
-    """Approximate rendered width for Inter (proportional estimate)."""
-    width = 0.0
-    for ch in str(text):
-        if ch in "il.,:;'|!":
-            width += 0.28
-        elif ch in "mwMW":
-            width += 0.86
-        elif ch == " ":
-            width += 0.28
-        elif ch.isupper() or ch.isdigit():
-            width += 0.66
-        else:
-            width += 0.55
-    return width * size * (1.06 if bold else 1.0)
+    """Rendered width in Inter from measured per-character advances."""
+    column = 1 if bold else 0
+    return size * sum(_INTER_ADVANCE.get(ch, (0.6, 0.63))[column] for ch in str(text))
 
 
 def fit_lines(text: str, size: float, max_width: float, max_lines: int,
@@ -987,7 +1142,9 @@ def _layout_equation(scene: _Scene, board: Dict[str, Any], top: float, bottom: f
     eq_y = top + 92
     panel = scene.card("equation_panel", left - 40, eq_y - size - 20, width + 80, size + 56,
                        fill="#FFFFFF", rx=24)
-    eq = scene.text("equation", CANVAS_WIDTH / 2, eq_y, [equation], size, INK, "700",
+    # Left-anchored at the measured start so term markers line up with
+    # their symbols (offsets are measured from the same left edge).
+    eq = scene.text("equation", left, eq_y, [equation], size, INK, "700", "left",
                     refs=board["items"][0].get("semantic_refs"))
     beat0 = (terms[0]["beat"] if terms else board["items"][0]["beat"])
     scene.reveal(panel + [eq], beat0, "equation", _anchor_words(equation), kind="fade")
@@ -995,14 +1152,19 @@ def _layout_equation(scene: _Scene, board: Dict[str, Any], top: float, bottom: f
         return
     n = len(terms)
     card_w = min(250.0, (CANVAS_WIDTH - 2 * MARGIN - 24 * (n - 1)) / n)
-    card_h = min(170.0, bottom - (eq_y + 120))
+    card_h = min(136.0, bottom - (eq_y + 120))
     total = card_w * n + 24 * (n - 1)
     y = bottom - card_h
     used: List[Tuple[float, float]] = []
     for index, item in enumerate(terms):
         accent, tint = _accent(index)
         symbol = item["label"]
-        position = equation.find(symbol)
+        # Match on the compatibility-folded formula so a term "t" finds its
+        # superscript "ᵗ" (each folded character keeps its index).
+        folded = "".join(
+            (unicodedata.normalize("NFKC", ch) or ch)[:1] for ch in equation
+        )
+        position = folded.find(unicodedata.normalize("NFKC", symbol))
         if position >= 0:
             sx = left + text_width(equation[:position], size, True)
             sw = max(14.0, text_width(symbol, size, True))
