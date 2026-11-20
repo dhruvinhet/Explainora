@@ -2764,12 +2764,15 @@ def _compute_layout_transform(elements: List[Dict[str, Any]]) -> Dict[str, float
     available_w = CANVAS_WIDTH - 2 * CANVAS_MARGIN
     available_h = CANVAS_HEIGHT - 2 * CANVAS_MARGIN
 
-    scale = min(1.0, available_w / content_w, available_h / content_h)
-
-    # Also scale up very tiny plans a little, but never beyond 1.18 so icons/text
-    # do not become comically large.
-    if content_w < available_w * 0.45 and content_h < available_h * 0.45:
-        scale = min(1.18, available_w / content_w, available_h / content_h)
+    # One framing rule: fit the composition to the safe area. Large plans are
+    # shrunk; small plans are enlarged up to FOREGROUND_MAX_SCALE_BOOST so the
+    # explanation is readable at video scale. (Baseline frames showed most
+    # scenes using 10-40% of the frame: the old enlargement only applied
+    # below 45% span and capped at 1.18, and the separate "autoframe" pass
+    # could never run because it required a background element that this
+    # path excludes.)
+    maximum_upscale = max(1.0, min(1.6, float(os.environ.get("FOREGROUND_MAX_SCALE_BOOST", "1.5"))))
+    scale = min(maximum_upscale, available_w / content_w, available_h / content_h)
 
     scaled_w = content_w * scale
     scaled_h = content_h * scale
@@ -2789,70 +2792,6 @@ def _compute_layout_transform(elements: List[Dict[str, Any]]) -> Dict[str, float
         "source_max_x": float(max_x),
         "source_max_y": float(max_y),
     }
-
-
-def _foreground_autoframe(
-    elements: List[Dict[str, Any]], layout: Dict[str, float]
-) -> Tuple[Dict[str, float], Dict[str, Any]]:
-    foreground = foreground_plan_bounds_raw({"elements": elements})
-    background_count = sum(_background_element(element) for element in elements)
-    diagnostic: Dict[str, Any] = {
-        "background_element_count": int(background_count),
-        "auto_framed": False,
-        "scale_boost": 1.0,
-    }
-    if not foreground:
-        diagnostic["reason"] = "foreground_bounds_unavailable"
-        return layout, diagnostic
-
-    x1, y1, x2, y2 = foreground
-    width, height = max(1.0, x2 - x1), max(1.0, y2 - y1)
-    base_scale = float(layout.get("scale", 1.0))
-    horizontal_ratio = width * base_scale / CANVAS_WIDTH
-    vertical_ratio = height * base_scale / CANVAS_HEIGHT
-    area_ratio = horizontal_ratio * vertical_ratio
-    diagnostic.update({
-        "bounds_raw": {"x": x1, "y": y1, "width": width, "height": height},
-        "area_ratio_before_autoframe": round(area_ratio, 6),
-        "horizontal_span_ratio_before_autoframe": round(horizontal_ratio, 6),
-        "vertical_span_ratio_before_autoframe": round(vertical_ratio, 6),
-    })
-
-    enabled = os.environ.get("FOREGROUND_AUTOFRAME_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
-    # Video-scale readability depends on occupied area, not merely touching
-    # distant points. A wide but shallow/scattered plan can still be visibly
-    # tiny, so allow safe enlargement up to a 30% foreground-area threshold.
-    sparse = area_ratio < 0.30 and max(horizontal_ratio, vertical_ratio) < 0.82
-    if not enabled or not background_count or not sparse:
-        diagnostic["reason"] = "not_sparse_or_no_background"
-        return layout, diagnostic
-
-    maximum_boost = max(1.0, min(1.5, float(os.environ.get("FOREGROUND_MAX_SCALE_BOOST", "1.35"))))
-    desired_boost = min(maximum_boost, max(1.0, math.sqrt(0.38 / max(0.01, area_ratio))))
-    new_scale = min(
-        base_scale * desired_boost,
-        (CANVAS_WIDTH - 2 * CANVAS_MARGIN) / width,
-        (CANVAS_HEIGHT - 2 * CANVAS_MARGIN) / height,
-    )
-    if new_scale <= base_scale * 1.03:
-        diagnostic["reason"] = "insufficient_safe_scale_gain"
-        return layout, diagnostic
-
-    center_x, center_y = (x1 + x2) / 2, (y1 + y2) / 2
-    framed = dict(layout)
-    framed.update({
-        "scale": float(new_scale),
-        "translate_x": float(CANVAS_WIDTH / 2 - center_x * new_scale),
-        "translate_y": float(CANVAS_HEIGHT / 2 - center_y * new_scale),
-        "auto_framed": True,
-    })
-    diagnostic.update({
-        "auto_framed": True,
-        "scale_boost": round(new_scale / base_scale, 6),
-        "reason": "sparse_foreground_enlarged",
-        "area_ratio_after_autoframe": round(width * height * new_scale * new_scale / (CANVAS_WIDTH * CANVAS_HEIGHT), 6),
-    })
-    return framed, diagnostic
 
 
 def normalize_visual_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
@@ -2896,7 +2835,13 @@ def normalize_visual_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
                 "width": bounds[2] - bounds[0], "height": bounds[3] - bounds[1],
             }
     else:
-        layout, foreground = _foreground_autoframe(elements, layout)
+        scale = float(layout.get("scale", 1.0))
+        foreground = {
+            "background_element_count": 0,
+            "auto_framed": scale > 1.03,
+            "scale_boost": round(max(1.0, scale), 6),
+            "reason": "fit_to_safe_area",
+        }
     text_elements = [element for element in elements if element.get("type") == "text"]
     effective_sizes = [
         float(element.get("font_size", 18)) * float(layout.get("scale", 1.0))

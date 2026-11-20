@@ -78,7 +78,7 @@ def test_hybrid_mode_is_wired_as_default_quality_path() -> None:
     assert '"continuity_base_unavailable_scene_ids"' in report_source
     director_source = (ROOT / "director.py").read_text(encoding="utf-8")
     assert "group not in known_visual_groups" in director_source
-    assert "FOREGROUND_AUTOFRAME_ENABLED" in visual_source
+    assert "fit_to_safe_area" in visual_source
 
 
 def test_post_continuity_repair_separates_overlapping_general_labels() -> None:

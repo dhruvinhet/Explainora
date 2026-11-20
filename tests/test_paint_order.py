@@ -78,3 +78,17 @@ def test_emoji_are_removed_from_rendered_text():
     ]})
     texts = {element["id"]: element["text"] for element in elements if element["type"] == "text"}
     assert texts == {"light": "Light", "eq": "A \u2192 B \u2713"}
+
+
+def test_small_composition_is_enlarged_for_video_scale(monkeypatch):
+    from visual_engine import _compute_layout_transform
+
+    monkeypatch.delenv("FOREGROUND_MAX_SCALE_BOOST", raising=False)
+    # A 600x300 composition (about 20% of the frame) used to stay at 1.0x.
+    elements = [
+        {"type": "rect", "id": "a", "x": 300, "y": 200, "width": 600, "height": 300, "layer": 2},
+    ]
+    layout = _compute_layout_transform(elements)
+    assert 1.4 <= layout["scale"] <= 1.5
+    monkeypatch.setenv("FOREGROUND_MAX_SCALE_BOOST", "1.2")
+    assert _compute_layout_transform(elements)["scale"] == 1.2
