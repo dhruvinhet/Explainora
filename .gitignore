@@ -48,3 +48,7 @@ logs/
 # ArchitectIQ graph cache
 .architectiq/
 supabase/.temp/
+
+# Narrator model files (scripts/download_kokoro.sh)
+models/
+LOG
