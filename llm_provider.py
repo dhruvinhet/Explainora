@@ -470,6 +470,9 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
     import time as _time
 
     stage = str(kwargs.pop("_stage", "llm"))
+    # The un-fitted completion budget: Groq calls are shrunk to fit its 8k
+    # TPM, but an overflow provider has no such cap and must get the real one.
+    requested_max_tokens = kwargs.pop("_requested_max_tokens", None)
     job_id = kwargs.pop("_job_id", None)
     request_payload = {
         "messages": kwargs.get("messages", []),
@@ -521,6 +524,8 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                         f"sending this call to {overflow_config.provider}"
                     )
                     moved = _overflow_kwargs(kwargs, overflow_config)
+                    if requested_max_tokens:
+                        moved["max_tokens"] = max(int(moved.get("max_tokens") or 0), int(requested_max_tokens))
                     moved["_stage"] = stage
                     moved["_job_id"] = job_id
                     try:

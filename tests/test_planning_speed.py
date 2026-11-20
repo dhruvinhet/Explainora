@@ -107,8 +107,11 @@ def test_saturated_groq_pool_overflows_instead_of_waiting(monkeypatch):
     llm_provider.pooled_create(None, groq, {
         "model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": "hi"}],
         "max_tokens": 100, "extra_body": {"reasoning_effort": "low", "include_reasoning": False},
+        "_requested_max_tokens": 8000,
     })
     assert slept == []
+    # Groq's TPM-fitted cap must not follow the call to an uncapped provider.
+    assert sent["max_tokens"] == 8000 and "_requested_max_tokens" not in sent
     assert sent["extra_body"]["reasoning"] == {"effort": "low", "exclude": True}
     assert sent["extra_body"]["provider"] == {"sort": "throughput"}
     assert "include_reasoning" not in sent["extra_body"]

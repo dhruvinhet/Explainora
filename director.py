@@ -1274,6 +1274,7 @@ def _director_request_kwargs(
         "_stage": stage,
         "_job_id": job_id,
     }
+    kwargs["_requested_max_tokens"] = max_tokens
     kwargs["max_tokens"] = fit_completion_token_budget(
         config, kwargs["messages"], max_tokens,
     )
