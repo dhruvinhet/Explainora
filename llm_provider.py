@@ -188,7 +188,12 @@ def estimate_message_tokens(messages) -> int:
             characters += len(content)
         else:
             characters += len(str(content))
-    return 64 + (16 * len(messages)) + math.ceil(characters / 3.0)
+    # Measured on this app's JSON-heavy prompts: ~4.4 characters per token
+    # (gpt-oss tokenizer). 3.6 keeps a ~20% safety margin; the previous 3.0
+    # over-reserved ~65%, so a key that could serve two planner calls a
+    # minute appeared full after one and scenes waited for capacity.
+    chars_per_token = max(2.5, float(os.environ.get("TOKEN_ESTIMATE_CHARS_PER_TOKEN", "3.6")))
+    return 64 + (16 * len(messages)) + math.ceil(characters / chars_per_token)
 
 
 def fit_completion_token_budget(

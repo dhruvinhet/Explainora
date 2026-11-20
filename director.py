@@ -138,6 +138,18 @@ CORE RULE: duration defines teaching capacity while the user's question defines 
   when a concrete demonstration genuinely requires them, but they must be declared in
   semantic_contract.example_literals and clearly framed by example_context as hypothetical.
   Keep one consistent example across scenes. Never use this exception for empirical statistics.
+- Scientific accuracy is checked once, here. Use your subject knowledge: name the real mechanism
+  (for example, the sky is blue because air molecules scatter short wavelengths more strongly -
+  Rayleigh scattering - not because of reflection from the ocean or refraction as in a prism).
+  An analogy must preserve the causal mechanism and state its limitation; never substitute a
+  different mechanism to make an analogy work. Do not describe motion, inertia, tendency,
+  probability, absence, or a reference-frame effect as a force. Do not attach a time such as
+  "a few seconds" to an outcome unless the source establishes it. Prefer "contributes to" over
+  "causes" or "defines" when one factor is not the whole explanation.
+- Write for the ear: every sentence is complete and at most 25 words; never chain four or more
+  comma-separated items in one sentence; do not repeat the same content word three times in a
+  beat. Each visual_action must reuse the key nouns of its own narration so it depicts exactly
+  that spoken claim.
 
 Return strict JSON only.
 """.strip()
@@ -868,9 +880,14 @@ def _has_conceptual_category_conflict(value: str) -> bool:
 
 
 def _pedagogical_quality_violations(
-    plan: Dict[str, Any], *, include_review_triggers: bool = True
+    plan: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    """Find topic-independent script defects before TTS makes them expensive."""
+    """Find topic-independent script defects before TTS makes them expensive.
+
+    Only structural or conceptual defects count. Ordinary words such as
+    "causes", "better" or "increases" used to trigger a full LLM review on
+    almost every plan; accuracy rules now live in DIRECTOR_SYSTEM_PROMPT.
+    """
     violations: List[Dict[str, Any]] = []
     for scene in plan.get("scenes", []):
         if not isinstance(scene, dict):
@@ -898,24 +915,6 @@ def _pedagogical_quality_violations(
             ]
             if sentence_lengths and max(sentence_lengths) > 28:
                 reasons.append("run_on_sentence")
-            if include_review_triggers and re.search(
-                r"\b(?:overfits?|underfits?|accuracy|faster|slower|better|worse|"
-                r"improves?|decreases?|increases?|similar|causes?|drives?|creates?|"
-                r"defines?|influences?|affects?|results?\s+in|leads?\s+to|"
-                r"balances?|matches?|equals?|opposes?|cancels?)\b",
-                narration,
-                flags=re.I,
-            ):
-                # These may be valid, but they express an outcome/comparison
-                # that deserves the bounded source-and-model review below.
-                reasons.append("outcome_claim_requires_integrity_review")
-            if include_review_triggers and re.search(
-                r"\b(?:a\s+)?(?:few|several|many)\s+"
-                r"(?:milliseconds?|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b",
-                narration,
-                flags=re.I,
-            ):
-                reasons.append("timing_claim_requires_integrity_review")
             if narration.count(",") >= 4:
                 reasons.append("dense_spoken_list")
             if _has_conceptual_category_conflict(
@@ -1012,9 +1011,7 @@ def _review_pedagogical_integrity(
                 ):
                     if field in replacement:
                         scene[field] = deepcopy(replacement[field])
-        remaining = _pedagogical_quality_violations(
-            candidate, include_review_triggers=False
-        )
+        remaining = _pedagogical_quality_violations(candidate)
         if remaining:
             raise ValueError(f"Pedagogical review left structural defects: {remaining[:6]}")
 
@@ -1056,6 +1053,9 @@ def _review_pedagogical_integrity(
             stage="director_pedagogical_review",
             job_id=job_id,
             response_validator=validate_review,
+            # One attempt: a review that still leaves defects is replaced by
+            # the deterministic repair below instead of two more full calls.
+            max_attempts=1,
         )
         replacements = {
             int(row.get("id", 0) or 0): row
@@ -1072,9 +1072,7 @@ def _review_pedagogical_integrity(
             ):
                 if field in replacement:
                     scene[field] = deepcopy(replacement[field])
-        remaining = _pedagogical_quality_violations(
-            result, include_review_triggers=False
-        )
+        remaining = _pedagogical_quality_violations(result)
         if remaining:
             raise ValueError(f"Review left pedagogical violations: {remaining[:6]}")
         return result, {
@@ -1131,9 +1129,7 @@ def _review_pedagogical_integrity(
                 for row in rows if isinstance(row, dict)
                 and str(row.get("visual_action", "")).strip()
             )
-        remaining = _pedagogical_quality_violations(
-            result, include_review_triggers=False
-        )
+        remaining = _pedagogical_quality_violations(result)
         return result, {
             "status": "repaired_local" if not remaining else "review_failed",
             "violations": violations, "remaining": remaining,
@@ -3331,10 +3327,7 @@ def create_video_plan(
     # compiled narration and visual contracts one last time before rendering.
     final_conceptual_violations = [
         item for item in _pedagogical_quality_violations(compiled)
-        if (
-            "conceptual_category_conflict" in item.get("reasons", [])
-            or "timing_claim_requires_integrity_review" in item.get("reasons", [])
-        )
+        if "conceptual_category_conflict" in item.get("reasons", [])
     ]
     if final_conceptual_violations:
         reviewed, final_pedagogical_review = _review_pedagogical_integrity(

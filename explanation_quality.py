@@ -452,6 +452,12 @@ def _anchor_tokens(value: str) -> List[str]:
 _EVIDENCE_STOPWORDS = {
     "a", "an", "the", "and", "or", "of", "to", "with", "from", "in",
     "on", "at", "by", "for", "is", "are", "was", "were", "be", "due",
+    # Presentation words name HOW something is drawn, not WHAT must be seen.
+    # The director often writes entities such as "B-cell icon" or "discarded
+    # half shading"; requiring the literal word "icon"/"shading" in visible
+    # text rejected correct visuals and cost a full planner retry.
+    "icon", "icons", "shading", "shaded", "highlight", "highlighted",
+    "diagram", "illustration", "graphic", "visual", "depiction",
 }
 
 
