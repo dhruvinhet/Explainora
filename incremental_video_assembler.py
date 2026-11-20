@@ -195,7 +195,7 @@ class IncrementalVideoAssembler:
                  "-i", str(p),
                  "-vf", f"fps={target_fps:.6f}",
                  "-r", str(target_fps),
-                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
+                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p",
                  "-c:a", "copy",
                  str(out)],
                 check=True, timeout=120,

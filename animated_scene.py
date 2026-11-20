@@ -1123,7 +1123,10 @@ def render_animated_segment(
         subprocess.run(
             [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
              "-f", "concat", "-safe", "0", "-i", str(list_file),
-             "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast",
+             "-vf", vf + ",format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast",
+             # fade/drawtext renegotiate formats; pin 4:2:0 so every player
+             # (Safari, phones, Telegram) decodes the final MP4
+             "-pix_fmt", "yuv420p",
              "-crf", "26", "-r", str(fps), "-an", str(video_only)],
             check=True, timeout=120,
         )

@@ -318,6 +318,7 @@ def render_scene_video(
         "-map", "[v]", "-map", "[a]",
         "-c:v", "libx264",
         "-preset", "medium",
+        "-pix_fmt", "yuv420p",
         "-crf", str(VIDEO_CRF),
         "-r", str(VIDEO_FPS),
         "-c:a", "aac",
@@ -379,7 +380,7 @@ def render_scene_video_sequence(
         FFMPEG_BIN, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
         "-i", str(audio_path), "-t", f"{total:.6f}", "-filter_complex",
         f"[0:v]{vf}[v];[1:a]loudnorm=I=-16:TP=-1.5:LRA=7[a]", "-map", "[v]", "-map", "[a]",
-        "-c:v", "libx264", "-preset", "medium", "-crf", str(VIDEO_CRF),
+        "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-crf", str(VIDEO_CRF),
         "-r", str(VIDEO_FPS), "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
         "-ac", "1", "-shortest", str(output_mp4),
     ]

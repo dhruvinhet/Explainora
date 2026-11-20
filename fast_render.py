@@ -283,6 +283,7 @@ def render_scene_video_fast(
         "-map", "[v]", "-map", "[a]",
         "-c:v", "libx264",
         "-preset", PRESET,
+        "-pix_fmt", "yuv420p",
         "-crf", str(CRF),
         "-r", str(SCENE_FPS),
         "-c:a", "aac",
