@@ -33,6 +33,7 @@ Token budget
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -48,7 +49,9 @@ from typing import Any, Dict, List, Optional, Tuple
 MAX_ANIMATIONS_PER_SCENE = int(
     __import__("os").environ.get("MAX_ANIMATIONS_PER_SCENE", "16")
 )
-ANIM_SCENE_FPS = int(__import__("os").environ.get("ANIM_SCENE_FPS", "12"))
+# One frame rate for every segment (stream-copy concat needs it): the
+# animated renderer uses the same SCENE_FPS as the static renderer.
+from fast_render import SCENE_FPS as ANIM_SCENE_FPS  # noqa: E402
 ANIM_ENABLED = __import__("os").environ.get(
     "ANIM_ENABLED", "1"
 ).strip().lower() in {"1", "true", "yes", "on"}
@@ -88,10 +91,11 @@ maximum. Keep every scene lean: redundant decorative shapes, background frames,
 and duplicate labels waste budget — spend elements on the idea, not on filler.
 Same rule for animations: spend them on elements that advance the argument."""
 
-ANIMATION_TYPES = {"fade", "draw", "move", "scale", "pulse", "pop", "wipe"}
+ANIMATION_TYPES = {"fade", "draw", "move", "scale", "pulse", "pop", "wipe", "travel", "grow"}
 
 FALLBACK_DURATIONS = {"fade": 0.4, "draw": 0.6, "move": 0.5, "scale": 0.45,
-                      "pulse": 0.5, "pop": 0.5, "wipe": 0.6}
+                      "pulse": 0.6, "pop": 0.5, "wipe": 0.6, "travel": 1.0,
+                      "grow": 0.7}
 
 FFMPEG_BIN = __import__("os").environ.get(
     "FFMPEG_BIN", "/usr/bin/ffmpeg"
@@ -135,15 +139,21 @@ def fast_svg_animation_available() -> bool:
 
 
 def sanitize_animations(raw: Any, narration_seconds: float, n_elements: int) -> List[Dict[str, Any]]:
-    """Normalize and validate a raw LLM animation list.
+    """Normalize and validate a raw animation list.
 
-    Keeps the token cost low by being strict: invalid entries are dropped or
-    clamped instead of triggering an expensive repair call.
+    Invalid entries are dropped or clamped instead of triggering a repair call.
+    Optional fields: w (anchor words), beat_id, g (group: animations that
+    belong to one visual object share a start), o (offset in seconds inside
+    the group), dx/dy (travel/move distance).
     """
     if not isinstance(raw, list):
         return []
     out: List[Dict[str, Any]] = []
-    for item in raw[: MAX_ANIMATIONS_PER_SCENE + 8]:
+    limit = MAX_ANIMATIONS_PER_SCENE + 8
+    if any(isinstance(item, dict) and item.get("g") is not None for item in raw):
+        # Compiled scenes group several elements per visual object.
+        limit = max(limit, 160)
+    for item in raw[:limit]:
         if not isinstance(item, dict):
             continue
         t = _num(item.get("t"), 0.0)
@@ -154,18 +164,23 @@ def sanitize_animations(raw: Any, narration_seconds: float, n_elements: int) -> 
             continue
         if e is None or not (0 <= e < n_elements):
             continue
-        if d is None or not (0.1 <= d <= 2.0):
+        if d is None or not (0.1 <= d <= 2.5):
             d = FALLBACK_DURATIONS.get(a, 0.4)
         t = max(0.0, min(t, max(0.3, narration_seconds - 0.1)))
         entry: Dict[str, Any] = {"t": round(t, 3), "e": int(e), "a": a, "d": round(d, 3)}
-        # 'w' (optional word list) is passed through to the renderer for
-        # whisper word-timestamp alignment; invalid shapes are dropped.
         w = item.get("w")
         if isinstance(w, list) and all(isinstance(x, str) and x.strip() for x in w):
             entry["w"] = [str(x).strip() for x in w[:3]]
         beat_id = str(item.get("beat_id") or item.get("_beat_id") or "").strip()
         if beat_id:
             entry["_beat_id"] = beat_id[:64]
+        if item.get("g") is not None:
+            entry["g"] = str(item.get("g"))[:64]
+            entry["o"] = round(max(0.0, min(3.0, _num(item.get("o"), 0.0) or 0.0)), 3)
+        for key in ("dx", "dy"):
+            value = _num(item.get(key), None)
+            if value is not None:
+                entry[key] = round(max(-1400.0, min(1400.0, value)), 2)
         out.append(entry)
     return out
 
@@ -198,55 +213,53 @@ def parse_animations_from_plan(plan: Dict[str, Any], narration_seconds: float) -
 # via element_attrs_progress().
 
 def element_attrs_progress(anim: Dict[str, Any], p: float, element: Dict[str, Any]) -> Dict[str, str]:
-    """Extra inline attributes for `element` at animation progress p."""
+    """Wrapper-group attributes for `element` at animation progress p.
+
+    The attributes are applied to the element's own <g data-e> wrapper, so
+    opacity multiplies with the element's authored opacity and every
+    transform is taken about the element's own centre (a scale about the SVG
+    origin used to make popping elements fly in from the top-left corner).
+    """
     kind = anim["a"]
     if p <= 0.0:
-        # before start: invisible for appearance kinds, normal otherwise
-        if kind in {"fade", "pop"}:
-            return {"opacity": "0"}
-        if kind == "draw":
-            return {}  # drawn gradually; start at full dashoffset handled below
-        if kind == "wipe":
-            # librsvg does not support CSS clip-path: use an opacity-free
-            # 'hidden' state. The wipe itself animates via scaleX in a wrapper.
-            return {"opacity": "0"}
-        if kind in {"move", "scale", "pulse"}:
-            return {}
+        return {"opacity": "0"} if kind in APPEAR_KINDS else {}
+    if kind == "travel" and p >= 1.0:
+        return {"opacity": "0"}
+    if p >= 1.0:
         return {}
-
     ease = _ease(p)
-    # The injected opacity replaces the element's own attribute, so it must
-    # end at the element's opacity, not 1.0. Otherwise a 0.6 tint overlay
-    # fades in to fully opaque and hides everything beneath it. Icons keep
-    # their opacity on the wrapper group, so the animation stays relative.
-    base = 1.0
-    if str(element.get("type", "")).lower() != "icon":
-        try:
-            base = max(0.0, min(1.0, float(element.get("opacity", 1.0))))
-        except (TypeError, ValueError):
-            base = 1.0
+    cx, cy = element_center(element)
     if kind == "fade":
-        return {"opacity": f"{ease * base:.3f}"}
+        return {"opacity": f"{ease:.3f}"}
     if kind == "pop":
-        s = 0.8 + 0.2 * _pop_curve(p)
-        return {"transform": f"scale({s:.3f})", "opacity": f"{min(1.0, p * 3) * base:.3f}"}
+        s = 0.55 + 0.45 * _pop_curve(p)
+        return {"transform": _about(cx, cy, f"scale({s:.4f})"),
+                "opacity": f"{min(1.0, p * 3):.3f}"}
     if kind == "scale":
         s = 0.55 + 0.45 * ease
-        return {"transform": f"scale({s:.3f})"}
+        return {"transform": _about(cx, cy, f"scale({s:.4f})")}
     if kind == "pulse":
-        amp = 0.10 * (1.0 - p)
-        val = 1.0 + amp * __import__("math").sin(p * __import__("math").pi)
-        return {"opacity": f"{min(1.0, val) * base:.3f}"}
+        s = 1.0 + 0.09 * math.sin(math.pi * p)
+        return {"transform": _about(cx, cy, f"scale({s:.4f})")}
     if kind == "move":
-        dx = 18.0 * (1.0 - ease)
-        dy = 10.0 * (1.0 - ease)
-        return {"transform": f"translate({dx:.2f} {dy:.2f})"}
+        dx = float(anim.get("dx", -24.0))
+        dy = float(anim.get("dy", 0.0))
+        return {"transform": f"translate({dx * (1.0 - ease):.2f} {dy * (1.0 - ease):.2f})"}
     if kind == "wipe":
-        # librsvg-safe wipe: scale horizontally from 0 (right edge reveal).
-        # transform-origin right is not supported either, so shrink the X
-        # axis from the left and rely on the reveal sweep feeling natural.
+        x, _, _, _ = element_box(element)
         s = 0.001 + 0.999 * ease
-        return {"transform": f"scale({s:.3f} 1)"}
+        return {"transform": f"translate({x:.2f} 0) scale({s:.4f} 1) translate({-x:.2f} 0)"}
+    if kind == "grow":
+        _, y, _, h = element_box(element)
+        base = y + h
+        s = 0.001 + 0.999 * ease
+        return {"transform": f"translate(0 {base:.2f}) scale(1 {s:.4f}) translate(0 {-base:.2f})"}
+    if kind == "travel":
+        smooth = p * p * (3 - 2 * p)
+        dx = float(anim.get("dx", 0.0)) * smooth
+        dy = float(anim.get("dy", 0.0)) * smooth
+        fade = min(1.0, p / 0.12, (1.0 - p) / 0.12)
+        return {"transform": f"translate({dx:.2f} {dy:.2f})", "opacity": f"{max(0.0, fade):.3f}"}
     return {}
 
 
@@ -262,12 +275,13 @@ def _pop_curve(p: float) -> float:
 
 
 def draw_dash_progress(anim: Dict[str, Any], p: float, element: Dict[str, Any]) -> Optional[str]:
-    """If this animation is stroke-based, return a stroke-dasharray/dashoffset
-    string describing progress p. Returns None if not stroke-based."""
-    kind = anim["a"]
-    if kind != "draw":
+    """Stroke dash attributes for a 'draw' animation at progress p.
+
+    Returns None when the element is fully drawn, so an authored dash pattern
+    (dashed connectors) is restored after the stroke finishes.
+    """
+    if anim["a"] != "draw" or p >= 1.0:
         return None
-    # estimate path length from element geometry
     est = _estimate_length(element)
     if est <= 0:
         est = 400.0
@@ -300,7 +314,7 @@ def _estimate_length(element: Dict[str, Any]) -> float:
 @dataclass
 class AnimFrame:
     hold_seconds: float  # real time this frame represents
-    per_element: Dict[int, float]  # element index -> progress in [0,1]
+    per_anim: List[float]  # animation index -> progress in [0,1]
     time: float = 0.0        # absolute scene time at frame center (seconds)
     seed: int = 0            # per-job determinism seed (camera variety)
 
@@ -371,6 +385,10 @@ def narrate_align_animations(
         "_beat_start_fraction" in animation and "_beat_end_fraction" in animation
         for animation in out
     )
+    if beat_timed:
+        aligned = _align_beat_timed(out, total_seconds, words)
+        aligned.sort(key=lambda a: (a["e"], a["t"]))
+        return _owner_after_container(aligned, total_seconds)
 
     # Sort by element index (narrative order) then by original time, so the
     # viewer follows the same order the visual was designed with.
@@ -440,9 +458,12 @@ def narrate_align_animations(
                 blended = 0.85 * anchored + 0.15 * a["t"]
                 a["t"] = round(max(0.05, min(max_start, blended)), 3)
 
-    # Keep composite objects coherent.  A label/detail must never appear
-    # before the container or pictured object it belongs to, even when Whisper
-    # finds the label's anchor word earlier.
+    return _owner_after_container(out, total_seconds)
+
+
+def _owner_after_container(out: List[Dict[str, Any]], total_seconds: float) -> List[Dict[str, Any]]:
+    """A label/detail never appears before the object it belongs to."""
+    max_start = max(0.05, total_seconds - 0.3)
     id_to_animation: Dict[str, Dict[str, Any]] = {}
     for animation in out:
         element = animation.get("_element")
@@ -473,43 +494,58 @@ def narrate_align_animations(
 def build_frame_schedule(
     animations: List[Dict[str, Any]], total_seconds: float, fps: int = ANIM_SCENE_FPS
 ) -> List[AnimFrame]:
-    """Produce the frame list for one scene.
+    """Event-driven frame list for one scene.
 
-    Each animation occupies [t, t+d]; the element's progress runs 0→1 across
-    that window (held at 1 afterward). Frames between events are cheap
-    duplicates so total frames stay bounded.
+    Progress is tracked per ANIMATION (an element may fade in and later pulse;
+    keying progress by element let the later pulse hide the element until its
+    own start). Inside animation windows frames are sampled at ``fps``;
+    between windows one hold frame covers the whole static stretch, so the
+    rasterization cost depends on how much moves, not on narration length.
     """
-    fps = max(2, min(12, fps))
-    requested_frames = int(max(2, round(total_seconds * fps)))
-    max_frames = max(2, int(__import__("os").environ.get("ANIM_MAX_FRAMES", "240")))
-    sample_count = min(requested_frames, max_frames)
-    # Always cover the complete narration.  The former loop stopped when it
-    # reached ANIM_MAX_FRAMES, which could leave a long scene with no trailing
-    # visual hold and made higher FPS settings truncate the schedule.
-    frame_dt = total_seconds / sample_count
+    fps = max(2, min(30, int(fps)))
+    total_seconds = max(0.05, float(total_seconds))
+    dt = 1.0 / fps
+    windows = [(float(a["t"]), float(a["t"]) + float(a["d"])) for a in animations]
+    max_frames = max(2, int(os.environ.get("ANIM_MAX_FRAMES", "900")))
 
-    windows = [(a["e"], a["t"], a["t"] + a["d"]) for a in animations]
+    # Union of the active intervals, snapped to the frame grid.
+    intervals = sorted((max(0.0, s), min(total_seconds, e)) for s, e in windows if e > 0)
+    merged: List[List[float]] = []
+    for s, e in intervals:
+        if merged and s <= merged[-1][1] + dt:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
 
-    frames: List[AnimFrame] = []
-    t = 0.0
-    while len(frames) < sample_count:
-        progress: Dict[int, float] = {}
-        for e, a_t, a_end in windows:
+    def progress_at(t: float) -> List[float]:
+        values = []
+        for a_t, a_end in windows:
             if t < a_t:
-                p = 0.0
+                values.append(0.0)
             elif t >= a_end:
-                p = 1.0
+                values.append(1.0)
             else:
-                p = (t - a_t) / max(1e-6, a_end - a_t)
-            progress[e] = p
-        frames.append(AnimFrame(hold_seconds=frame_dt, per_element=progress,
-                                time=min(total_seconds, t + frame_dt / 2.0)))
-        t += frame_dt
+                values.append(round((t - a_t) / max(1e-6, a_end - a_t), 4))
+        return values
 
-    # Keep the trailing hold frames (everything at progress 1.0 after the
-    # last animation end) — they are what makes the video last the full
-    # narration length. Previously these were trimmed away, which made the
-    # video shorter than the audio and silently truncated the narration.
+    times: List[float] = [0.0]
+    for s, e in merged:
+        k0 = int(math.floor(s / dt))
+        k1 = int(math.ceil(e / dt))
+        for k in range(k0, k1 + 1):
+            t = k * dt
+            if 0.0 < t < total_seconds and t > times[-1] + 1e-9:
+                times.append(t)
+    if len(times) > max_frames:
+        step = len(times) / max_frames
+        times = [times[int(i * step)] for i in range(max_frames)]
+    frames: List[AnimFrame] = []
+    for index, start in enumerate(times):
+        end = times[index + 1] if index + 1 < len(times) else total_seconds
+        if end - start <= 1e-6:
+            continue
+        frames.append(AnimFrame(hold_seconds=end - start, per_anim=progress_at(start),
+                                time=start + (end - start) / 2.0))
     return frames
 
 
@@ -517,156 +553,42 @@ def build_frame_schedule(
 # render one scene (SVG text -> animated segment.mp4)
 # ---------------------------------------------------------------------------
 
-def _iter_element_matches(svg: str):
-    """Yield (index, match) for renderable elements only.
-
-    Skips everything inside <defs> (markers, filters) and the layout wrapper
-    <g transform="translate(tx ty) scale(s)"> that render_visual_plan opens
-    around all elements, so plan index == visual index.
-    """
-    defs_depth = 0
-    layout_skipped = False
-    icon_group_depth = 0
-    canvas_background_skipped = False
-    idx = 0
-    for m in re.finditer(
-        r"</?(defs|g|rect|circle|ellipse|line|path|polygon|polyline|text)(\s[^>]*)?>",
-        svg,
-    ):
-        name = m.group(1)
-        is_close = m.group(0).startswith("</")
-        if name == "defs":
-            defs_depth += -1 if is_close else 1
-            continue
-        if defs_depth > 0:
-            continue
-        # An icon is one visual-plan element rendered as a top-level <g>
-        # containing one or more SVG shapes. Count the wrapper once and skip
-        # its implementation details; otherwise every icon shifts all later
-        # animation indices.
-        if icon_group_depth > 0:
-            if name == "g":
-                icon_group_depth += -1 if is_close else 1
-            continue
-        if not is_close:
-            # render_visual_plan emits a full-canvas background before the
-            # layout wrapper.  It is renderer infrastructure, not element 0
-            # from the visual plan. Counting it shifted every animation index
-            # and could hide the entire canvas until the first reveal.
-            if name == "rect" and not layout_skipped and not canvas_background_skipped:
-                attrs = m.group(2) or ""
-                width = re.search(r'\bwidth="([\d.]+)"', attrs)
-                height = re.search(r'\bheight="([\d.]+)"', attrs)
-                if width and height and float(width.group(1)) >= 1000 and float(height.group(1)) >= 500:
-                    canvas_background_skipped = True
-                    continue
-            # The layout wrapper is the FIRST <g ...> and carries ONLY a
-            # transform (icons carry extra opacity/filter attrs too).
-            if name == "g" and not layout_skipped:
-                mm = re.match(
-                    r'^\s*transform="translate\([\d\-. ]+\) scale\([\d\-.]+\)"\s*$',
-                    m.group(2) or "",
-                )
-                if mm:
-                    layout_skipped = True
-                    continue
-            yield idx, m
-            idx += 1
-            if name == "g":
-                icon_group_depth = 1
 
 
-def _strip_attr(svg: str, element_index: int, attr_name: str) -> str:
-    """Remove an existing attribute from the element's opening tag so that a
-    later re-injection can never produce a duplicate attribute (XML error)."""
-    # Icons are emitted by render_visual_plan as a top-level
-    # <g transform="..." opacity="..."><path .../></g> wrapper, so count
-    # transform-bearing <g> tags as elements too.
-    for idx, m in _iter_element_matches(svg):
-        if idx == element_index:
-            tag = m.group(0)
-            tag = re.sub(r'\s+' + re.escape(attr_name) + r'="[^"]*"', "", tag, count=1)
-            return svg[: m.start()] + tag + svg[m.end():]
-    return svg
 
 
 def _patch_element_in_svg(svg: str, element_index: int, extra_attrs: str) -> str:
-    """Insert extra inline attributes into element at position `element_index`.
-
-    The SVG produced by render_visual_plan emits elements in plan order as
-    top-level children of the layout <g>. We count element open-tags.
-    Pre-existing attributes that would conflict with the injection are
-    stripped first to keep the XML valid.
-
-    Icon elements are rendered as a <g transform="..." opacity="..."><path
-    .../></g> wrapper. Injecting the same attributes onto the wrapper would
-    duplicate them, so for icon groups we instead wrap the inner path in a
-    fresh <g> carrying the animation attributes (which compose correctly with
-    the wrapper's existing transform).
-    """
-    # collect the attributes we plan to inject
-    inj_keys = [
-        key for key, _ in re.findall(
-            r'([A-Za-z_:][\w:.-]*)="([^"]*)"', extra_attrs
-        )
-    ]
-
-    for idx, m in _iter_element_matches(svg):
-        if idx == element_index:
-            tag = m.group(0)
-            if tag.startswith("<g"):
-                # icon wrapper: apply animation attrs to a nested group
-                return _patch_icon_inner(svg, m, extra_attrs)
-            # strip any pre-existing attribute that would conflict with the
-            # injection (elements may already carry opacity/transform/etc.,
-            # e.g. deterministic fallback defaults) — duplicate attributes
-            # are invalid XML and make librsvg bail with exit 69
-            for attr_name in inj_keys:
-                tag = re.sub(r'\s+' + re.escape(attr_name) + r'="[^"]*"', " ", tag, count=1)
-            # The tag match ends at the closing '>' (self-closing '/>' or plain
-            # '>'); pre-existing-attr stripping may leave a trailing space
-            # ('<text ... fill="#111" >'). Always insert the new attributes
-            # BEFORE the final '>' — appending after '>' put them into the
-            # element's text content and rendered them as visible text.
-            if tag.rstrip().endswith("/>"):
-                head = tag.rstrip()[:-2].rstrip()
-                tail = "/>"
-            else:
-                head = tag.rstrip()[:-1].rstrip()
-                tail = ">"
-            return svg[: m.start()] + head + " " + extra_attrs + " " + tail + svg[m.end():]
-    return svg
-
-
-def _patch_icon_inner(svg: str, g_match: re.Match, extra_attrs: str) -> str:
-    """Apply animation attributes to the first inner shape of an icon group.
-
-    The icon wrapper <g transform="..." opacity="..."><path d="..."/></g>
-    already owns transform/opacity; wrapping the inner path in
-    <g {anim_attrs}><path/></g> composes the animation with the wrapper.
-    """
-    start = g_match.end()
-    # locate the inner shape open-tag within this group (next non-close tag)
-    inner = re.search(r"<(rect|circle|ellipse|line|path|polygon|polyline|text)(\s[^>]*)?>", svg[start:])
-    if not inner:
+    """Add attributes to the element's wrapper group (never to its shapes)."""
+    span = _wrapper_span(svg, element_index)
+    if span is None:
         return svg
-    inner_tag = inner.group(0)
-    # inject attributes into the inner shape's opening tag instead of
-    # wrapping (same duplicate-attribute safety; keeps text content clean)
-    for attr_name in re.findall(r'([A-Za-z_:][\w:.-]*)="', extra_attrs):
-        inner_tag = re.sub(r'\s+' + re.escape(attr_name) + r'="[^"]*"', " ", inner_tag, count=1)
-    stripped = inner_tag.rstrip()
-    self_closing = stripped.endswith("/>")
-    head = stripped[:-2].rstrip() if self_closing else stripped[:-1].rstrip()
-    injected = head + " " + extra_attrs + ("/>" if self_closing else ">")
-    return svg[: start + inner.start()] + injected + svg[start + inner.end():]
+    start, open_end, _ = span
+    tag = svg[start:open_end]
+    for key in re.findall(r'([A-Za-z_:][\w:.-]*)="', extra_attrs):
+        tag = re.sub(r'\s+' + re.escape(key) + r'="[^"]*"', "", tag)
+    tag = tag[:-1].rstrip() + " " + extra_attrs.strip() + ">"
+    return svg[:start] + tag + svg[open_end:]
+
+
 
 
 def _patch_dash_in_svg(svg: str, element_index: int, dash_attrs: str) -> str:
-    """Patch dash attributes using the same plan-index mapping as all other
-    animation properties. This also replaces existing hyphenated SVG
-    attributes, preventing invalid duplicate ``stroke-dasharray`` fields."""
-    return _patch_element_in_svg(svg, element_index, dash_attrs)
+    """Put draw-progress dash attributes on the element's stroked shapes."""
+    span = _wrapper_span(svg, element_index)
+    if span is None:
+        return svg
+    _, open_end, close_end = span
+    inner = svg[open_end:close_end]
+
+    def patch(m: re.Match) -> str:
+        tag = m.group(0)
+        for key in ("stroke-dasharray", "stroke-dashoffset"):
+            tag = re.sub(r'\s+' + key + r'="[^"]*"', "", tag)
+        head, tail = (tag[:-2].rstrip(), "/>") if tag.endswith("/>") else (tag[:-1].rstrip(), ">")
+        return f"{head} {dash_attrs}{tail}"
+
+    inner = re.sub(r"<(?:line|path|polyline|polygon)\b[^>]*>", patch, inner)
+    return svg[:open_end] + inner + svg[close_end:]
 
 
 def _wrap_scene_with_camera(svg: str, frame: "AnimFrame", total: float,
@@ -728,16 +650,21 @@ def _element_bboxes_from_plan(
 
 def _render_frame_svg(svg: str, animations: List[Dict[str, Any]], frame: AnimFrame) -> str:
     patched = svg
-    for anim in animations:
-        e_idx = anim["e"]
-        p = frame.per_element.get(e_idx, 1.0)
+    per_element: Dict[int, List[Dict[str, str]]] = {}
+    for index, anim in enumerate(animations):
+        p = frame.per_anim[index] if index < len(frame.per_anim) else 1.0
         element = anim.get("_element") or {}
         dash = draw_dash_progress(anim, p, element)
         if dash:
-            patched = _patch_dash_in_svg(patched, e_idx, dash)
-        attrs = element_attrs_progress(anim, p, element)
-        attr_str = " ".join(f'{k}="{v}"' for k, v in attrs.items())
-        if attr_str:
+            patched = _patch_dash_in_svg(patched, anim["e"], dash)
+        if anim["a"] == "draw" and p <= 0.0:
+            per_element.setdefault(anim["e"], []).append({"opacity": "0"})
+            continue
+        per_element.setdefault(anim["e"], []).append(element_attrs_progress(anim, p, element))
+    for e_idx, items in per_element.items():
+        merged = _merge_attrs(items)
+        if merged:
+            attr_str = " ".join(f'{k}="{v}"' for k, v in merged.items())
             patched = _patch_element_in_svg(patched, e_idx, attr_str)
     return patched
 
@@ -816,6 +743,10 @@ def render_animated_segment(
         except Exception:  # noqa: BLE001
             _words = None
     animations = narrate_align_animations(animations, total, narration, words=_words)
+    # Transforms are taken about each element's own geometry.
+    for animation in animations:
+        if not animation.get("_element") and 0 <= int(animation["e"]) < len(elements):
+            animation["_element"] = elements[int(animation["e"])]
 
     frames = build_frame_schedule(animations, total, fps)
     if not frames:
@@ -842,7 +773,7 @@ def render_animated_segment(
         pngs: List[Path] = []
         seen = {}  # element-progress key -> png path
         for fi, frame in enumerate(frames):
-            key = json.dumps(frame.per_element, sort_keys=True)
+            key = json.dumps(frame.per_anim)
             # reuse identical frames (static stretches between animations)
             png_name = f"frame_{fi:04d}.png"
             dedup = seen.get(key)
@@ -941,3 +872,189 @@ def render_animated_segment(
     if not output_mp4.exists():
         raise RuntimeError(f"Animated segment not produced: {output_mp4}")
     return output_mp4
+
+
+APPEAR_KINDS = {"fade", "pop", "wipe", "travel", "grow"}
+
+
+def element_center(element: Dict[str, Any]) -> Tuple[float, float]:
+    """Visual centre of a plan element in plan coordinates."""
+    box = element_box(element)
+    return box[0] + box[2] / 2.0, box[1] + box[3] / 2.0
+
+
+def element_box(element: Dict[str, Any]) -> Tuple[float, float, float, float]:
+    """(x, y, w, h) of a plan element, estimated from its geometry fields."""
+    kind = str(element.get("type", "")).lower()
+
+    def f(key: str, default: float = 0.0) -> float:
+        try:
+            return float(element.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    if kind == "rect":
+        return f("x"), f("y"), f("width"), f("height")
+    if kind == "circle":
+        r = f("radius", 20)
+        return f("x") - r, f("y") - r, 2 * r, 2 * r
+    if kind == "ellipse":
+        return f("x") - f("rx"), f("y") - f("ry"), 2 * f("rx"), 2 * f("ry")
+    if kind == "icon":
+        w, h = f("width", 60), f("height", 60)
+        return f("x") - w / 2, f("y") - h / 2, w, h
+    if kind in {"line", "arrow"}:
+        x1, y1, x2, y2 = f("x1"), f("y1"), f("x2"), f("y2")
+        return min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1)
+    if kind == "text":
+        size = f("font_size", 20)
+        text = str(element.get("text", ""))
+        width = max(1, len(max(text.split("\n") or [""], key=len))) * size * 0.55
+        align = str(element.get("align", "left")).lower()
+        x = f("x")
+        left = x - width / 2 if align in {"center", "middle"} else (x - width if align in {"right", "end"} else x)
+        lines = max(1, len(text.split("\n")))
+        return left, f("y") - size * 0.8, width, size * (0.9 + 1.18 * (lines - 1))
+    nums: List[float] = []
+    if kind == "path":
+        nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", str(element.get("d", "")))]
+    elif kind in {"polygon", "polyline"}:
+        nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", str(element.get("points", "")))]
+    if len(nums) >= 2:
+        xs, ys = nums[0::2], nums[1::2]
+        return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+    return f("x"), f("y"), 0.0, 0.0
+
+
+def _about(cx: float, cy: float, inner: str) -> str:
+    return f"translate({cx:.2f} {cy:.2f}) {inner} translate({-cx:.2f} {-cy:.2f})"
+
+
+def _wrapper_span(svg: str, element_index: int) -> Optional[Tuple[int, int, int]]:
+    """(open_start, open_end, close_end) of the element's <g data-e> wrapper."""
+    marker = f'<g data-e="{element_index}"'
+    start = svg.find(marker + ">")
+    if start < 0:
+        start = svg.find(marker + " ")
+    if start < 0:
+        return None
+    open_end = svg.find(">", start) + 1
+    depth = 1
+    for m in re.finditer(r"<g[\s>]|</g>", svg[open_end:]):
+        depth += -1 if m.group(0) == "</g>" else 1
+        if depth == 0:
+            return start, open_end, open_end + m.end()
+    return None
+
+
+def _merge_attrs(items: List[Dict[str, str]]) -> Dict[str, str]:
+    """Compose several animations' attributes for one element."""
+    opacity = 1.0
+    transforms: List[str] = []
+    for attrs in items:
+        if "opacity" in attrs:
+            opacity *= float(attrs["opacity"])
+        if attrs.get("transform"):
+            transforms.append(attrs["transform"])
+    merged: Dict[str, str] = {}
+    if opacity < 0.999:
+        merged["opacity"] = f"{opacity:.3f}"
+    if transforms:
+        merged["transform"] = " ".join(transforms)
+    return merged
+
+
+def _beat_window_seconds(
+    animation: Dict[str, Any], total_seconds: float,
+    words: Optional[List[Dict[str, Any]]],
+) -> Tuple[float, float]:
+    """Spoken window of an animation's beat.
+
+    Beat fractions are word-count fractions of the scene narration. With
+    word timestamps the fraction maps to the actual spoken word, so the
+    window follows the real speech instead of assuming a constant speed.
+    """
+    start_f = float(animation.get("_beat_start_fraction", 0.0))
+    end_f = float(animation.get("_beat_end_fraction", 1.0))
+    if not words:
+        return start_f * total_seconds, end_f * total_seconds
+    count = len(words)
+
+    def at(fraction: float, edge: str) -> float:
+        if fraction <= 0.0:
+            return 0.0
+        if fraction >= 1.0:
+            return total_seconds
+        index = min(count - 1, max(0, int(round(fraction * count))))
+        return float(words[index].get("start", fraction * total_seconds))
+
+    return at(start_f, "start"), at(end_f, "end")
+
+
+def _anchor_in_window(
+    anchors: List[str], words: List[Dict[str, Any]], start: float, end: float,
+) -> Optional[float]:
+    """Start time of the first anchor word spoken inside [start, end)."""
+    window = [
+        (_normalize_word(word.get("word", "")), float(word.get("start", 0.0)))
+        for word in words
+        if start - 0.35 <= float(word.get("start", 0.0)) < end
+    ]
+    for anchor in anchors:
+        target = _normalize_word(anchor)
+        if len(target) < 2:
+            continue
+        for spoken, at in window:
+            if spoken == target:
+                return at
+        for spoken, at in window:
+            if len(spoken) >= 4 and len(target) >= 4 and (target.startswith(spoken) or spoken.startswith(target)):
+                return at
+    return None
+
+
+def _align_beat_timed(
+    out: List[Dict[str, Any]], total_seconds: float,
+    words: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Place every animation inside its beat's spoken window.
+
+    Animations sharing a group ``g`` form one visual object: they start
+    together (plus their small offsets ``o``). Objects in a beat are spread
+    through the beat in order; an object whose anchor words are spoken in
+    that beat starts exactly on the first such word.
+    """
+    max_start = max(0.05, total_seconds - 0.3)
+    beats: Dict[str, List[Dict[str, Any]]] = {}
+    for animation in out:
+        beats.setdefault(str(animation.get("_beat_id", "")), []).append(animation)
+    for members in beats.values():
+        start, end = _beat_window_seconds(members[0], total_seconds, words)
+        end = max(start + 0.4, end)
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        for animation in members:
+            key = str(animation.get("g") if animation.get("g") is not None else f"e{animation['e']}")
+            if animation.get("_late_emphasis"):
+                key = f"late:{key}"
+            groups.setdefault(key, []).append(animation)
+        # Authored order (the list order) is the narrative order; dict
+        # insertion keeps it. Late emphasis always goes last.
+        ordered = sorted(groups.values(), key=lambda group: any(a.get("_late_emphasis") for a in group))
+        count = len(ordered)
+        usable = max(0.1, (end - start) * 0.8)
+        for rank, group in enumerate(ordered):
+            if any(a.get("_late_emphasis") for a in group):
+                # Emphasis lands as the beat finishes, after its reveal.
+                base = max(start, end - max(float(a["d"]) for a in group) - 0.15)
+            else:
+                base = start + 0.05 + usable * (rank / max(1, count))
+            anchors = next((a.get("w") for a in group if a.get("w")), None)
+            if words and anchors:
+                spoken = _anchor_in_window(anchors, words, start, end)
+                if spoken is not None:
+                    base = spoken
+            for animation in group:
+                animation["t"] = round(max(0.05, min(max_start, base + float(animation.get("o", 0.0)))), 3)
+                if animation["t"] + animation["d"] > total_seconds:
+                    animation["d"] = round(max(0.1, total_seconds - animation["t"]), 3)
+    return out

@@ -44,7 +44,7 @@ VIDEO_HEIGHT = int(os.environ.get("VIDEO_HEIGHT", "720"))
 # Unified fps: all segments MUST share the same frame rate for the
 # stream-copy concat used by the live assembler (mixed fps breaks the video
 # timeline and shortens it). Override with STATIC_SCENE_FPS if desired.
-SCENE_FPS = max(1, int(os.environ.get("STATIC_SCENE_FPS", "12")))
+SCENE_FPS = max(1, int(os.environ.get("STATIC_SCENE_FPS", "24")))
 PRESET = os.environ.get("FINAL_ENCODER_PRESET", "veryfast").strip() or "veryfast"
 CRF = int(os.environ.get("VIDEO_CRF", "24"))
 CAPTIONS_ENABLED = os.environ.get("CAPTIONS_ENABLED", "0").strip().lower() in {

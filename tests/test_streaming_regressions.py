@@ -44,73 +44,63 @@ def test_clean_diagrams_keeps_rich_planner_composition():
     assert segment_pipeline._should_use_deterministic_diagram(blueprint, plan) is True
 
 
-def test_animation_indexer_counts_icon_wrapper_only_once():
-    svg = (
-        '<svg><g transform="translate(0 0) scale(1)">'
-        '<line x1="0" y1="0" x2="10" y2="10"/>'
-        '<g transform="translate(2 2)" opacity="1"><path d="M0 0L1 1Z"/></g>'
-        '<text x="5" y="5">Label</text>'
-        '</g></svg>'
-    )
+def _wrapped_svg():
+    plan = {
+        "layout": {"scale": 1.0, "translate_x": 0.0, "translate_y": 0.0},
+        "elements": [
+            {"type": "line", "id": "l", "x1": 100, "y1": 100, "x2": 300, "y2": 100,
+             "stroke": "#111111", "stroke_width": 4, "stroke_dasharray": "8 6"},
+            {"type": "icon", "id": "i", "x": 400, "y": 300, "width": 60, "name": "mdi:home"},
+            {"type": "text", "id": "t", "x": 600, "y": 300, "text": "Label", "font_size": 28},
+        ],
+    }
+    svg, _ = visual_engine.render_visual_plan(visual_engine.normalize_visual_plan(plan), sketch=False)
+    return svg
 
-    matches = list(animated_scene._iter_element_matches(svg))
 
-    assert [match.group(1) for _, match in matches] == ["line", "g", "text"]
-    assert [index for index, _ in matches] == [0, 1, 2]
+def test_renderer_wraps_each_element_once_in_an_indexed_group():
+    svg = _wrapped_svg()
+    ElementTree.fromstring(svg)
+    count = svg.count('<g data-e="')
+    assert count >= 2
+    for index in range(count):
+        assert svg.count(f'<g data-e="{index}"') == 1
 
 
-def test_icon_animation_preserves_self_closing_svg_shape():
-    svg = (
-        '<svg><g transform="translate(0 0) scale(1)">'
-        '<g transform="translate(2 2)" opacity="1"><path d="M0 0L1 1Z"/></g>'
-        '</g></svg>'
-    )
-    icon_match = list(animated_scene._iter_element_matches(svg))[0][1]
-
-    patched = animated_scene._patch_icon_inner(svg, icon_match, 'opacity="0.5"')
-
+def test_element_patch_targets_the_wrapper_and_keeps_svg_valid():
+    svg = _wrapped_svg()
+    patched = animated_scene._patch_element_in_svg(svg, 1, 'opacity="0.5"')
     ElementTree.fromstring(patched)
-    assert '<path d="M0 0L1 1Z" opacity="0.5"/>' in patched
-
-
-def test_animation_indexer_skips_renderer_canvas_background():
-    svg = (
-        '<svg width="1280" height="720">'
-        '<rect width="1280" height="720" fill="white"/>'
-        '<g transform="translate(0 0) scale(1)">'
-        '<circle cx="10" cy="10" r="5"/><text x="20" y="20">First fact</text>'
-        '</g></svg>'
-    )
-    matches = list(animated_scene._iter_element_matches(svg))
-    assert [match.group(1) for _, match in matches] == ["circle", "text"]
-    patched = animated_scene._patch_element_in_svg(svg, 0, 'opacity="0"')
-    assert '<rect width="1280" height="720" fill="white"/>' in patched
-    assert '<circle cx="10" cy="10" r="5" opacity="0"' in patched
+    assert '<g data-e="1" opacity="0.5"' in patched
+    # The canvas background (outside any wrapper) is never touched.
+    assert patched.count('opacity="0.5"') == 1
 
 
 def test_dash_animation_replaces_existing_hyphenated_svg_attributes():
-    svg = (
-        '<svg><g transform="translate(0 0) scale(1)">'
-        '<path d="M0 0L10 10" stroke="black" stroke-dasharray="8 6"/>'
-        '</g></svg>'
-    )
+    svg = _wrapped_svg()
     patched = animated_scene._patch_dash_in_svg(
         svg, 0, 'stroke-dasharray="100" stroke-dashoffset="25"'
     )
     ElementTree.fromstring(patched)
-    assert patched.count('stroke-dasharray=') == 1
-    assert 'stroke-dasharray="100"' in patched
-    assert 'stroke-dashoffset="25"' in patched
+    span = animated_scene._wrapper_span(patched, 0)
+    inner = patched[span[0]:span[2]]
+    assert inner.count('stroke-dasharray=') == 1
+    assert 'stroke-dasharray="100"' in inner
+    assert 'stroke-dashoffset="25"' in inner
 
 
-def test_animation_schedule_covers_full_audio_when_frame_budget_is_capped(monkeypatch):
+def test_animation_schedule_covers_full_audio_with_event_driven_frames(monkeypatch):
     monkeypatch.setenv("ANIM_MAX_FRAMES", "20")
     frames = animated_scene.build_frame_schedule(
         [{"e": 0, "t": 2.0, "d": 0.5}], total_seconds=40.0, fps=8
     )
-    assert len(frames) == 20
+    # Frames are sampled only while something moves; still stretches are one
+    # held frame each, so the budget is never spread thin across idle time.
+    assert len(frames) <= 20
     assert abs(sum(frame.hold_seconds for frame in frames) - 40.0) < 1e-6
-    assert frames[-1].time >= 39.0
+    assert frames[-1].per_anim == [1.0]
+    moving = [f for f in frames if 2.0 <= f.time < 2.5]
+    assert len(moving) >= 3
 
 
 def test_beat_timing_uses_the_end_of_each_window_for_late_emphasis():

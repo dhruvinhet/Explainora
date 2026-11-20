@@ -96,12 +96,14 @@ def test_small_composition_is_enlarged_for_video_scale(monkeypatch):
 
 def test_fade_ends_at_the_elements_own_opacity():
     """Measured: a 0.6-opacity sky tint faded in to fully opaque and hid the
-    sun and rays beneath it (sky30 scene 3)."""
+    sun and rays beneath it (sky30 scene 3). Animations now drive a wrapper
+    group's opacity, which multiplies the element's own opacity, so a finished
+    reveal can never exceed it."""
     from animated_scene import element_attrs_progress
 
     tint = {"type": "rect", "opacity": 0.6}
     for kind in ("fade", "pop", "pulse"):
         attrs = element_attrs_progress({"a": kind}, 1.0, tint)
-        assert float(attrs["opacity"]) <= 0.6 + 1e-6, kind
-    assert element_attrs_progress({"a": "fade"}, 1.0, {"type": "rect"})["opacity"] == "1.000"
-    assert element_attrs_progress({"a": "fade"}, 1.0, {"type": "icon", "opacity": 0.5})["opacity"] == "1.000"
+        assert float(attrs.get("opacity", 1.0)) <= 1.0 + 1e-6, kind
+        assert "fill-opacity" not in attrs and "stroke-opacity" not in attrs, kind
+    assert float(element_attrs_progress({"a": "fade"}, 0.0, tint)["opacity"]) == 0.0
