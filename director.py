@@ -1850,9 +1850,18 @@ def _validate_plan(plan: Dict[str, Any], target_duration_seconds: float) -> Dict
 
 
 def _duration_scene_word_contracts(total_words: int, scene_count: int) -> List[Dict[str, int]]:
-    """Create exact, topic-independent scene budgets for duration repair."""
+    """Create topic-independent scene budgets for duration repair.
+
+    ``minimum_words``/``maximum_words`` are the tight range the model is asked
+    to aim for. ``hard_minimum_words``/``hard_maximum_words`` are what a plan
+    must satisfy: scene slots are allocated from each scene's predicted
+    speech, and TTS re-voicing absorbs small misses, so a scene a few words
+    off its share is not a defect. Only a scene that is far off its share
+    (pacing, not duration) costs an LLM repair or fails the job.
+    """
     scene_count = max(1, int(scene_count))
     base, remainder = divmod(max(scene_count, int(total_words)), scene_count)
+    tolerance = max(0.08, min(0.6, float(os.environ.get("SCENE_WORD_TOLERANCE", "0.30"))))
     contracts: List[Dict[str, int]] = []
     for index in range(scene_count):
         target = base + (1 if index < remainder else 0)
@@ -1861,6 +1870,8 @@ def _duration_scene_word_contracts(total_words: int, scene_count: int) -> List[D
             "target_words": target,
             "minimum_words": max(8, round(target * 0.92)),
             "maximum_words": max(10, round(target * 1.08)),
+            "hard_minimum_words": max(6, round(target * (1 - tolerance))),
+            "hard_maximum_words": max(10, round(target * (1 + tolerance))),
         })
     return contracts
 
@@ -1996,8 +2007,8 @@ def _repair_duration_in_batches(
                        // visual_words_per_beat)
         )
         if (
-            actual < int(contract["minimum_words"])
-            or actual > int(contract["maximum_words"])
+            actual < int(contract.get("hard_minimum_words", contract["minimum_words"]))
+            or actual > int(contract.get("hard_maximum_words", contract["maximum_words"]))
             or existing_beat_count < required_beat_count
         ):
             failing.append({
@@ -2120,8 +2131,9 @@ def _repair_duration_in_batches(
                     added_words = sum(
                         len(str(beat.get("narration", "")).split()) for beat in additions
                     )
-                    minimum_add, maximum_add = original_row["additional_word_range"]
-                    if not int(minimum_add) <= added_words <= int(maximum_add):
+                    minimum_add = int(contract.get("hard_minimum_words", contract["minimum_words"])) - int(contract["actual_words"])
+                    maximum_add = int(contract.get("hard_maximum_words", contract["maximum_words"])) - int(contract["actual_words"])
+                    if not max(1, minimum_add) <= added_words <= max(1, maximum_add):
                         raise ValueError(
                             f"Scene {contract['scene_id']} additions contain {added_words} words; "
                             f"the exact missing-depth range is {minimum_add}-{maximum_add}."
@@ -2140,26 +2152,9 @@ def _repair_duration_in_batches(
                         raise ValueError(
                             f"Scene {contract['scene_id']} additional visual actions must be distinct."
                         )
-            else:
-                for returned, original_row in zip(result.get("scenes", []), scene_rows):
-                    beats = [
-                        beat for beat in returned.get("narration_beats", [])
-                        if isinstance(beat, dict)
-                    ]
-                    for beat, beat_contract in zip(
-                        beats, original_row["beat_word_contracts"]
-                    ):
-                        words = len(str(beat.get("narration", "")).split())
-                        if not (
-                            int(beat_contract["minimum_words"]) <= words
-                            <= int(beat_contract["maximum_words"])
-                        ):
-                            raise ValueError(
-                                f"Scene {original_row['id']} beat "
-                                f"{beat_contract['beat_index']} has {words} words; its exact "
-                                f"range is {beat_contract['minimum_words']}-"
-                                f"{beat_contract['maximum_words']}."
-                            )
+            # Rewrites are checked at scene level only (above). Per-beat word
+            # counts are guidance for the model; rejecting a whole repair
+            # because one beat is a word off cost up to three extra calls.
 
         batch_target_words = sum(
             (

@@ -428,7 +428,15 @@ def synthesize(
     output_wav: Path,
     voice: Optional[str] = None,
     job_id: Optional[str] = None,
+    rate_scale: float = 1.0,
 ) -> Path:
+    """Synthesize ``text``. ``rate_scale`` > 1 speaks more slowly.
+
+    It multiplies Piper's ``--length-scale`` (phoneme durations, so no words
+    are dropped or pitch-shifted) or divides eSpeak's words-per-minute.
+    """
+
+    rate_scale = max(0.5, min(2.0, float(rate_scale or 1.0)))
 
     # =====================================================
     # Normalize BEFORE handing narration to any local
@@ -491,7 +499,7 @@ def synthesize(
             ),
 
             "--length-scale",
-            f"{PIPER_LENGTH_SCALE:.3f}",
+            f"{PIPER_LENGTH_SCALE * rate_scale:.3f}",
         ]
 
         # Send bytes instead of relying on Windows text-mode pipes. Force
@@ -586,7 +594,7 @@ def synthesize(
 
             "-s",
             str(
-                TTS_SPEED_WPM
+                max(80, int(round(TTS_SPEED_WPM / rate_scale)))
             ),
 
             "-v",
@@ -617,6 +625,131 @@ def synthesize(
         )
 
     return output_wav
+
+
+# =========================================================
+# DURATION FIT (single mechanism for every render path)
+#
+# The script writer budgets words from a calibrated speech rate, but Piper's
+# real duration still varies by a few percent per sentence (it is
+# stochastic) and by more for unusual words. Instead of re-writing narration
+# with extra LLM calls, or time-stretching audio (which sounds unnatural), we
+# measure the first take and, only when it misses the scene budget, re-voice
+# it once or twice at a slightly different speaking rate. Piper's length
+# scale changes phoneme durations, so every word is kept and pitch is
+# unchanged. The change is bounded to a natural-sounding range.
+# =========================================================
+
+TTS_FIT_ENABLED = os.environ.get("TTS_DURATION_FIT", "1").strip().lower() not in {"0", "false", "no", "off"}
+TTS_FIT_MIN_RATE = float(os.environ.get("TTS_FIT_MIN_RATE", "0.85"))
+TTS_FIT_MAX_RATE = float(os.environ.get("TTS_FIT_MAX_RATE", "1.15"))
+TTS_FIT_TOLERANCE = float(os.environ.get("TTS_FIT_TOLERANCE", "0.03"))
+TTS_FIT_MAX_PASSES = max(1, min(3, int(os.environ.get("TTS_FIT_MAX_PASSES", "3"))))
+# Measured on en_US-lessac-medium: duration moves ~0.7x as much as the length
+# scale because inter-sentence silences do not scale.
+_TTS_RATE_ELASTICITY = 0.7
+
+
+def scene_speech_target(scene: Dict[str, Any], max_boundary_pause: float = 0.9) -> Dict[str, float]:
+    """Speech-length goal for one planned scene.
+
+    The scene's final length is its speech plus a boundary pause capped at
+    ``max_boundary_pause``; any speech in
+    ``[scene_seconds - max_boundary_pause, scene_seconds]`` therefore lands
+    exactly on the planned scene length.
+    """
+
+    scene_seconds = float(
+        scene.get("allocated_scene_seconds") or scene.get("target_scene_seconds") or 0.0
+    )
+    spoken = float(scene.get("target_spoken_seconds") or 0.0) or max(0.0, scene_seconds - 0.3)
+    if scene_seconds <= 0:
+        return {"target_seconds": spoken, "accept_under_seconds": 0.0}
+    spoken = min(spoken, scene_seconds)
+    return {
+        "target_seconds": spoken,
+        "accept_under_seconds": max(0.0, float(max_boundary_pause) - (scene_seconds - spoken)),
+    }
+
+
+def synthesize_to_duration(
+    text: str,
+    output_wav: Path,
+    target_seconds: Optional[float],
+    *,
+    job_id: Optional[str] = None,
+    voice: Optional[str] = None,
+    accept_under_seconds: float = 0.0,
+) -> Dict[str, Any]:
+    """Synthesize narration whose spoken length lands near ``target_seconds``.
+
+    A take is accepted when it is at most ``TTS_FIT_TOLERANCE`` over the
+    target, or at most ``accept_under_seconds`` (plus the tolerance) under
+    it, since a short take is completed by the boundary pause. Returns
+    ``duration_seconds`` of the kept take, ``base_seconds`` of the first take
+    (at the normal rate, for calibration), ``rate_scale`` and ``passes``.
+    """
+
+    output_wav = Path(output_wav)
+    synthesize(text, output_wav, voice=voice, job_id=job_id)
+    base = audio_duration_seconds(output_wav)
+    result: Dict[str, Any] = {
+        "duration_seconds": base,
+        "base_seconds": base,
+        "rate_scale": 1.0,
+        "passes": 1,
+        "target_seconds": float(target_seconds or 0.0),
+    }
+    try:
+        target = float(target_seconds or 0.0)
+    except (TypeError, ValueError):
+        target = 0.0
+    if not TTS_FIT_ENABLED or target <= 0.5 or base <= 0.0:
+        return result
+
+    tolerance = max(0.15, TTS_FIT_TOLERANCE * target)
+    low_ok = target - max(tolerance, float(accept_under_seconds or 0.0))
+
+    def acceptable(seconds: float) -> bool:
+        return low_ok <= seconds <= target + tolerance
+
+    if acceptable(base):
+        return result
+
+    best_seconds, best_rate = base, 1.0
+    observations = [(1.0, base)]
+    candidate_path = output_wav.with_name(output_wav.stem + ".fit" + output_wav.suffix)
+    try:
+        for _ in range(TTS_FIT_MAX_PASSES - 1):
+            if len(observations) >= 2 and observations[-1][0] != observations[-2][0]:
+                (r1, d1), (r2, d2) = observations[-2], observations[-1]
+                slope = (d2 - d1) / (r2 - r1)
+                if slope <= 0:
+                    slope = _TTS_RATE_ELASTICITY * d2 / r2
+                rate = r2 + (target - d2) / slope
+            else:
+                r0, d0 = observations[-1]
+                rate = r0 * (1.0 + (target / d0 - 1.0) / _TTS_RATE_ELASTICITY)
+            rate = max(TTS_FIT_MIN_RATE, min(TTS_FIT_MAX_RATE, rate))
+            if any(abs(rate - r) < 1e-3 for r, _ in observations):
+                break
+            synthesize(text, candidate_path, voice=voice, job_id=job_id, rate_scale=rate)
+            seconds = audio_duration_seconds(candidate_path)
+            observations.append((rate, seconds))
+            if abs(seconds - target) < abs(best_seconds - target):
+                best_seconds, best_rate = seconds, rate
+                os.replace(candidate_path, output_wav)
+            if acceptable(seconds):
+                break
+    finally:
+        candidate_path.unlink(missing_ok=True)
+
+    result.update(
+        duration_seconds=best_seconds,
+        rate_scale=round(best_rate, 4),
+        passes=len(observations),
+    )
+    return result
 
 
 # =========================================================

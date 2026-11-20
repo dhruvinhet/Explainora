@@ -1,0 +1,79 @@
+"""Duration accuracy: one measured re-voicing step, not script rewrites."""
+from pathlib import Path
+
+import pytest
+
+import director
+import tts_engine
+
+
+@pytest.fixture
+def fake_piper(monkeypatch):
+    """Speech whose length responds to rate like Piper (elasticity ~0.7)."""
+    calls = []
+
+    def synthesize(text, path, voice=None, job_id=None, rate_scale=1.0):
+        calls.append(rate_scale)
+        Path(path).write_text(str(10.0 * (1 + 0.7 * (rate_scale - 1))))
+        return Path(path)
+
+    monkeypatch.setattr(tts_engine, "synthesize", synthesize)
+    monkeypatch.setattr(tts_engine, "audio_duration_seconds", lambda p: float(Path(p).read_text()))
+    return calls
+
+
+def test_take_inside_budget_is_kept_with_one_pass(fake_piper, tmp_path):
+    fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 10.1)
+    assert fit["passes"] == 1 and fake_piper == [1.0]
+
+
+def test_long_take_is_revoiced_faster_to_fit(fake_piper, tmp_path):
+    out = tmp_path / "a.wav"
+    fit = tts_engine.synthesize_to_duration("x", out, 9.3)
+    assert fit["base_seconds"] == pytest.approx(10.0)
+    assert abs(fit["duration_seconds"] - 9.3) <= 0.3
+    assert fit["rate_scale"] < 1.0
+    assert float(out.read_text()) == pytest.approx(fit["duration_seconds"])
+    assert not (tmp_path / "a.fit.wav").exists()
+
+
+def test_rate_change_is_bounded_to_natural_speech(fake_piper, tmp_path):
+    fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 5.0)
+    assert min(fake_piper) >= tts_engine.TTS_FIT_MIN_RATE
+    assert fit["duration_seconds"] > 5.0  # does not destroy speech to hit a bad budget
+
+
+def test_short_take_covered_by_boundary_pause_is_accepted(fake_piper, tmp_path):
+    fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 10.5, accept_under_seconds=0.6)
+    assert fit["passes"] == 1
+
+
+def test_scene_speech_target_uses_pause_headroom():
+    goal = tts_engine.scene_speech_target(
+        {"target_scene_seconds": 10.0, "target_spoken_seconds": 9.6}, 0.9
+    )
+    assert goal["target_seconds"] == 9.6
+    assert goal["accept_under_seconds"] == pytest.approx(0.5)
+
+
+def _plan(words_per_scene):
+    return {"title": "t", "scenes": [
+        {"id": i + 1, "narration_beats": [
+            {"beat_id": f"b{i}", "narration": " ".join(["word"] * n), "visual_action": f"show {i}"}
+        ]}
+        for i, n in enumerate(words_per_scene)
+    ]}
+
+
+def test_scene_a_few_words_off_its_share_is_not_fatal():
+    # Previously: "Scene 2 narration has 41 words; its hard required range is 33-39".
+    budgets = [{**c, "required_narration_beats": 1}
+               for c in director._duration_scene_word_contracts(108, 3)]
+    director._validate_director_scene_contract(_plan([36, 41, 31]), budgets)
+
+
+def test_collapsed_scene_is_still_rejected():
+    budgets = [{**c, "required_narration_beats": 1}
+               for c in director._duration_scene_word_contracts(108, 3)]
+    with pytest.raises(ValueError):
+        director._validate_director_scene_contract(_plan([36, 12, 36]), budgets)

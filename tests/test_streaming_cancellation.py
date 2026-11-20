@@ -20,7 +20,7 @@ def test_cancel_after_planning_builds_no_scene(monkeypatch, tmp_path):
     monkeypatch.setattr(segment_pipeline, "WORK_DIR", tmp_path)
     built = []
     monkeypatch.setattr(segment_pipeline, "_build_segment", lambda *a, **k: built.append(a))
-    monkeypatch.setattr(segment_pipeline, "synthesize", lambda *a, **k: built.append("tts"))
+    monkeypatch.setattr(segment_pipeline, "synthesize_to_duration", lambda *a, **k: built.append("tts"))
 
     def cancel():
         raise Canceled()
@@ -39,10 +39,11 @@ def test_cancel_mid_render_stops_remaining_scenes(monkeypatch, tmp_path):
     state = {"canceled": False}
     built = []
 
-    def fake_tts(text, path, job_id=None):
+    def fake_tts(text, path, target, **kwargs):
         path.write_bytes(b"RIFF")
+        return {"duration_seconds": 1.0, "base_seconds": 1.0, "rate_scale": 1.0, "passes": 1}
 
-    monkeypatch.setattr(segment_pipeline, "synthesize", fake_tts)
+    monkeypatch.setattr(segment_pipeline, "synthesize_to_duration", fake_tts)
     monkeypatch.setattr(segment_pipeline, "audio_duration_seconds", lambda path: 1.0)
 
     def fake_build(job_id, scene, *args, **kwargs):

@@ -44,7 +44,9 @@ from duration_calibrator import (
     record_text_sample,
     calibration_summary,
 )
-from tts_engine import audio_duration_seconds, pad_wav_to_duration, synthesize
+from tts_engine import (
+    audio_duration_seconds, pad_wav_to_duration, scene_speech_target, synthesize_to_duration,
+)
 from explanation_quality import assess_visual_anchor_coverage
 from visual_engine import (
     PLANNER_MODEL, create_visual_plan,
@@ -227,11 +229,32 @@ def _emit(socketio, event: str, payload: Dict[str, Any]) -> None:
         print(f"[event:{event}]", json.dumps(payload, default=str))
 
 
+def _max_boundary_pause() -> float:
+    return max(0.0, float(os.environ.get("MAX_SCENE_BOUNDARY_PAUSE_SECONDS", "0.9")))
+
+
+def _synthesize_scene(scene: Dict[str, Any], raw_wav: Path, job_id: str) -> Dict[str, Any]:
+    """The one TTS call for a scene: natural take, re-voiced only if it misses."""
+    goal = scene_speech_target(scene, _max_boundary_pause())
+    fit = synthesize_to_duration(
+        str(scene.get("narration", "")).strip() or "This scene summarizes the main idea.",
+        raw_wav, goal["target_seconds"], job_id=job_id,
+        accept_under_seconds=goal["accept_under_seconds"],
+    )
+    scene["tts_fit"] = {k: round(float(v), 4) for k, v in fit.items()}
+    return fit
+
+
 def _record_duration_observation(job_dir: Path, plan: Dict[str, Any], segments: List[Dict[str, Any]]) -> None:
     by_id = {int(segment["scene_id"]): segment for segment in segments}
     for scene in plan.get("scenes", []):
         segment = by_id.get(int(scene.get("id", 0)), {})
-        raw_duration = float(segment.get("raw_duration_seconds", 0))
+        # Calibrate from the first, normal-rate take; a re-voiced take would
+        # teach the word budget the wrong speaking rate.
+        raw_duration = float(
+            (scene.get("tts_fit") or {}).get("base_seconds")
+            or segment.get("raw_duration_seconds", 0)
+        )
         if str(scene.get("narration", "")).strip() and raw_duration:
             record_text_sample(str(scene["narration"]), raw_duration, raw_tts=True, tempo_factor=1.0)
 
@@ -253,7 +276,7 @@ def _build_emergency_segment(
     wav = seg_dir / "narration.wav"
     if not wav.is_file():
         if not raw_wav.is_file():
-            synthesize(narration, raw_wav, job_id=job_id)
+            _synthesize_scene(scene, raw_wav, job_id)
         pad_wav_to_duration(
             raw_wav,
             wav,
@@ -435,7 +458,7 @@ def _build_segment(
         raw_duration = float(prepared_duration)
     else:
         if not raw_wav.is_file():
-            synthesize(narration, raw_wav, job_id=job_id)
+            _synthesize_scene(scene, raw_wav, job_id)
         raw_duration = float(scene.get("_prepared_raw_duration") or audio_duration_seconds(raw_wav))
     planned_scene_seconds = float(
         scene.get("allocated_scene_seconds", scene.get("target_scene_seconds", raw_duration))
@@ -443,9 +466,7 @@ def _build_segment(
     # Streaming cannot wait for every scene's audio before allocating a global
     # silence budget. Apply the same per-boundary cap locally so one prediction
     # miss never becomes a multi-second dead-air hold.
-    max_boundary_pause = max(
-        0.0, float(os.environ.get("MAX_SCENE_BOUNDARY_PAUSE_SECONDS", "0.9"))
-    )
+    max_boundary_pause = _max_boundary_pause()
     target_scene_seconds = max(
         raw_duration, min(planned_scene_seconds, raw_duration + max_boundary_pause)
     )
@@ -486,14 +507,11 @@ def _build_segment(
         },
     )
 
-    # ---- narration integrity (no tempo correction) --------------------------
-    # The narration wav is the SCRIPT — changing its speed destroys content:
-    # speeding it up loses words at the end when the video is shorter than the
-    # (pre-adjustment) audio, and slowing it down produces unnatural speech.
-    # Instead of fighting TTS length, every render path sizes the video from
-    # the ACTUAL narration duration (audio-length invariant below), and the
-    # duration calibrator learns from past runs so the script writer budgets
-    # words correctly on future runs. Calibration feedback is still recorded.
+    # ---- narration integrity ------------------------------------------------
+    # Audio is never time-stretched. _synthesize_scene already re-voiced the
+    # take at a bounded speaking rate if it missed its budget; the video is
+    # sized from the actual narration and the calibrator learns from the
+    # normal-rate take. Large residual drift is still reported.
     if target_scene_seconds and target_scene_seconds > 0:
         error_ratio = abs(raw_duration - float(scene.get("target_spoken_seconds", target_scene_seconds))) / max(1.0, target_scene_seconds)
         if error_ratio > 0.15:
@@ -1361,7 +1379,7 @@ def run_streaming_pipeline(
         raw_path = seg_dir / "narration_raw.wav"
         with activate_runtime(runtime):
             if not raw_path.is_file():
-                synthesize(str(scene["narration"]).strip(), raw_path, job_id=job_id)
+                return raw_path, float(_synthesize_scene(scene, raw_path, job_id)["duration_seconds"])
             return raw_path, audio_duration_seconds(raw_path)
 
     tts_pool = ThreadPoolExecutor(max_workers=tts_workers)
@@ -1522,7 +1540,12 @@ def run_streaming_pipeline(
             "audio_source": "raw_tts_plus_boundary_silence",
             "tempo_adjustment_applied": False,
             "calibration_samples_raw_only": True,
-            "tts_passes_per_scene": 1,
+            "tts_passes_per_scene": [
+                int((scene.get("tts_fit") or {}).get("passes", 1)) for scene in plan["scenes"]
+            ],
+            "tts_rate_scale_per_scene": [
+                float((scene.get("tts_fit") or {}).get("rate_scale", 1.0)) for scene in plan["scenes"]
+            ],
             "semantic_revisions": 0,
             "recovered_scene_count": recovered[0],
             "raw_speech_seconds": round(sum(float(s.get("raw_duration_seconds", 0)) for s in segments), 3),

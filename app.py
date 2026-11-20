@@ -43,7 +43,11 @@ ENABLE_STREAMING = (
 )
 
 from director import create_video_plan, narration_word_count
-from tts_engine import audio_duration_seconds, pad_wav_to_duration, resolve_backend, synthesize
+from tts_engine import (
+    audio_duration_seconds, pad_wav_to_duration, resolve_backend, scene_speech_target,
+    synthesize, synthesize_to_duration,
+)
+MAX_SCENE_BOUNDARY_PAUSE_SECONDS = max(0.0, float(os.environ.get("MAX_SCENE_BOUNDARY_PAUSE_SECONDS", "0.9")))
 from video_engine import (
     concat_scene_videos, render_scene_video, render_scene_video_sequence,
     svg_to_png, write_manifest,
@@ -671,10 +675,15 @@ def _generate_tts_pass(
             _raise_if_job_canceled(job_id)
         scene_id = int(scene["id"])
         wav = pass_dir / f"scene_{scene_id:03d}.wav"
-        synthesize(scene["narration"], wav, job_id=job_id)
+        goal = scene_speech_target(scene, MAX_SCENE_BOUNDARY_PAUSE_SECONDS)
+        fit = synthesize_to_duration(
+            scene["narration"], wav, goal["target_seconds"], job_id=job_id,
+            accept_under_seconds=goal["accept_under_seconds"],
+        )
+        scene["tts_fit"] = {k: round(float(v), 4) for k, v in fit.items()}
         if job_id:
             _raise_if_job_canceled(job_id)
-        return wav, audio_duration_seconds(wav)
+        return wav, float(fit["duration_seconds"])
 
     pairs = _parallel_map(scenes, worker, workers=min(MAX_WORKERS, 4))
     audio_files = [p[0] for p in pairs]
@@ -710,7 +719,9 @@ def _fit_narration_duration(
         pauses.append(float(padding["boundary_pause_seconds"]))
     raw_total, final_total = sum(raw_durations), sum(final_durations)
     history = [{
-        "attempt": 1, "tts_passes": 1, "semantic_revisions": 0,
+        "attempt": 1,
+        "tts_passes": sum(int((s.get("tts_fit") or {}).get("passes", 1)) for s in plan["scenes"]),
+        "semantic_revisions": 0,
         "words": narration_word_count(plan), "raw_speech_seconds": round(raw_total, 4),
         "boundary_pause_seconds": round(sum(pauses), 4), "duration_seconds": round(final_total, 4),
         "target_seconds": round(float(target_seconds), 4),
@@ -1273,7 +1284,8 @@ def _run_video_job(job_id: str, payload: Dict[str, Any]) -> None:
         for scene in plan.get("scenes", []):
             record_text_sample(
                 str(scene.get("narration", "")),
-                float(scene.get("raw_audio_duration_seconds", 0)),
+                float((scene.get("tts_fit") or {}).get("base_seconds")
+                      or scene.get("raw_audio_duration_seconds", 0)),
                 raw_tts=True,
                 tempo_factor=1.0,
             )
@@ -1315,7 +1327,12 @@ def _run_video_job(job_id: str, payload: Dict[str, Any]) -> None:
                 "audio_source": "raw_tts_plus_boundary_silence",
                 "tempo_adjustment_applied": False,
                 "calibration_samples_raw_only": True,
-                "tts_passes": 1,
+                "tts_passes": [
+                    int((scene.get("tts_fit") or {}).get("passes", 1)) for scene in plan["scenes"]
+                ],
+                "tts_rate_scale_per_scene": [
+                    float((scene.get("tts_fit") or {}).get("rate_scale", 1.0)) for scene in plan["scenes"]
+                ],
                 "semantic_revisions": 0,
                 "boundary_pause_seconds": round(sum(float(s.get("boundary_pause_seconds", 0)) for s in plan["scenes"]), 3),
                 "target_error_seconds": round(final_duration - target_seconds, 3),
