@@ -216,7 +216,7 @@ def _sanitize_fx(raw: Any) -> Dict[str, Any]:
         elif key == "asset" and isinstance(value, str) and re.fullmatch(r"[a-z0-9\-]{1,64}", value):
             out["asset"] = value
         elif key in {"amp", "period", "phase", "dx", "dy", "s", "cx", "cy", "z", "to", "n", "speed",
-                     "size", "stop", "floor"}:
+                     "size", "stop", "floor", "shrink"}:
             number = _num(value, None)
             if number is not None and math.isfinite(number):
                 out[key] = max(-1e9, min(1e9, number))
@@ -290,8 +290,9 @@ def element_attrs_progress(anim: Dict[str, Any], p: float, element: Dict[str, An
         s = 0.55 + 0.45 * ease
         return {"transform": _about(cx, cy, f"scale({s:.4f})")}
     if kind == "pulse":
-        s = 1.0 + 0.09 * math.sin(math.pi * p)
-        return {"transform": _about(cx, cy, f"scale({s:.4f})")}
+        # Retired: a scale bump reads as a box growing and shrinking. Emphasis
+        # is a calm outline (an element of its own), so a pulse draws nothing.
+        return {}
     if kind == "move":
         dx = float(anim.get("dx", -24.0))
         dy = float(anim.get("dy", 0.0))
@@ -334,7 +335,7 @@ def _stage_attrs(anim: Dict[str, Any], p: float, element: Dict[str, Any]) -> Dic
     if kind == "vanish":
         e = _ease_in_out(p)
         floor = min(0.6, max(0.0, float(fx.get("floor", 0.0) or 0.0)))
-        shrink = 0.45 if floor <= 0 else 0.12
+        shrink = float(fx["shrink"]) if "shrink" in fx else (0.45 if floor <= 0 else 0.12)
         return {"opacity": f"{max(floor, 1.0 - e * (1.0 - floor)):.3f}",
                 "transform": _about(cx, cy, f"scale({1.0 - shrink * e:.4f})")}
     if kind == "shift":
@@ -361,7 +362,7 @@ def _stage_attrs(anim: Dict[str, Any], p: float, element: Dict[str, Any]) -> Dic
         amp = float(fx.get("amp", 3.0)) * ramp
         return {"transform": f"translate({amp * math.sin(elapsed * 31.0):.2f} {amp * 0.6 * math.sin(elapsed * 23.0 + 1):.2f})"}
     if kind == "breathe":
-        return {"transform": _about(cx, cy, f"scale({1.0 + 0.05 * ramp * math.sin(phase):.4f})")}
+        return {}   # retired: no repeated scale oscillation
     if kind == "twinkle":
         return {"opacity": f"{0.55 + 0.45 * math.sin(phase):.3f}"}
     return {}

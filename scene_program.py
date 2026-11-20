@@ -34,7 +34,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from vector_kit import (
     CANVAS_HEIGHT, CANVAS_WIDTH, FONT, _anchor_words, _beat, _number, _refs, _short,
-    _slug, fit_lines, rich_text, text_width,
+    _slug, fit_lines, rich_text, text_width, _STOP as _STOP_WORDS,
 )
 
 COMPILER_NAME = "scene_kit_program_v1"
@@ -126,8 +126,29 @@ _STYLE_WORDS = {"glowing", "glow", "glows", "highlighted", "highlight", "animate
                 "big", "faded", "dashed", "moving", "spinning", "visual", "diagram", "image"}
 
 
+# Drawing nouns/adjectives that never name the idea itself ("Risk icons",
+# "Leadership badge", "glowing core"): removed from any visible label.
+_DRAW_WORDS = {"icon", "icons", "badge", "badges", "symbol", "symbols", "graphic", "graphics",
+               "illustration", "illustrations", "image", "images", "picture", "pictures", "sticker",
+               "stickers", "emoji", "emojis", "clipart", "glowing", "animated", "highlighted", "pulsing",
+               "blinking", "flashing", "sparkling", "placeholder"}
+_STYLE_ONLY = _STYLE_WORDS | _DRAW_WORDS | {"shapes", "shape", "boxes", "arrows", "cards", "card", "elements",
+                                            "element", "visuals", "visual", "items", "group", "row", "column"}
+
+
+def _label(value: Any, limit: int) -> str:
+    """A visible label without drawing instructions; '' when nothing is left."""
+    text = _text(value, limit)
+    words = re.findall(r"[A-Za-z]+", text)
+    if not words or all(w.lower() in _STYLE_ONLY for w in words):
+        return "" if words else text
+    kept = [t for t in text.split(" ") if re.sub(r"[^A-Za-z]", "", t).lower() not in _DRAW_WORDS
+            or not re.sub(r"[^A-Za-z]", "", t)]
+    return " ".join(kept).strip(" -:,") or text
+
+
 def _note(value: Any) -> str:
-    note = _text(value, 56)
+    note = _label(value, 56)
     words = re.findall(r"[a-z]+", note.lower())
     return "" if words and all(w in _STYLE_WORDS for w in words) else note
 
@@ -145,8 +166,20 @@ def _num_list(values: Any, limit: int) -> List[float]:
     return out
 
 
+def _label_list(values: Any, limit: int, size: int) -> List[str]:
+    return [t for t in (_label(v, size) for v in (values if isinstance(values, list) else [])[:limit]) if t]
+
+
 def _str_list(values: Any, limit: int, size: int) -> List[str]:
     return [t for t in (_text(v, size) for v in (values if isinstance(values, list) else [])[:limit]) if t]
+
+
+_CODE_RE = re.compile(r"(?:^\s*(?:def|for|while|if|return|class|import|function|let|const|var)\b.*[:({=]"
+                      r"|^\s*[A-Za-z_][A-Za-z0-9_.]*\s*(?:=|\+=|-=)\s*\S|[A-Za-z_]\w*\([^)]*\)\s*[:;{]?\s*$)")
+
+
+def _looks_like_code(text: str) -> bool:
+    return bool(text) and bool(_CODE_RE.search(text)) and (" " not in text.strip() or "=" in text or "(" in text)
 
 
 def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str, Any]]:
@@ -156,7 +189,7 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
     kind = _KIND_ALIASES.get(kind, kind)
     if kind not in PART_KINDS or (kind == "group" and depth > 0):
         kind = "box"
-    label = _text(raw.get("label") or raw.get("title") or raw.get("name"), 40)
+    label = _label(raw.get("label") or raw.get("title") or raw.get("name"), 40)
     pid = _id(raw.get("id") or label, f"p{index + 1}")
     while pid in seen:
         pid = f"{pid}_{index + 1}"
@@ -165,9 +198,15 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
                             "note": _note(raw.get("note") or raw.get("detail") or raw.get("sub")),
                             "beat": _beat(raw.get("beat")), "at": _text(raw.get("at"), 40),
                             "refs": _refs(raw.get("refs") or raw.get("semantic_refs")),
-                            "side": _text(raw.get("side") or raw.get("group"), 24),
+                            "side": _label(raw.get("side") or raw.get("group"), 24),
                             "replaces": _id(raw.get("replaces"), "") if raw.get("replaces") else "",
                             "icon": _short(raw.get("icon"), 32)}
+    raw_label = str(raw.get("label") or "")
+    if kind == "box" and _looks_like_code(raw_label):
+        # code written into a card becomes a code part (line-by-line reveal)
+        kind = part["kind"] = "code"
+        raw = {**raw, "lines": [raw_label] + [str(raw.get("note") or "")] * bool(raw.get("note"))}
+        part["label"], part["note"] = "", ""
     if kind == "box":
         shape = str(raw.get("shape") or "card").strip().lower()
         part["shape"] = _SHAPE_ALIASES.get(shape, shape) if _SHAPE_ALIASES.get(shape, shape) in SHAPES else "card"
@@ -178,15 +217,15 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
         if not part["value"]:
             return None
     elif kind == "list":
-        part["items"] = _str_list(raw.get("items") or raw.get("points"), 5, 54)
+        part["items"] = _label_list(raw.get("items") or raw.get("points"), 5, 54)
         if not part["items"]:
             return None
     elif kind == "layers":
         sizes = [int(max(1, min(8, n))) for n in _num_list(raw.get("sizes") or raw.get("n"), 6)]
         part["sizes"] = sizes if len(sizes) >= 2 else [3, 5, 5, 2]
-        part["names"] = _str_list(raw.get("names"), 6, 16)
+        part["names"] = _label_list(raw.get("names"), 6, 16)
     elif kind == "grid":
-        items = _str_list(raw.get("items") or raw.get("cells"), 12, 12)
+        items = _label_list(raw.get("items") or raw.get("cells"), 12, 12)
         count = _number(raw.get("n") or raw.get("count"))
         part["items"] = items
         part["n"] = len(items) if items else int(max(2, min(16, count or 8)))
@@ -210,7 +249,7 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
                 when, what = event[0], event[1]
             else:
                 continue
-            when, what = _text(when, 14), _text(what, 28)
+            when, what = _text(when, 14), _label(what, 28)
             if when or what:
                 events.append({"when": when, "label": what})
         if len(events) < 2:
@@ -248,7 +287,7 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
             dst = actors.index(dst) if dst in actors else (int(dst) if isinstance(dst, int) else None)
             if src is None or dst is None or src == dst or not (0 <= src < len(actors)) or not (0 <= dst < len(actors)):
                 continue
-            messages.append({"from": src, "to": dst, "label": _text(message.get("label"), 22),
+            messages.append({"from": src, "to": dst, "label": _label(message.get("label"), 22),
                              "at": _text(message.get("at"), 30), "beat": _beat(message.get("beat"))})
         if len(actors) < 2 or not messages:
             return None
@@ -303,7 +342,7 @@ def sanitize_program(raw: Any) -> Dict[str, Any]:
             continue
         kind = str(link.get("kind") or link.get("style") or "arrow").strip().lower()
         links.append({"id": f"{src}>{dst}", "from": src, "to": dst,
-                      "label": _text(link.get("label"), 24),
+                      "label": _label(link.get("label"), 24),
                       "kind": kind if kind in LINK_KINDS else "arrow",
                       "refs": _refs(link.get("refs") or link.get("semantic_refs")),
                       "beat": _beat(link.get("beat")), "at": _text(link.get("at"), 30)})
@@ -338,13 +377,183 @@ def sanitize_program(raw: Any) -> Dict[str, Any]:
                       "mark": mark or ("cross" if str(step.get("mark", "")).lower() in {"cross", "x", "no", "fail"} else "check"),
                       "refs": _refs(step.get("refs"))})
     steps = steps[:MAX_STEPS]
-    sides = _str_list(raw.get("sides"), 2, 22)
+    sides = _label_list(raw.get("sides"), 2, 22)
     takeaway = raw.get("takeaway")
     if isinstance(takeaway, dict):
         takeaway = takeaway.get("text")
-    return {"title": _text(raw.get("title"), 64), "layout": layout, "parts": parts,
+    return {"title": _label(raw.get("title"), 64), "layout": layout, "parts": parts,
             "links": links, "steps": steps, "sides": sides,
             "takeaway": _text(takeaway, 120)}
+
+
+# ---------------------------------------------------------------------------
+# on-screen numbers come from the narration or the scene's facts, never from
+# the drawing: an unsourced number is removed and a chart keeps only its shape
+# ---------------------------------------------------------------------------
+
+_NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen twenty".split()) if w != "one"}   # "one of", "one system"
+_NUMBER_WORDS.update({"thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
+                      "ninety": 90, "hundred": 100, "thousand": 1000, "twice": 2, "double": 2, "half": 0.5})
+_MULTIPLIER_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+)?\s?[x×](?![A-Za-z0-9])", re.I)
+
+
+def _quantities(text: str) -> List[str]:
+    from quantity_policy import quantified_tokens
+    return quantified_tokens(text) + _MULTIPLIER_RE.findall(text)
+
+
+def _canon(token: str) -> str:
+    """'5x' -> '5', '$1,200' -> '1200', '40 %' -> '40%': the number a viewer reads."""
+    t = re.sub(r"[\s,$€£₹]+", "", str(token).lower())
+    t = re.sub(r"[x×]$", "", t)
+    t = re.sub(r"(percent|percentage)$", "%", t)
+    return t
+
+
+def _sourced_numbers(text: str) -> set:
+    allowed = set()
+    for token in _quantities(text):
+        c = _canon(token)
+        allowed.add(c)
+        allowed.add(re.sub(r"[^0-9.]", "", c))
+    for word in re.findall(r"[a-z]+", text.lower()):
+        if word in _NUMBER_WORDS:
+            n = _NUMBER_WORDS[word]
+            allowed.add(str(n) if not isinstance(n, float) else "0.5")
+    for a, b in re.findall(r"\b(\d+)\s*[-–]\s*(\d+)\b", text):   # "6-7 months"
+        allowed.update({a, b})
+    return {a for a in allowed if a}
+
+
+def _unsourced(token: str, allowed: set, structural: bool) -> bool:
+    from quantity_policy import quantity_requires_source
+    c = _canon(token)
+    bare = re.sub(r"[^0-9.]", "", c)
+    if c in allowed or (bare and bare in allowed and not re.search(r"[%$€£₹]", token)):
+        return False
+    if re.fullmatch(r"\d+[x×]", token.replace(" ", ""), re.I):
+        return True        # "5x" is a claim
+    small_index = bool(re.fullmatch(r"\d{1,2}", c)) and int(c) <= 12
+    return quantity_requires_source(token, structural_context=structural and small_index)
+
+
+def _strip_numbers(text: str, allowed: set, structural: bool = True) -> Tuple[str, int]:
+    removed = 0
+    for token in sorted(set(_quantities(text)), key=len, reverse=True):
+        if _unsourced(token, allowed, structural):
+            text = re.sub(r"(?<![\w.])" + re.escape(token) + r"(?![\w])", " ", text)
+            removed += 1
+    text = re.sub(r"\s{2,}", " ", re.sub(r"\s*[:=]\s*$", "", text)).strip(" :=,-–")
+    return re.sub(r"\(\s*\)", "", text).strip(), removed
+
+
+def _narrated_shape(text: str) -> str:
+    t = text.lower()
+    if re.search(r"exponential|accelerat|faster and faster|explo(?:de|sion|sive)|snowball|compound|skyrocket|runaway|takes? off", t):
+        return "exponential"
+    if re.search(r"plateau|levels? off|saturat|diminishing|flatten|slows? down", t):
+        return "plateau"
+    if re.search(r"declin|decreas|drops?|falls?|shrink|reduc|lower|goes? down|cuts?", t):
+        return "falling"
+    if re.search(r"steady|linear|constant rate|grows? steadily", t):
+        return "linear"
+    return ""
+
+
+def _shape_values(shape: str, n: int, values: List[float]) -> List[float]:
+    if shape == "exponential":
+        return [round(1.6 ** i, 3) for i in range(n)]
+    if shape == "plateau":
+        return [round(1 - 0.55 ** (i + 1), 3) for i in range(n)]
+    if shape == "falling":
+        return [round(1.0 - 0.8 * i / max(1, n - 1), 3) for i in range(n)]
+    if shape == "linear":
+        return [float(i + 1) for i in range(n)]
+    return [max(0.0, v) for v in values]
+
+
+def enforce_sources(prog: Dict[str, Any], source_text: str) -> Tuple[Dict[str, Any], int]:
+    """Remove every on-screen number the narration/facts do not state.
+
+    Labels lose the number, notes and timeline dates are dropped, a value
+    becomes a plain card, and a chart keeps the narrated shape without values.
+    Code lines and equations are notation and stay as written.
+    """
+    allowed = _sourced_numbers(source_text)
+    removed = 0
+
+    def clean(text: str, structural: bool = True) -> str:
+        nonlocal removed
+        out, n = _strip_numbers(text, allowed, structural)
+        removed += n
+        return out
+
+    def fix(part: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        nonlocal removed
+        part["label"] = clean(part.get("label", ""))
+        if part.get("note"):
+            stripped, n = _strip_numbers(part["note"], allowed, False)
+            if n:
+                removed += n
+                part["note"] = ""
+        kind = part["kind"]
+        if kind == "value":
+            value, n = _strip_numbers(part["value"], allowed, False)
+            if n or not re.search(r"\d", part["value"]):
+                removed += n
+                if not part["label"] and not value:
+                    return None
+                part.update({"kind": "box", "shape": "card", "label": part["label"] or value})
+                part.pop("value", None)
+        elif kind in {"list", "grid"}:
+            part["items"] = [i for i in (clean(x) for x in part.get("items", [])) if i] or \
+                ([] if kind == "grid" else ["—"])
+        elif kind == "layers":
+            part["names"] = [clean(x) for x in part.get("names", [])]
+        elif kind == "table":
+            part["rows"] = [[clean(c, False) for c in row] for row in part["rows"]]
+        elif kind == "timeline":
+            for event in part["events"]:
+                when, n = _strip_numbers(event["when"], allowed, False)
+                if n:
+                    removed += n
+                    event["when"] = ""
+                event["label"] = clean(event["label"])
+        elif kind == "sequence":
+            for message in part["messages"]:
+                message["label"] = clean(message["label"])
+        elif kind == "chart":
+            bad = sum(1 for v in part["values"] if _unsourced(_num_text(v, ""), allowed, False))
+            part["labels"] = [clean(x, False) for x in part["labels"]]
+            if bad:
+                removed += bad
+                part["qualitative"] = True
+                part["unit"] = ""
+                part["values"] = _shape_values(_narrated_shape(source_text), len(part["values"]), part["values"])
+        if kind == "box" and not part["label"]:
+            return None
+        if kind == "group":
+            part["parts"] = [c for c in (fix(c) for c in part["parts"]) if c]
+            if not part["parts"]:
+                return None
+        return part
+
+    parts = [p for p in (fix(p) for p in prog["parts"]) if p]
+    ids = {p["id"] for p in parts} | {c["id"] for p in parts for c in p.get("parts", [])}
+    links = [l for l in prog["links"] if l["from"] in ids and l["to"] in ids]
+    for link in links:
+        link["label"] = clean(link["label"])
+    steps = [st for st in prog["steps"] if all(x in ids for x in st["on"].split(">"))]
+    for st in steps:
+        if st.get("value"):
+            st["value"], n = _strip_numbers(st["value"], allowed, False)
+            removed += n
+    out = {**prog, "parts": parts, "links": links, "steps": steps,
+           "title": clean(prog.get("title", "")), "takeaway": clean(prog.get("takeaway", "")),
+           "sides": [clean(x) for x in prog.get("sides", [])]}
+    return out, removed
 
 
 def has_scene_program(plan: Any) -> bool:
@@ -888,15 +1097,18 @@ def spec_chart(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
     vf, lf = _fs(17, k), _fs(16, k)
     vmax = max(max(values), 1e-9)
     ctype = part["type"]
+    shown = not part.get("qualitative")   # unsourced numbers: the shape only
     if ctype == "pie":
         r = 100 * k
-        legend = [wrap(f"{labels[i] or f'Part {i + 1}'} {round(100 * values[i] / max(sum(values), 1e-9))}%", lf, 200 * k, 1)
+        legend = [wrap(f"{labels[i] or f'Part {i + 1}'}" +
+                       (f" {round(100 * values[i] / max(sum(values), 1e-9))}%" if shown else ""), lf, 200 * k, 1)
                   for i in range(n)]
         lw = max(block_w(l, f) for l, f in legend) + 26 * k
         w = max(2 * r + 30 * k + lw, block_w(head, hf, True))
         h = hh + max(2 * r, n * 28 * k)
     else:
-        slot = max(64 * k, max(text_width(v, vf, True) for v in [_num_text(v, unit) for v in values]) + 14 * k)
+        slot = max(64 * k, (max(text_width(v, vf, True) for v in [_num_text(v, unit) for v in values]) + 14 * k)
+                   if shown else 0.0)
         lab = [wrap(l, lf, slot - 6 * k, 2) for l in labels]
         lab_h = max((block_h(l, f) for l, f in lab), default=0.0)
         plot = 180 * k
@@ -949,8 +1161,9 @@ def spec_chart(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
             if ctype == "bar":
                 marks.append(c.rect(f"{pid}_bar{i}", cx - slot * 0.32, base - bh, slot * 0.64, bh, pid,
                                     color if i == values.index(max(values)) else tint, accent, 2, rx=5 * k, layer=2))
-            value_ids.append(c.text(f"{pid}_v{i}", cx, base - bh - 6 * k - vf * LINE_H, [_num_text(v, unit)], vf,
-                                    pid, THEME["ink"], "700"))
+            if shown:
+                value_ids.append(c.text(f"{pid}_v{i}", cx, base - bh - 6 * k - vf * LINE_H, [_num_text(v, unit)], vf,
+                                        pid, THEME["ink"], "700"))
             lines, f = lab[i]
             if lines:
                 ids.append(c.text(f"{pid}_x{i}", cx, base + 8 * k, lines, f, pid, THEME["muted"]))
@@ -962,10 +1175,10 @@ def spec_chart(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
                              layer=2, length=length)
             dots = [c.circle(f"{pid}_pt{i}", px, py, 6 * k, pid, "#FFFFFF", accent, 3, 3) for i, (px, py) in enumerate(pts)]
             return {"all": ids + [line_id] + dots + value_ids, "shape": line_id, "line": line_id,
-                    "items": [[d_, v_] for d_, v_ in zip(dots, value_ids)], "body": ids, "accent": accent,
+                    "items": [[d_] + value_ids[i:i + 1] for i, d_ in enumerate(dots)], "body": ids, "accent": accent,
                     "tint": tint, "chart": "line", "values": values, "unit": unit}
         return {"all": ids + marks + value_ids, "shape": marks[0], "bars": marks,
-                "items": [[m, t] for m, t in zip(marks, value_ids)], "value_ids": value_ids, "body": ids,
+                "items": [[m] + value_ids[i:i + 1] for i, m in enumerate(marks)], "value_ids": value_ids, "body": ids,
                 "accent": accent, "tint": tint, "chart": "bar", "values": values, "unit": unit}
 
     return Spec(w, h, draw)
@@ -1847,6 +2060,7 @@ class _Timeline:
         self.deferred_items = {s["on"] for s in prog["steps"] if s["do"] == "next"}
         self.targeted = {s["on"] for s in prog["steps"]}
         self.entered_on: Dict[str, Tuple[List[str], str]] = {}
+        self.cycle: Dict[str, int] = {}
         self.n = 0
 
     # events -------------------------------------------------------------
@@ -1986,6 +2200,20 @@ class _Timeline:
         p0 = route[0] if isinstance(route[0], tuple) else (route["q"][0], route["q"][1])
         return self.c.circle(eid, p0[0], p0[1], 9.0, f"token:{eid}", color, "#FFFFFF", 2.5, 8, role="transient")
 
+    def _signal(self, pid: str, h: Dict[str, Any], words: List[str], beat: str) -> None:
+        """A signal glides through a layered network, first layer to last."""
+        layers = [l for l in h.get("layers", []) if l]
+        if len(layers) < 2 or not self.room():
+            self._highlight(pid, h, None, words, beat)
+            return
+        def centre(layer: List[str]) -> Tuple[float, float]:
+            pts = [(float(self.by_id[e].get("x", 0)), float(self.by_id[e].get("y", 0))) for e in layer]
+            return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+        (x0, y0), (x1, y1) = centre(layers[0]), centre(layers[-1])
+        q = [x0, y0, (x0 + x1) / 2, (y0 + y1) / 2, x1, y1]
+        token = self._token(((x0, y0),), h["accent"], f"sig_{self.n}")
+        self.event(words, beat, [(token, "glide", 1.6, 0.0, {"q": q})])
+
     def _halo(self, box: Box, owner: str, color: str, eid: str) -> str:
         b = inflate(box, 7)
         return self.c.rect(eid, b[0], b[1], b[2] - b[0], b[3] - b[1], owner, "none", color, 3.5, rx=18, layer=6,
@@ -2014,9 +2242,10 @@ class _Timeline:
                     if self.room():
                         token = self._token(((route["q"][0], route["q"][1]),), route["accent"], f"tok_{self.n}")
                         anims.append((token, "glide", 1.1, 0.0, {"q": route["q"]}))
-                    if target:
-                        anims.append((target, "pulse", 0.6, 1.0, None))
-                    self.event(words, beat, anims)
+                    if anims:
+                        self.event(words, beat, anims)
+                    elif route["to"] in self.parts:
+                        self._highlight(route["to"], self.comp.handles[route["to"]], None, words, beat)
             return
         if on not in self.comp.handles:
             return
@@ -2042,20 +2271,17 @@ class _Timeline:
             words = []  # the action rides on the entrance's word
         if do == "count":
             if part["kind"] == "value" and not fresh and h.get("number") is not None:
-                self.event(words, beat, [(h["value"], "count", 1.1, 0.0, None), (h["shape"], "pulse", 0.6, 0.0, None)])
-            elif part["kind"] == "chart" and h.get("value_ids"):
-                self.event(words, beat, [(v, "pulse", 0.5, n_ * 0.12, None) for n_, v in enumerate(h["value_ids"])])
+                self.event(words, beat, [(h["value"], "count", 1.1, 0.0, None)])
             else:
                 self._highlight(on, h, None, words, beat)
         elif do == "grow":
             if part["kind"] == "chart" and h.get("bars"):
-                self.event(words, beat, [(b, "pulse", 0.6, n_ * 0.15, None) for n_, b in enumerate(h["bars"])])
+                self.event(words, beat, [(b, "grow", 0.7, n_ * 0.15, None) for n_, b in enumerate(h["bars"])])
             else:
                 self._highlight(on, h, None, words, beat)
         elif do == "flow":
             if part["kind"] == "layers":
-                anims = [(eid, "pulse", 0.5, li * 0.25, None) for li, layer in enumerate(h["layers"]) for eid in layer]
-                self.event(words, beat, anims)
+                self._signal(on, h, words, beat)
             elif part["kind"] == "sequence":
                 for n_ in range(len(h["items"])):
                     self.item(on, n_, words if n_ == 0 else [], beat)
@@ -2088,6 +2314,10 @@ class _Timeline:
                 self._highlight(on, h, len(items) - 1, words, beat)
         elif do == "highlight":
             item = (s["item"] - 1) if s["item"] else None
+            if item is None and part["kind"] == "code" and h.get("item_boxes"):
+                # code is explained line by line
+                self.cycle[on] = self.cycle.get(on, -1) + 1
+                item = self.cycle[on] % len(h["item_boxes"])
             self._highlight(on, h, item, words, beat)
         elif do == "mark" and not self.room(2):
             self._highlight(on, h, None, words, beat)
@@ -2113,7 +2343,8 @@ class _Timeline:
                                layer=7, length=24)
             self.event(words, beat, [(badge, "pop", 0.45, 0.0, None), (mark, "draw", 0.4, 0.3, None)])
         elif do == "zoom":
-            self.event(words, beat, [(h["shape"], "zoom", 2.4, 0.0, {"z": 1.14})])
+            # a camera zoom crops the title and edges; focus is an outline
+            self._highlight(on, h, None, words, beat)
 
     def _highlight(self, pid: str, h: Dict[str, Any], item: Optional[int], words: List[str], beat: str) -> None:
         box = self.comp.boxes[pid]
@@ -2124,7 +2355,6 @@ class _Timeline:
                 self.item(pid, item, [], beat)
             b = boxes[item]
             if self.parts[pid]["kind"] == "code" and not self.room():
-                self.event(words, beat, [(h["items"][item][-1], "pulse", 0.6, 0.0, None)])
                 return
             if self.parts[pid]["kind"] == "code":
                 bar = self.c.rect(f"{pid}_hl{self.n}", b[0], b[1], b[2] - b[0], b[3] - b[1], pid, h["accent"], rx=6,
@@ -2138,16 +2368,13 @@ class _Timeline:
                 return
             box = b
         if not self.room():
-            if h.get("shape"):
-                self.event(words, beat, [(h["shape"], "pulse", 0.6, 0.0, None)])
             return
+        # one calm emphasis: an outline fades in and stays until the next one
         halo = self._halo(box, f"halo:{pid}", h["accent"], f"halo_{self.n}")
         if self.halo:
-            anims.append((self.halo, "vanish", 0.4, 0.0, None))
+            anims.append((self.halo, "vanish", 0.4, 0.0, {"shrink": 0.0}))
         self.halo = halo
-        anims += [(halo, "pop", 0.45, 0.0, None), (halo, "breathe", 1.0, 0.45, {"amp": 2.0, "period": 2.6})]
-        if h.get("shape"):
-            anims.append((h["shape"], "pulse", 0.6, 0.0, None))
+        anims.append((halo, "fade", 0.5, 0.0, None))
         self.event(words, beat, anims)
 
     # beats --------------------------------------------------------------
@@ -2160,11 +2387,10 @@ class _Timeline:
                 return i
         return None
 
-    def finish(self) -> List[Dict[str, Any]]:
-        ids = [str(b.get("id") or "") for b in self.beats]
-        index = {b: i for i, b in enumerate(ids)}
-        cursor = 0
-        groups = 0
+    def _assign(self) -> List[Optional[int]]:
+        """Beat index of every event (narration order, never backwards)."""
+        index = {str(b.get("id") or ""): i for i, b in enumerate(self.beats)}
+        cursor, out = 0, []
         total = max(1, len(self.events))
         for n_, ev in enumerate(self.events):
             bi = index.get(ev["beat"]) if ev["beat"] else None
@@ -2172,11 +2398,87 @@ class _Timeline:
                 found = self._beat_for(ev["words"], cursor)
                 # an unanchored event keeps its share of the narration
                 bi = found if found is not None else max(cursor, min(len(self.beats) - 1, n_ * len(self.beats) // total))
-                cursor = bi
             elif bi is not None:
-                # events are in narration order: never earlier than the last
                 bi = max(cursor, bi)
-                cursor = bi
+            cursor = bi if bi is not None else cursor
+            out.append(bi)
+        return out
+
+    def keep_alive(self) -> None:
+        """Every stretch of narration gets its own visible change.
+
+        A beat of ~18 spoken words (about 7 s) with nothing new on screen
+        reads as a slide. Such beats get a motion tied to their own words:
+        a token sent along a link of the part they talk about, or a calm
+        outline on that part. Inserted in narration order.
+        """
+        if not self.beats or not self.shown:
+            return
+        stop = _STOP_WORDS
+        for _round in range(3):
+            assigned = self._assign()
+            counts = [0] * len(self.beats)
+            for bi in assigned:
+                if bi is not None:
+                    counts[bi] += 1
+            need = [i for i, b in enumerate(self.beats)
+                    if counts[i] < max(1, math.ceil(len(str(b.get("text", "")).split()) / 18))]
+            if not need:
+                return
+            added = False
+            for bi in need:
+                if not self.room():
+                    return
+                words = [w for w in re.findall(r"[a-z0-9']+", str(self.beats[bi].get("text", "")).lower())
+                         if w not in stop and len(w) > 2]
+                best, hit = None, []
+                for pid, part in self.parts.items():
+                    if pid not in self.shown or pid not in self.comp.boxes:
+                        continue
+                    label = set(re.findall(r"[a-z0-9']+", f"{part.get('label', '')} {part.get('note', '')}".lower()))
+                    common = [w for w in words if w in label]
+                    if common and (best is None or len(common) > len(hit)):
+                        best, hit = pid, common
+                if best is None:   # no part named: the part the scene is about
+                    best = next((p["id"] for p in self.prog["parts"] if p["id"] in self.shown), None)
+                if best is None:
+                    continue
+                beat_id = str(self.beats[bi].get("id") or "")
+                at = len(self.events)
+                for k_, ev in enumerate(assigned):
+                    if ev is not None and ev <= bi:
+                        at = k_ + 1
+                if not any(ev is not None and ev <= bi for ev in assigned):
+                    at = 0 if bi == 0 else at
+                before = len(self.events)
+                link = next((lid for lid, r in self.comp.routes.items()
+                             if lid in self.drawn and best in (r["from"], r["to"])), None)
+                if link and (bi + _round) % 2 == 0:
+                    r = self.comp.routes[link]
+                    token = self._token(((r["q"][0], r["q"][1]),), r["accent"], f"tok_ka{self.n}_{bi}")
+                    self.n += 1
+                    self.event(hit[:1], beat_id, [(token, "glide", 1.1, 0.0, {"q": r["q"]})])
+                else:
+                    self.n += 1
+                    h = self.comp.handles[best]
+                    boxes = h.get("item_boxes") or []
+                    item = None
+                    if boxes:   # point at the next line / item instead of the whole part
+                        self.cycle[best] = self.cycle.get(best, -1) + 1
+                        item = self.cycle[best] % len(boxes)
+                    self._highlight(best, h, item, hit[:1], beat_id)
+                fresh = self.events[before:]
+                del self.events[before:]
+                self.events[at:at] = fresh
+                added = added or bool(fresh)
+            if not added:
+                return
+
+    def finish(self) -> List[Dict[str, Any]]:
+        self.keep_alive()
+        ids = [str(b.get("id") or "") for b in self.beats]
+        groups = 0
+        for n_, (ev, bi) in enumerate(zip(self.events, self._assign())):
             beat = ids[bi] if bi is not None and ids else ""
             groups += 1
             # the opening object appears with the first word, so the picture
@@ -2208,7 +2510,10 @@ def _solve(prog: Dict[str, Any]) -> Tuple[Optional[Composition], int]:
                 rows = [0] if layout not in {"flow", "grid"} else [0] + [r for r in (2, 3, 4) if r < n]
                 for per_row in rows:
                     candidates.append((lean, layout, gap_mult, per_row))
+    best_clean: Optional[Composition] = None
     for lean, layout, gap_mult, per_row in candidates:
+        if lean and best_clean is not None:
+            break          # a full (non-lean) clean layout beats any lean one
         comp = _compose(prog, layout, lean, gap_mult, per_row)
         tried += 1
         if comp is None:
@@ -2216,23 +2521,35 @@ def _solve(prog: Dict[str, Any]) -> Tuple[Optional[Composition], int]:
         clean = comp.violations["overlaps"] + comp.violations["out_of_bounds"] == 0
         if len(comp.canvas.elements) > ELEMENT_BUDGET and not lean:
             clean = False
-        if clean and (comp.k >= 0.72 or layout != prog["layout"] or lean):
-            return comp, tried
+        if clean:
+            # the declared layout wins when it reads comfortably; otherwise
+            # the clean alternative with the largest type does
+            if layout == prog["layout"] and comp.k >= 1.0:
+                return comp, tried
+            if best_clean is None or comp.k > best_clean.k + 0.05:
+                best_clean = comp
         if best is None or score(comp) < score(best):
             best = comp
         if tried >= 40:
             break
-    return best, tried
+    return (best_clean or best), tried
 
 
-def compile_scene_program(raw: Any, beats: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+def compile_scene_program(raw: Any, beats: Optional[List[Dict[str, Any]]] = None,
+                          facts: str = "") -> Dict[str, Any]:
     """Program JSON -> visual plan with elements and word-anchored animations.
 
+    ``facts`` is the scene's source text beyond its narration (claims, stated
+    figures); together they are the only allowed origin of on-screen numbers.
     Returns {} when the program is unusable (nothing valid, or no layout with
     zero overlap / out-of-bounds violations exists).
     """
     prog = sanitize_program(raw)
     if not prog:
+        return {}
+    source = " ".join([str(b.get("text") or "") for b in (beats or []) if isinstance(b, dict)] + [str(facts or "")])
+    prog, unsourced = enforce_sources(prog, source)
+    if not prog["parts"]:
         return {}
     comp, tried = _solve(prog)
     while comp is not None and (comp.violations["overlaps"] or comp.violations["out_of_bounds"]
@@ -2300,6 +2617,7 @@ def compile_scene_program(raw: Any, beats: Optional[List[Dict[str, Any]]] = None
             "semantic_refs": refs,
             "coordinate_fields_from_llm": 0,
             "card_only": set(counts) <= {"box"} and not prog["steps"],
+            "unsourced_numbers_removed": unsourced,
             "alignment": {"overlaps": v["overlaps"], "out_of_bounds": v["out_of_bounds"],
                           "layouts_tried": tried, "element_count": len(elements)},
             "node_overlap_count": v["overlaps"],
@@ -2326,10 +2644,10 @@ chart {type:bar|line|pie,values:[...],labels:[...],unit} | timeline {events:[{wh
 code {label,lines:[...<=8]} | table {rows:[[h1,h2],[a,b]]} | sequence {actors:[A,B],messages:[{from:A,to:B,label,at}]}
 map {places:["Germany","China"]} | group {label,layout:row|column,parts:[...<=4 boxes]} | any part may set "side":"<one of sides>" for compare, "replaces":"id" to transform one part into another.
 
-STEP ACTIONS (the animation, in narration order): show (enter) | draw (link appears) | flow (particles stream along a link "a>b", or a pulse wave through layers) | send (a token travels "a>b") | highlight (ring; optional "item":n) | count (value counts up) | grow (bars) | next (reveal next list item / timeline event / table row / code line) | become (on the replacing part) | mark {"mark":"check"|"cross"} | zoom.
+STEP ACTIONS (the animation, in narration order): show (enter) | draw (link appears) | flow (particles stream along a link "a>b", or a pulse wave through layers) | send (a token travels "a>b") | highlight (ring; optional "item":n) | count (value counts up) | grow (bars) | next (reveal next list item / timeline event / table row / code line) | become (on the replacing part) | mark {"mark":"check"|"cross"}.
 "on" is a part id or "from>to". "at" = one or two words from the narration where it happens. "beat" = the narration beat id.
 
-RULES: 2-6 top-level parts. Labels are real nouns from the narration, never placeholders or drawing words (arrow, box, icon). Numbers only if stated in the scene text or INTERNAL SEMANTIC CONSTRAINTS; never invent statistics. Every required entity/fact there must be visible as a label, note, value or link label carrying its E#/F# in "refs" (never display refs). Notation: H_2O, x^2. Every part must matter to the narration; no decoration. Prefer motion that IS the explanation (data flowing, a token moving, a count rising, a step being checked). Every id used in links and steps must be a part you defined (group children count). When the narration has numbers, stages over time, layers, a formula, code, many similar units, rows of facts or places, show them with value, timeline, layers, equation, code, grid, table or map instead of plain boxes. Use 3-8 steps spread over all beats; each beat gets at least one step. Output only the JSON."""
+RULES: 2-6 top-level parts. Labels are real nouns from the narration, never placeholders or drawing words (arrow, box, icon). Numbers only if stated in the scene text or INTERNAL SEMANTIC CONSTRAINTS; never invent statistics. Every required entity/fact there must be visible as a label, note, value or link label carrying its E#/F# in "refs" (never display refs). Notation: H_2O, x^2. Every part must matter to the narration; no decoration. Prefer motion that IS the explanation (data flowing, a token moving, a count rising, a step being checked). Every id used in links and steps must be a part you defined (group children count). When the narration has numbers, stages over time, layers, a formula, code, many similar units, rows of facts or places, show them with value, timeline, layers, equation, code, grid, table or map instead of plain boxes. Code always goes in a code part (3-8 real lines) with a next step per line as it is explained. A chart without stated numbers still gets values, but only as the narrated shape (rising faster and faster, falling, levelling off); the screen shows the curve, not invented ticks. Labels name ideas, never drawing words (icon, badge, glowing). Use 4-10 steps spread over all beats; every beat gets at least one step and long beats two, so something new moves whenever a new idea is spoken. Output only the JSON."""
 
 PROGRAM_EXAMPLE = {"scene": {"title": "Requests are balanced across servers", "layout": "row",
                              "parts": [{"id": "users", "kind": "box", "label": "Users", "shape": "person"},

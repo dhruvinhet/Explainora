@@ -174,6 +174,58 @@ class SceneProgramTests(unittest.TestCase):
                                                      {"id": "b", "label": "Key", "note": "kept secret"}]}})
         self.assertEqual([p["note"] for p in prog["parts"]], ["", "kept secret"])
 
+    def test_unsourced_numbers_never_reach_the_screen(self):
+        raw = {"scene": {"layout": "row", "parts": [
+            {"id": "c", "kind": "chart", "type": "line", "label": "Capability growth", "values": [1, 2, 3, 4, 5],
+             "labels": ["1", "2", "3", "4", "5"], "unit": "x"},
+            {"id": "t", "kind": "timeline", "events": [{"when": "1960", "label": "Calculator"},
+                                                       {"when": "2020", "label": "Chatbot"}]},
+            {"id": "v", "kind": "value", "value": "7.2", "label": "Perplexity"},
+            {"id": "b", "label": "Score 0.5", "note": "about 40% better"}]}}
+        beats = [{"id": "b1", "text": "Capability grows faster and faster, an explosion of skill since 2020."}]
+        plan = compile_scene_program(raw, beats)
+        texts = " ".join(e["text"] if isinstance(e.get("text"), str) else " ".join(map(str, e.get("text") or []))
+                         for e in plan["elements"] if e["type"] == "text")
+        for bad in ("1960", "7.2", "0.5", "40%", "5x"):
+            self.assertNotIn(bad, texts)
+        self.assertIn("2020", texts)                  # stated in the narration
+        chart = next(p for p in plan["scene_program"]["parts"] if p["id"] == "c")
+        self.assertTrue(chart["qualitative"])
+        v = chart["values"]                           # narrated shape: accelerating
+        self.assertTrue(all(v[i + 2] - v[i + 1] > v[i + 1] - v[i] for i in range(len(v) - 2)))
+        self.assertGreater(plan["_storyboard"]["unsourced_numbers_removed"], 0)
+
+    def test_drawing_words_are_filtered_from_every_label(self):
+        prog = sanitize_program({"scene": {"title": "Risk icons", "parts": [
+            {"id": "g", "kind": "group", "label": "Icons", "parts": [{"id": "x", "label": "Economy"}]},
+            {"id": "a", "label": "Leadership badge"}, {"id": "z", "label": "Glowing icon"}]}})
+        self.assertEqual(prog["parts"][0]["label"], "")
+        self.assertEqual(prog["parts"][1]["label"], "Leadership")
+        self.assertEqual(len(prog["parts"]), 2)       # a label made only of drawing words is no part
+        self.assertEqual(prog["title"], "Risk")
+
+    def test_code_written_in_a_card_becomes_code(self):
+        prog = sanitize_program({"scene": {"parts": [{"id": "a", "label": "initial_score = 0.5",
+                                                      "note": "while improvement:", "shape": "screen"}]}})
+        self.assertEqual(prog["parts"][0]["kind"], "code")
+        self.assertEqual(prog["parts"][0]["lines"], ["initial_score = 0.5", "while improvement:"])
+
+    def test_no_scale_oscillation_and_every_beat_moves(self):
+        raw = {"scene": {"layout": "column", "parts": [
+            {"id": "s", "label": "Singularity", "note": "AI surpasses humans"},
+            {"id": "e", "label": "Intelligence explosion"}, {"id": "r", "label": "Recursive improvement"}],
+            "steps": [{"do": "show", "on": "s", "beat": "b1"}, {"do": "highlight", "on": "e", "beat": "b1"},
+                      {"do": "zoom", "on": "r", "beat": "b1"}]}}
+        beats = [{"id": f"b{i}", "text": text} for i, text in enumerate([
+            "The singularity is the moment AI surpasses humans at almost everything we do every day.",
+            "Then an intelligence explosion could follow, each system designing a smarter successor quickly.",
+            "That recursive improvement loop is the engine, and it may not stop on its own once it starts."], 1)]
+        plan = compile_scene_program(raw, beats)
+        kinds = {a["a"] for a in plan["animations"]}
+        self.assertFalse(kinds & {"pulse", "breathe", "zoom"})
+        beats_with_motion = {a.get("beat_id") or a.get("_beat_id") for a in plan["animations"]}
+        self.assertTrue({"b1", "b2", "b3"} <= beats_with_motion)
+
     def test_fallback_plan_from_contract(self):
         from visual_quality import semantic_fallback_plan
         contract = {"claim": "Rate hikes slow spending", "required_entities": ["Interest rate", "Loans", "Spending"],

@@ -1865,6 +1865,16 @@ def beat_visual_timeline_instruction(scene: Dict[str, Any]) -> str:
     )
 
 
+def _scene_fact_text(text: str, constraints: Optional[Dict[str, Any]], doc_excerpts: Optional[str]) -> str:
+    """Everything a scene may quote numbers from: narration, contract, document."""
+    parts = [str(text or ""), str(doc_excerpts or "")]
+    for key in ("claim", "state_facts", "exact_anchors", "example_literals", "authorized_quantities",
+                "visual_evidence", "before_state", "after_state"):
+        value = (constraints or {}).get(key) if isinstance(constraints, dict) else None
+        parts.extend(map(str, value) if isinstance(value, list) else [str(value or "")])
+    return " ".join(parts)
+
+
 def create_visual_plan(
     text: str,
     anim_prompt: Optional[str] = None,
@@ -2186,7 +2196,9 @@ Only visualize the main idea of THIS scene.
             # default. A semantic storyboard is compiled only when explicitly
             # returned for a genuinely structured scene.
             if has_scene_program(raw_plan):
-                compiled_plan = compile_scene_program(raw_plan.get("scene"), beats)
+                compiled_plan = compile_scene_program(
+                    raw_plan.get("scene"), beats,
+                    facts=_scene_fact_text(text, semantic_constraints, doc_excerpts))
                 if not compiled_plan:
                     failures.append(
                         f"attempt {attempt}: scene program had no valid parts or "
