@@ -228,3 +228,11 @@ def test_visual_requests_have_a_startup_safe_timeout():
     source = (Path(__file__).parents[1] / "visual_engine.py").read_text(encoding="utf-8")
     assert "VISUAL_REQUEST_TIMEOUT_SECONDS" in source
     assert '"12"' in source
+
+
+def test_frames_rasterize_in_worker_processes(tmp_path):
+    svg = _wrapped_svg()
+    jobs = [(svg, tmp_path / f"frame_{index:04d}.png") for index in range(16)]
+    animated_scene._rasterize_frames(jobs)
+    for _, png in jobs:
+        assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"

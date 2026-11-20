@@ -37,6 +37,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -669,6 +670,48 @@ def _render_frame_svg(svg: str, animations: List[Dict[str, Any]], frame: AnimFra
     return patched
 
 
+def _rasterize_frames(jobs: List[Tuple[str, Path]]) -> None:
+    """Rasterize a scene's unique frames, in parallel worker processes."""
+    if not jobs:
+        return
+    try:
+        import cairosvg  # noqa: F401 - the workers use the same renderer
+    except Exception:  # noqa: BLE001 - hosts without cairo keep the existing path
+        for svg_text, png_path in jobs:
+            rasterize_svg(svg_text, png_path)
+        return
+    workers = max(1, int(os.environ.get(
+        "ANIM_RASTER_WORKERS", str(max(1, min(4, os.cpu_count() or 1)))
+    )))
+    workers = min(workers, max(1, len(jobs) // 8))
+    vw = int(os.environ.get("VIDEO_WIDTH", "1280"))
+    vh = int(os.environ.get("VIDEO_HEIGHT", "720"))
+    folder = jobs[0][1].parent
+    manifests: List[Path] = []
+    for worker in range(workers):
+        rows = []
+        for svg_text, png_path in jobs[worker::workers]:
+            svg_path = png_path.with_suffix(".svg")
+            svg_path.write_text(svg_text, encoding="utf-8")
+            rows.append(f"{svg_path}\t{png_path}\n")
+        manifest = folder / f"raster_{worker}.txt"
+        manifest.write_text("".join(rows), encoding="utf-8")
+        manifests.append(manifest)
+    script = str(Path(__file__).with_name("frame_raster.py"))
+    processes = [
+        subprocess.Popen([sys.executable, script, str(m), str(vw), str(vh)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        for m in manifests
+    ]
+    errors = []
+    for process in processes:
+        _, stderr = process.communicate(timeout=300)
+        if process.returncode != 0:
+            errors.append(stderr.decode("utf-8", "replace")[-400:])
+    if errors:
+        raise RuntimeError("Frame rasterization failed: " + errors[0])
+
+
 def rasterize_svg(svg_text: str, png_path: Path) -> None:
     """Rasterize frames without assuming FFmpeg was built with SVG support."""
     png_path.parent.mkdir(parents=True, exist_ok=True)
@@ -772,6 +815,7 @@ def render_animated_segment(
         tmp_path = Path(tmp)
         pngs: List[Path] = []
         seen = {}  # element-progress key -> png path
+        raster_jobs: List[Tuple[str, Path]] = []
         for fi, frame in enumerate(frames):
             key = json.dumps(frame.per_anim)
             # reuse identical frames (static stretches between animations)
@@ -790,9 +834,10 @@ def render_animated_segment(
                 )
                 key += json.dumps({"cam": frame.time}, sort_keys=True)
             png_file = tmp_path / png_name
-            rasterize_svg(svg_frame, png_file)
+            raster_jobs.append((svg_frame, png_file))
             pngs.append(png_file)
             seen[key] = png_file
+        _rasterize_frames(raster_jobs)
 
         # ---- encode ---------------------------------------------------------
         # Encode the variable-duration PNG sequence in one FFmpeg process.
