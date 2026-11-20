@@ -19,6 +19,7 @@ non-streaming call (same behavior as before).
 
 import json
 import re
+from api_key_pool import key_fingerprint
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
 from llm_provider import (
@@ -226,7 +227,7 @@ def stream_text(
             pool.quarantine(entry)
             last_rate_error = exc
             for _ in range(max(1, pool.size - 1)):
-                print(f"Streaming LLM call 429 on key {entry.key[:8]}…; retrying on another key.")
+                print(f"Streaming LLM call 429 on key {key_fingerprint(entry.key)}; retrying on another key.")
                 client2, entry2, _ = _checkout_client(config, messages, max_tokens)
                 kwargs = _build_kwargs(config, messages, max_tokens, stream=True)
                 try:
@@ -318,7 +319,7 @@ def _log_stream_call(
             stage=stage,
             provider=config.provider,
             model=config.model,
-            key_prefix=entry.key[:8] if entry is not None else "",
+            key_prefix=key_fingerprint(entry.key) if entry is not None else "",
             prompt_tokens=int(usage.get("prompt_tokens", 0) or 0),
             completion_tokens=int(usage.get("completion_tokens", 0) or 0),
             latency_ms=latency_ms,

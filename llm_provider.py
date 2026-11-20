@@ -535,7 +535,7 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                 )
                 pool.quarantine(entry, severity=sev)
                 print(
-                    f"[pool] 429 on key {entry.key[:8]}… (severity={sev}); "
+                    f"[pool] 429 on key {_key_fingerprint(entry.key)} (severity={sev}); "
                     f"retrying on next distinct key ({attempts}/{attempt_limit})"
                 )
             if attempts >= attempt_limit or pool is None or pool.size < 2:
@@ -602,7 +602,7 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                     entry2 = checkout_distinct(tried_keys)
                     if entry2 is not None:
                         print(
-                            f"[pool] transient transport error on key {entry.key[:8]}...; "
+                            f"[pool] transient transport error on key {_key_fingerprint(entry.key)}; "
                             f"retrying on next distinct key ({attempts}/{attempt_limit})"
                         )
                         client, entry = entry2.client, entry2

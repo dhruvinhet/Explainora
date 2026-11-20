@@ -395,7 +395,7 @@ class APIKeyPool:
         with self._lock:
             entry.quarantine(now if now is not None else time.time(), severity)
             where = "rest of the UTC day" if severity == "day" else ("rest of the hour" if severity == "hour" else "rest of the minute")
-            print(f"[pool] key {entry.key[:8]}… quarantined for the {where} (429, {severity})")
+            print(f"[pool] key {key_fingerprint(entry.key)} quarantined for the {where} (429, {severity})")
 
     def _gc(self, now: float) -> None:
         for e in self._entries:
