@@ -231,13 +231,22 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
         part["n"] = len(items) if items else int(max(2, min(16, count or 8)))
         part["cell"] = _text(raw.get("cell"), 10)
     elif kind == "chart":
-        values = _num_list(raw.get("values"), 7)
+        series = raw.get("values") if isinstance(raw.get("values"), list) else []
+        raw_labels = raw.get("labels")
+        if series and all(isinstance(v, list) for v in series):
+            # several series: draw the one the scene builds to (models list the
+            # baseline first, the subject last); its name becomes the caption
+            names = raw_labels if isinstance(raw_labels, list) else []
+            series, raw_labels = series[-1], raw.get("x") or raw.get("categories")
+            if len(names) == len(raw.get("values")) and not part["label"]:
+                part["label"] = _label(names[-1], 40)
+        values = _num_list(series, 7)
         if len(values) < 2:
             return None
         ctype = str(raw.get("type") or raw.get("chart") or "bar").strip().lower()
         part["type"] = ctype if ctype in {"bar", "line", "pie"} else "bar"
         part["values"] = values
-        labels = _str_list(raw.get("labels"), len(values), 14)
+        labels = _str_list(raw_labels, len(values), 14)
         part["labels"] = labels + [""] * (len(values) - len(labels))
         part["unit"] = _text(raw.get("unit"), 12)
     elif kind == "timeline":
@@ -513,7 +522,14 @@ def enforce_sources(prog: Dict[str, Any], source_text: str) -> Tuple[Dict[str, A
         elif kind == "layers":
             part["names"] = [clean(x) for x in part.get("names", [])]
         elif kind == "table":
-            part["rows"] = [[clean(c, False) for c in row] for row in part["rows"]]
+            rows = [[clean(c, False) for c in row] for row in part["rows"]]
+            # a column whose every value was an invented number goes, not left blank
+            keep = [c for c in range(len(rows[0])) if any(r[c] for r in rows[1:])
+                    or not any(r[c] for r in part["rows"][1:])]
+            rows = [[r[c] for c in keep] for r in rows]
+            if not keep or sum(1 for r in rows if any(r)) < 2:
+                return None
+            part["rows"] = rows
         elif kind == "timeline":
             for event in part["events"]:
                 when, n = _strip_numbers(event["when"], allowed, False)

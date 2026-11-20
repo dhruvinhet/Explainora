@@ -463,7 +463,9 @@ def prewarm_narrator() -> None:
         try:
             if resolve_backend() == "kokoro":
                 with _kokoro_lock:
-                    _kokoro().create("Hello.", voice=KOKORO_VOICE, lang=KOKORO_LANG, speed=KOKORO_SPEED)
+                    model = _kokoro()
+                    phonemes = model.tokenizer.phonemize("Hello.", KOKORO_LANG)
+                model.create(phonemes, voice=KOKORO_VOICE, is_phonemes=True, speed=KOKORO_SPEED)
         except Exception:  # noqa: BLE001 — a failed warm-up surfaces on first use
             pass
 
@@ -475,14 +477,17 @@ def _synthesize_kokoro(speech_text: str, output_wav: Path, rate_scale: float) ->
 
     pieces = []
     sr = 24000
-    with _kokoro_lock:     # the phonemizer (espeak-ng) is not thread-safe
+    plan = prosody_plan(speech_prep(speech_text))
+    with _kokoro_lock:     # only the phonemizer (espeak-ng) is not thread-safe
         model = _kokoro()
-        for item in prosody_plan(speech_prep(speech_text)):
-            audio, sr = model.create(item["text"], voice=KOKORO_VOICE, lang=KOKORO_LANG,
-                                     speed=max(0.5, min(2.0, KOKORO_SPEED * item["speed"] / rate_scale)))
-            pieces.append(_trim(np.asarray(audio, dtype=np.float32), sr))
-            if item["pause"]:
-                pieces.append(np.zeros(int(sr * item["pause"] * rate_scale), dtype=np.float32))
+        phonemes = [model.tokenizer.phonemize(item["text"], KOKORO_LANG) for item in plan]
+    for item, ph in zip(plan, phonemes):
+        # ONNX inference runs outside the lock, so scenes voice in parallel
+        audio, sr = model.create(ph, voice=KOKORO_VOICE, is_phonemes=True,
+                                 speed=max(0.5, min(2.0, KOKORO_SPEED * item["speed"] / rate_scale)))
+        pieces.append(_trim(np.asarray(audio, dtype=np.float32), sr))
+        if item["pause"]:
+            pieces.append(np.zeros(int(sr * item["pause"] * rate_scale), dtype=np.float32))
     audio = np.concatenate(pieces) if pieces else np.zeros(int(0.2 * sr), dtype=np.float32)
     pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
     with wave.open(str(output_wav), "wb") as handle:
@@ -672,9 +677,21 @@ TTS_FIT_MIN_RATE = float(os.environ.get("TTS_FIT_MIN_RATE", "0.80"))
 TTS_FIT_MAX_RATE = float(os.environ.get("TTS_FIT_MAX_RATE", "1.15"))
 TTS_FIT_TOLERANCE = float(os.environ.get("TTS_FIT_TOLERANCE", "0.03"))
 TTS_FIT_MAX_PASSES = max(1, min(3, int(os.environ.get("TTS_FIT_MAX_PASSES", "3"))))
-# Measured on Kokoro af_heart: a take's length moves ~0.55x as much as the
-# requested rate (its duration predictor compresses speech sub-linearly).
-_TTS_RATE_ELASTICITY = 0.55
+# Measured on Kokoro af_heart (one 55-word scene): speaking faster shortens a
+# take sub-linearly (rate 0.8 -> 0.855x length), speaking slower lengthens it
+# almost exactly (rate 1.25 -> 1.247x). Length ~ rate ** elasticity.
+_TTS_FASTER_ELASTICITY = 0.70
+_TTS_SLOWER_ELASTICITY = 1.0
+
+
+def _elasticity(rate: float) -> float:
+    return _TTS_FASTER_ELASTICITY if rate < 1.0 else _TTS_SLOWER_ELASTICITY
+
+
+def _rate_for(rate: float, seconds: float, target: float) -> float:
+    """Rate whose take should last ``target``, from one take at ``rate``."""
+    ratio = max(0.2, target / max(seconds, 1e-6))
+    return rate * ratio ** (1.0 / _elasticity(rate * ratio))
 
 
 def scene_speech_target(scene: Dict[str, Any], max_boundary_pause: float = 0.9) -> Dict[str, float]:
@@ -718,33 +735,48 @@ def synthesize_to_duration(
     """
 
     output_wav = Path(output_wav)
-    synthesize(text, output_wav, voice=voice, job_id=job_id)
-    base = audio_duration_seconds(output_wav)
-    result: Dict[str, Any] = {
-        "duration_seconds": base,
-        "base_seconds": base,
-        "rate_scale": 1.0,
-        "passes": 1,
-        "target_seconds": float(target_seconds or 0.0),
-    }
     try:
         target = float(target_seconds or 0.0)
     except (TypeError, ValueError):
         target = 0.0
-    if not TTS_FIT_ENABLED or target <= 0.5 or base <= 0.0:
-        return result
-
+    fit = TTS_FIT_ENABLED and target > 0.5
     tolerance = max(0.15, TTS_FIT_TOLERANCE * target)
     low_ok = target - max(tolerance, float(accept_under_seconds or 0.0))
+
+    # The first take is voiced at the rate the calibrated length estimate
+    # predicts, aimed at the middle of the accepted window, so most scenes
+    # need one take instead of a normal-rate take plus a re-voice.
+    first_rate = 1.0
+    if fit:
+        from duration_calibrator import estimate_text_seconds
+
+        predicted = estimate_text_seconds(text)
+        if predicted > 0:
+            first_rate = _rate_for(1.0, predicted, (low_ok + target + tolerance) / 2)
+            first_rate = max(TTS_FIT_MIN_RATE, min(TTS_FIT_MAX_RATE, first_rate))
+            if abs(first_rate - 1.0) < 0.02:
+                first_rate = 1.0
+    synthesize(text, output_wav, voice=voice, job_id=job_id, rate_scale=first_rate)
+    first = audio_duration_seconds(output_wav)
+    result: Dict[str, Any] = {
+        "duration_seconds": first,
+        # length at the normal rate, for calibration
+        "base_seconds": round(first / first_rate ** _elasticity(first_rate), 4) if first else first,
+        "rate_scale": round(first_rate, 4),
+        "passes": 1,
+        "target_seconds": float(target_seconds or 0.0),
+    }
+    if not fit or first <= 0.0:
+        return result
 
     def acceptable(seconds: float) -> bool:
         return low_ok <= seconds <= target + tolerance
 
-    if acceptable(base):
+    if acceptable(first):
         return result
 
-    best_seconds, best_rate = base, 1.0
-    observations = [(1.0, base)]
+    best_seconds, best_rate = first, first_rate
+    observations = [(first_rate, first)]
     candidate_path = output_wav.with_name(output_wav.stem + ".fit" + output_wav.suffix)
     try:
         for _ in range(TTS_FIT_MAX_PASSES - 1):
@@ -752,11 +784,10 @@ def synthesize_to_duration(
                 (r1, d1), (r2, d2) = observations[-2], observations[-1]
                 slope = (d2 - d1) / (r2 - r1)
                 if slope <= 0:
-                    slope = _TTS_RATE_ELASTICITY * d2 / r2
+                    slope = _elasticity(r2) * d2 / r2
                 rate = r2 + (target - d2) / slope
             else:
-                r0, d0 = observations[-1]
-                rate = r0 * (1.0 + (target / d0 - 1.0) / _TTS_RATE_ELASTICITY)
+                rate = _rate_for(*observations[-1], target)
             rate = max(TTS_FIT_MIN_RATE, min(TTS_FIT_MAX_RATE, rate))
             if any(abs(rate - r) < 1e-3 for r, _ in observations):
                 break

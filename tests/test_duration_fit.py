@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import director
+import duration_calibrator
 import tts_engine
 
 
@@ -19,6 +20,8 @@ def fake_voice(monkeypatch):
 
     monkeypatch.setattr(tts_engine, "synthesize", synthesize)
     monkeypatch.setattr(tts_engine, "audio_duration_seconds", lambda p: float(Path(p).read_text()))
+    # the calibrated estimate of the normal-rate take
+    monkeypatch.setattr(duration_calibrator, "estimate_text_seconds", lambda text, profile=None: 10.0)
     return calls
 
 
@@ -27,11 +30,20 @@ def test_take_inside_budget_is_kept_with_one_pass(fake_voice, tmp_path):
     assert fit["passes"] == 1 and fake_voice == [1.0]
 
 
-def test_long_take_is_revoiced_faster_to_fit(fake_voice, tmp_path):
+def test_long_text_is_voiced_faster_in_one_predicted_take(fake_voice, tmp_path):
     out = tmp_path / "a.wav"
     fit = tts_engine.synthesize_to_duration("x", out, 9.3)
-    assert fit["base_seconds"] == pytest.approx(10.0)
+    assert fit["passes"] == 1 and fake_voice[0] < 1.0
+    assert fit["base_seconds"] == pytest.approx(10.0, rel=0.03)   # normal-rate length, for calibration
     assert abs(fit["duration_seconds"] - 9.3) <= 0.3
+
+
+def test_wrong_estimate_is_corrected_by_a_measured_revoice(fake_voice, monkeypatch, tmp_path):
+    monkeypatch.setattr(duration_calibrator, "estimate_text_seconds", lambda text, profile=None: 9.0)
+    out = tmp_path / "a.wav"
+    fit = tts_engine.synthesize_to_duration("x", out, 8.4)
+    assert fit["passes"] >= 2
+    assert abs(fit["duration_seconds"] - 8.4) <= 0.3
     assert fit["rate_scale"] < 1.0
     assert float(out.read_text()) == pytest.approx(fit["duration_seconds"])
     assert not (tmp_path / "a.fit.wav").exists()

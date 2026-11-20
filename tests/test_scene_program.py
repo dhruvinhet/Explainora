@@ -249,3 +249,27 @@ class SceneProgramTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_multi_series_chart_draws_the_subject_series_in_the_narrated_shape():
+    raw = {"scene": {"title": "Simple vs compound", "parts": [
+        {"id": "g", "kind": "chart", "type": "line", "values": [[0, 1, 2, 3], [0, 1, 2, 4]],
+         "labels": ["Simple Interest", "Compound Interest"], "unit": "%"}],
+        "steps": [{"do": "show", "on": "g"}, {"do": "grow", "on": "g"}]}}
+    beats = [{"id": "b1", "text": "Compound interest accelerates; it grows faster and faster."}]
+    prog = compile_scene_program(raw, beats)["scene_program"]
+    chart = next(p for p in prog["parts"] if p["kind"] == "chart")
+    assert len(chart["values"]) == 4 and chart.get("qualitative")
+    v = chart["values"]
+    assert v[3] - v[2] > v[1] - v[0] > 0          # accelerating, not a straight line
+    assert chart["label"] == "Compound Interest"
+
+
+def test_invented_table_column_is_dropped_not_left_blank():
+    raw = {"scene": {"title": "Balance grows", "parts": [
+        {"id": "t", "kind": "table", "rows": [["Year", "Balance"], ["one", "1000"], ["two", "1100"]]}],
+        "steps": [{"do": "show", "on": "t"}]}}
+    beats = [{"id": "b1", "text": "Each year the balance grows a little more than the year before."}]
+    prog = compile_scene_program(raw, beats)["scene_program"]
+    table = next(p for p in prog["parts"] if p["kind"] == "table")
+    assert table["rows"] == [["Year"], ["one"], ["two"]]
