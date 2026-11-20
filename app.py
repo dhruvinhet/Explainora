@@ -261,13 +261,21 @@ def _clear_job_cancellation(job_id: str) -> None:
         _job_cancel_events.pop(job_id, None)
 
 
-def _raise_if_job_canceled(job_id: str) -> None:
+def _job_cancel_requested(job_id: str) -> bool:
     with _job_cancel_lock:
-        canceled = bool(
+        return bool(
             job_id in _job_cancel_events and _job_cancel_events[job_id].is_set()
         )
-    if canceled:
+
+
+def _raise_if_job_canceled(job_id: str) -> None:
+    if _job_cancel_requested(job_id):
         raise JobCanceled("Video generation was canceled")
+
+
+import llm_provider as _llm_provider_module  # noqa: E402
+
+_llm_provider_module.set_cancel_hook(_raise_if_job_canceled)
 
 
 def _set_local_job_canceled(job_id: str) -> None:
@@ -1406,6 +1414,11 @@ def _run_video_job(job_id: str, payload: Dict[str, Any]) -> None:
     except JobCanceled:
         _set_local_job_canceled(job_id)
     except Exception as exc:
+        if _job_cancel_requested(job_id):
+            # A cancel raised inside an LLM call can surface wrapped (e.g.
+            # "Director failed after N attempts"); it is still a cancel.
+            _set_local_job_canceled(job_id)
+            return
         evaluation = _write_preflight_failure_evaluation(job_id, output_dir, payload, exc)
         try:
             from run_log import log_stage_ts
@@ -2246,6 +2259,11 @@ def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
     except JobCanceled:
         _set_local_job_canceled(job_id)
     except Exception as exc:
+        if _job_cancel_requested(job_id):
+            # A cancel raised inside an LLM call can surface wrapped (e.g.
+            # "Director failed after N attempts"); it is still a cancel.
+            _set_local_job_canceled(job_id)
+            return
         evaluation = _write_preflight_failure_evaluation(job_id, output_dir, payload, exc)
         try:
             from run_log import log_stage_ts

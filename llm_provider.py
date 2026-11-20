@@ -1,7 +1,7 @@
 import os
 import math
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 from openai import OpenAI
 
@@ -406,6 +406,23 @@ def _key_fingerprint(key: str) -> str:
     return key_fingerprint(key)
 
 
+# One cancellation point at the LLM boundary: app.py installs a hook that
+# raises when the job was canceled. Every pooled call checks it before each
+# attempt and while waiting for key capacity, so a canceled job stops making
+# (paid) LLM calls even when a scene is mid-plan or queued behind Groq TPM.
+_CANCEL_HOOK: Optional[Callable[[str], None]] = None
+
+
+def set_cancel_hook(hook: Optional[Callable[[str], None]]) -> None:
+    global _CANCEL_HOOK
+    _CANCEL_HOOK = hook
+
+
+def _check_canceled(job_id: Optional[str]) -> None:
+    if job_id and _CANCEL_HOOK is not None:
+        _CANCEL_HOOK(str(job_id))
+
+
 def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: int = -1):
     """chat.completions.create with automatic multi-key failover on 429.
 
@@ -546,7 +563,12 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                 f"[pool] all keys busy; waiting {wait_for:.2f}s for capacity "
                 f"(bounded at {max_capacity_wait:.1f}s)"
             )
-            _time.sleep(wait_for)
+            slept = 0.0
+            while slept < wait_for:
+                _check_canceled(job_id)
+                step = min(0.5, wait_for - slept)
+                _time.sleep(step)
+                slept += step
             capacity_wait_seconds += wait_for
             tried_keys.clear()
             last_retry_after = 0.0
@@ -554,6 +576,7 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
             if entry is not None:
                 client = entry.client
             continue
+        _check_canceled(job_id)
         attempts += 1
         if entry is not None:
             tried_keys.add(entry.key)

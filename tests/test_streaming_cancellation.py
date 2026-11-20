@@ -63,3 +63,52 @@ def test_cancel_mid_render_stops_remaining_scenes(monkeypatch, tmp_path):
             cancel_check=cancel,
         )
     assert built == [1]
+
+
+def test_cancel_stops_a_call_waiting_for_groq_capacity(monkeypatch):
+    """Measured: a canceled job still made a visual call ~40 s later after
+    queueing behind Groq TPM. The LLM boundary must honor cancellation."""
+    import pytest
+    import api_key_pool
+    import llm_provider
+    from llm_provider import LLMConfig
+
+    class FullPool:
+        provider = "groq"
+
+        def entries(self):
+            return [object()]
+
+        def checkout(self, estimated, exclude_keys=None):
+            return None
+
+        def seconds_until_capacity(self, estimated):
+            return 40.0
+
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: FullPool())
+    monkeypatch.setattr(llm_provider, "capacity_overflow_target", lambda config: None)
+    slept = []
+    monkeypatch.setattr("time.sleep", lambda seconds: slept.append(seconds))
+
+    class Canceled(RuntimeError):
+        pass
+
+    def hook(job_id):
+        if job_id == "job-x" and len(slept) >= 2:
+            raise Canceled(job_id)
+
+    monkeypatch.setattr(llm_provider, "_CANCEL_HOOK", hook)
+    groq = LLMConfig(provider="groq", model="m", api_key="g", base_url="u", default_headers={})
+    with pytest.raises(Canceled):
+        llm_provider.pooled_create(None, groq, {
+            "model": "m", "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 100, "_job_id": "job-x",
+        })
+    assert sum(slept) <= 1.0  # stopped within one 0.5 s slice, not after 40 s
+
+
+def test_app_installs_the_llm_cancel_hook():
+    import app
+    import llm_provider
+
+    assert llm_provider._CANCEL_HOOK is app._raise_if_job_canceled
