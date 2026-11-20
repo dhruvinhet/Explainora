@@ -344,7 +344,7 @@ def sanitize_program(raw: Any) -> Dict[str, Any]:
         takeaway = takeaway.get("text")
     return {"title": _text(raw.get("title"), 64), "layout": layout, "parts": parts,
             "links": links, "steps": steps, "sides": sides,
-            "takeaway": _text(takeaway, 70)}
+            "takeaway": _text(takeaway, 120)}
 
 
 def has_scene_program(plan: Any) -> bool:
