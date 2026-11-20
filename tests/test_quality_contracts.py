@@ -365,14 +365,17 @@ def test_beat_timeline_scales_with_arbitrary_beat_count():
 
 def test_planner_beat_id_survives_sanitizing_and_controls_timing():
     animations = sanitize_animations(
-        [{"t": 0, "e": 0, "a": "fade", "d": 0.4, "beat_id": "b2"}],
+        [{"t": 0, "e": 0, "a": "fade", "d": 0.4, "beat_id": "b1"},
+         {"t": 0, "e": 1, "a": "fade", "d": 0.4, "beat_id": "b2"}],
         narration_seconds=10,
-        n_elements=1,
+        n_elements=2,
     )
-    animations[0].update(_beat_start_fraction=0.5, _beat_end_fraction=1.0)
+    animations[0].update(_beat_start_fraction=0.0, _beat_end_fraction=0.5)
+    animations[1].update(_beat_start_fraction=0.5, _beat_end_fraction=1.0)
     aligned = narrate_align_animations(animations, total_seconds=10)
-    assert aligned[0]["_beat_id"] == "b2"
-    assert aligned[0]["t"] >= 5
+    late = next(item for item in aligned if item["e"] == 1)
+    assert late["_beat_id"] == "b2"
+    assert late["t"] >= 5
 
 
 def test_fallback_animation_uses_spoken_semantics_instead_of_element_order():

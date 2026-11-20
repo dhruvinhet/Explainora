@@ -387,6 +387,18 @@ def narrate_align_animations(
         for animation in out
     )
     if beat_timed:
+        # The picture is never empty while the voice speaks: when no object
+        # belongs to the opening beat, the first object of the earliest beat
+        # appears from the first word; everything else keeps its beat.
+        earliest = min(float(a["_beat_start_fraction"]) for a in out)
+        if earliest > 0.0:
+            first = next(a for a in out if float(a["_beat_start_fraction"]) == earliest)
+            key = first.get("g", f"e{first['e']}")
+            for animation in out:
+                if (float(animation["_beat_start_fraction"]) == earliest
+                        and animation.get("g", f"e{animation['e']}") == key):
+                    animation["_beat_start_fraction"] = 0.0
+                    animation["_beat_end_fraction"] = earliest
         aligned = _align_beat_timed(out, total_seconds, words)
         aligned.sort(key=lambda a: (a["e"], a["t"]))
         return _owner_after_container(aligned, total_seconds)
@@ -1070,9 +1082,12 @@ def _align_beat_timed(
     that beat starts exactly on the first such word.
     """
     max_start = max(0.05, total_seconds - 0.3)
-    beats: Dict[str, List[Dict[str, Any]]] = {}
+    beats: Dict[Tuple[str, float, float], List[Dict[str, Any]]] = {}
     for animation in out:
-        beats.setdefault(str(animation.get("_beat_id", "")), []).append(animation)
+        window = (str(animation.get("_beat_id", "")),
+                  float(animation.get("_beat_start_fraction", 0.0)),
+                  float(animation.get("_beat_end_fraction", 1.0)))
+        beats.setdefault(window, []).append(animation)
     for members in beats.values():
         start, end = _beat_window_seconds(members[0], total_seconds, words)
         end = max(start + 0.4, end)

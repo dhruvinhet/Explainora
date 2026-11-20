@@ -558,9 +558,11 @@ WRITING RULES
 1. title: the scene's one-line claim in plain words (<= 48 chars), not a topic name.
 2. Labels are 1-4 words (<= 28 chars). detail is one short phrase (<= 60 chars).
    Never write variable-like labels (no snake_case, no "x=2 units").
-3. icon: 1-2 concrete nouns for a recognizable pictogram (e.g. "server",
-   "leaf", "coin", "factory"). Use an icon for most items; omit only when no
-   object fits.
+3. icon: ONE common pictogram word that an icon set surely has (e.g.
+   "server", "leaf", "coin", "factory", "fan", "snowflake", "fire", "person",
+   "shield", "clock", "brain", "truck", "warning"). Pick the nearest everyday
+   object, not the technical term ("snowflake" for an evaporator, "account"
+   for an official). Use an icon for most items.
 4. Notation: write subscripts as H_2O, CO_2, x_i and powers as x^2, e^{n+1}.
 5. Numbers: show only values stated in the scene text or authorized by the
    INTERNAL SEMANTIC CONSTRAINTS. Never invent statistics.
@@ -579,6 +581,9 @@ WRITING RULES
 11. Use 3-6 items normally; max 10 for cells.
 12. Items are the things, states or ideas being explained - never parts of a
     drawing ("x-axis", "curve", "arrow", "marker", "label" are not items).
+    The visual_action text may describe a drawing ("red cracks labeled
+    'internal problems'"); write what it MEANS ("Internal problems"), never
+    colours, shapes or the word "labeled".
     A trend or relationship between quantities is a chart only when the
     numbers are stated; otherwise show it as a flow or comparison.
 13. Every required entity and fact in INTERNAL SEMANTIC CONSTRAINTS must be

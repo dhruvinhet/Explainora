@@ -236,3 +236,16 @@ def test_frames_rasterize_in_worker_processes(tmp_path):
     animated_scene._rasterize_frames(jobs)
     for _, png in jobs:
         assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_scene_is_never_empty_while_the_opening_beat_is_spoken():
+    animations = [
+        {"e": 0, "t": 0.0, "d": 0.4, "a": "fade", "g": "a", "_beat_id": "b2",
+         "_beat_start_fraction": 0.5, "_beat_end_fraction": 1.0},
+        {"e": 1, "t": 0.0, "d": 0.4, "a": "fade", "g": "b", "_beat_id": "b2",
+         "_beat_start_fraction": 0.5, "_beat_end_fraction": 1.0},
+    ]
+    aligned = animated_scene.narrate_align_animations(animations, 10.0)
+    by_group = {item["g"]: item["t"] for item in aligned}
+    assert by_group["a"] < 1.0      # first object opens the scene
+    assert by_group["b"] >= 5.0     # the rest still follows its beat
