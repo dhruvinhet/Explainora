@@ -99,3 +99,13 @@ def test_frame_schedule_samples_continuous_motion():
     import inspect
     assert "build_frame_schedule" in dir(__import__("animated_scene"))
     assert callable(build_frame_schedule) and inspect.signature(build_frame_schedule).parameters
+
+
+def test_stage_of_real_places_becomes_a_map():
+    board = {"title": "Trade crossed the sea", "actors": [
+        {"id": "a", "label": "Egypt", "obj": "ship"}, {"id": "b", "label": "Greece", "obj": "amphora"},
+        {"id": "c", "label": "Grain", "obj": "sheaf of rice"}],
+        "actions": [{"do": "send", "from": "a", "to": "b", "obj": "grain"}]}
+    assert sanitize_storyboard(board)["view"] == "map"
+    board["actors"][1]["label"] = "Merchants"
+    assert sanitize_storyboard(board)["view"] == "stage"

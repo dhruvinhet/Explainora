@@ -509,6 +509,12 @@ def sanitize_storyboard(raw: Any) -> Dict[str, Any]:
         view = "stage"
     if view == "equation" and not equation:
         view = "stage"
+    if view == "stage" and len(items) >= 2:
+        # Actors that are real places tell their story better on a map.
+        from illustration_library import resolve_places
+        located = sum(1 for item in items if resolve_places([item["place"] or item["label"]]))
+        if located >= 2 and located * 2 >= len(items):
+            view = "map"
     if view == "map":
         from illustration_library import resolve_places
         if not resolve_places([item["place"] or item["label"] for item in items]
