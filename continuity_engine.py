@@ -351,6 +351,11 @@ def _current_has_kept_semantics(
     return False
 
 
+def _compiled_scene(plan: Dict[str, Any]) -> bool:
+    storyboard = plan.get("_storyboard") if isinstance(plan, dict) else None
+    return isinstance(storyboard, dict) and str(storyboard.get("compiler", "")).startswith("scene_kit")
+
+
 def reconcile_visual_plan(
     scene: Dict[str, Any],
     current_plan: Dict[str, Any],
@@ -380,6 +385,14 @@ def reconcile_visual_plan(
         "continuity_gate": {},
         "reason": "new_visual_state",
     }
+    if _compiled_scene(plan):
+        # A compiled storyboard is a complete designed composition; carrying
+        # another scene's geometry into it would break its layout and its
+        # element-indexed choreography. Continuity comes from the shared
+        # design system instead.
+        diagnostic["reason"] = "compiled_scene_self_contained"
+        plan["_continuity"] = diagnostic
+        return plan
     if mode != "continue" or previous_plan is None:
         if mode == "continue" and previous_plan is None:
             diagnostic["reason"] = "continuity_base_unavailable"
@@ -592,7 +605,7 @@ class ContinuityCoordinator:
             # Independent scenes have no prior geometry dependency. Resolve
             # them immediately so a slow earlier scene cannot hold every later
             # scene behind an ordered continuity barrier.
-            if mode != "continue":
+            if mode != "continue" or _compiled_scene(plan):
                 group = _slug(state.get("group")) or f"scene_{scene_id}"
                 resolved = reconcile_visual_plan(scene, plan, None, None)
                 self._resolved[scene_id] = resolved

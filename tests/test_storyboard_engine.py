@@ -93,3 +93,15 @@ def test_connectors_are_not_reused_as_persistent_objects() -> None:
         element.get("persistent") and str(element.get("id", "")).startswith("relation_")
         for element in reconciled["elements"]
     )
+
+
+def test_compiled_scene_never_inherits_another_scenes_geometry() -> None:
+    from continuity_engine import reconcile_visual_plan
+
+    previous = build_storyboard_scene(_storyboard())
+    current = build_storyboard_scene(_storyboard())
+    scene = {"id": 2, "visual_state": {"mode": "continue", "group": "g", "keep": ["input_state"]}}
+    resolved = reconcile_visual_plan(scene, current, 1, previous)
+    assert resolved["_continuity"]["reason"] == "compiled_scene_self_contained"
+    assert [e["id"] for e in resolved["elements"]] == [e["id"] for e in current["elements"]]
+    assert resolved["animations"] == current["animations"]

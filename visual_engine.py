@@ -2297,7 +2297,11 @@ Only visualize the main idea of THIS scene.
                     issue for issue in issues if issue not in semantic_gate_issues
                 ]
 
-                should_review = (
+                # The LLM reviewer rewrites element coordinates, so it only
+                # applies to model-drawn plans; a compiled storyboard's drawing
+                # is owned by the compiler and only its content is gated.
+                compiled_storyboard = raw_plan.get("source") == "semantic_storyboard"
+                should_review = not compiled_storyboard and (
                     (quality_mode == "rich" and attempt == 1)
                     or
                     (PLAN_REVIEW_MODE == "always" and attempt == 1)
