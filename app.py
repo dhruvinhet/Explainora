@@ -1370,6 +1370,7 @@ def _run_video_job(job_id: str, payload: Dict[str, Any]) -> None:
             job_id,
             status="completed",
             stage="completed",
+            error=None,
             progress=100,
             detail="Video ready",
             final_duration_seconds=final_duration,
@@ -1944,25 +1945,94 @@ def create_video():
             "queued": True,
         }), 202
 
-    if payload["mode"] == "streaming" and ENABLE_STREAMING:
-        from segment_pipeline import run_streaming_pipeline
+    # Inline mode renders in this process, but the durable row was created as
+    # "queued" like every other job. Claim it atomically first; if a queue
+    # worker already took it, let the worker own it instead of rendering twice.
+    try:
+        owned = supabase_store.claim_specific_job(job_id, INLINE_WORKER_ID)
+    except Exception as exc:  # noqa: BLE001 - leave the job for a worker
+        app.logger.error("Inline job claim failed for %s: %s", job_id, type(exc).__name__)
+        owned = False
+    if not owned:
+        return jsonify({
+            "job_id": job_id,
+            "status_url": f"/api/jobs/{job_id}",
+            "mode": payload["mode"],
+            "queued": True,
+        }), 202
 
-        thread = threading.Thread(
-            target=_run_streaming_video_job, args=(job_id, payload), daemon=True
-        )
-        thread.start()
-        return jsonify(
-            {
-                "job_id": job_id,
-                "status_url": f"/api/jobs/{job_id}",
-                "mode": "streaming",
-                "stream_url": f"/stream/{job_id}",
-            }
-        ), 202
-
-    thread = threading.Thread(target=_run_video_job, args=(job_id, payload), daemon=True)
+    thread = threading.Thread(
+        target=run_owned_job, args=(job_id, payload, INLINE_WORKER_ID), daemon=True
+    )
     thread.start()
-    return jsonify({"job_id": job_id, "status_url": f"/api/jobs/{job_id}", "mode": "batch"}), 202
+    response = {"job_id": job_id, "status_url": f"/api/jobs/{job_id}", "mode": payload["mode"]}
+    if payload["mode"] == "streaming" and ENABLE_STREAMING:
+        response.update({"mode": "streaming", "stream_url": f"/stream/{job_id}"})
+    else:
+        response["mode"] = "batch"
+    return jsonify(response), 202
+
+
+INLINE_WORKER_ID = f"inline-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+JOB_HEARTBEAT_SECONDS = max(10, int(os.environ.get("WORKER_HEARTBEAT_SECONDS", "30")))
+
+
+def run_owned_job(
+    job_id: str,
+    payload: Dict[str, Any],
+    worker_id: str,
+    on_heartbeat: Optional[Callable[[str], None]] = None,
+) -> None:
+    """Render one job this process owns: the single execution path.
+
+    Both inline mode (web process) and ``worker.py`` call this, so heartbeat,
+    durable-cancellation bridging and failure recording behave identically.
+    Without the heartbeat an inline render longer than the stale timeout would
+    be re-queued by ``recover_stale_video_jobs`` and rendered again.
+    """
+    _clear_job_cancellation(job_id)
+    job_done = threading.Event()
+
+    def heartbeat() -> None:
+        while not job_done.wait(JOB_HEARTBEAT_SECONDS):
+            try:
+                if on_heartbeat is not None:
+                    on_heartbeat(job_id)
+                if not supabase_store.heartbeat_job(job_id, worker_id) and supabase_store.enabled:
+                    return
+            except Exception:  # noqa: BLE001 - stale recovery is the safety net
+                continue
+
+    def watch_cancellation() -> None:
+        while not job_done.wait(1.0):
+            try:
+                if supabase_store.is_job_canceled(job_id):
+                    _request_job_cancellation(job_id)
+                    return
+            except Exception:  # noqa: BLE001 - retry on the next poll
+                continue
+
+    threads = [
+        threading.Thread(target=heartbeat, daemon=True),
+        threading.Thread(target=watch_cancellation, daemon=True),
+    ]
+    if supabase_store.enabled:
+        for thread in threads:
+            thread.start()
+    try:
+        if payload.get("mode") == "streaming" and ENABLE_STREAMING:
+            _run_streaming_video_job(job_id, payload)
+        else:
+            _run_video_job(job_id, payload)
+    except Exception as exc:  # noqa: BLE001 - the runners normally record this
+        _set_job(job_id, status="failed", stage="failed",
+                 detail="Video generation failed", error=str(exc))
+    finally:
+        job_done.set()
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout=1)
+        _clear_job_cancellation(job_id)
 
 
 def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
@@ -2119,6 +2189,7 @@ def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
             job_id,
             status="completed",
             stage="completed",
+            error=None,
             progress=100,
             detail="Video ready",
             mode="streaming",

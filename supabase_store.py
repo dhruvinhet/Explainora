@@ -353,11 +353,20 @@ class SupabaseStore:
         allowed = {"status", "stage", "progress", "detail", "runtime_config", "llm_usage"}
         row = {key: value for key, value in changes.items() if key in allowed and value is not None}
         if "error" in changes:
-            row["error_message"] = str(changes["error"])[:4000]
+            # ``error=None`` clears a previous error; it must never be stored
+            # as the literal string "None".
+            error = changes["error"]
+            row["error_message"] = None if error is None else str(error)[:4000]
         if "llm_cost_usd" in changes:
             row["estimated_cost_usd"] = changes["llm_cost_usd"]
         if row.get("status") == "running":
             row["started_at"] = _now()
+        if row.get("status") == "completed":
+            # A completed render has no error. Clear anything left by an
+            # earlier failed attempt so the API never reports a finished
+            # video as an error.
+            row["error_message"] = None
+            row["error_code"] = None
         if row.get("status") in {"completed", "failed", "canceled"}:
             row["completed_at"] = _now()
             row.update({
@@ -578,6 +587,31 @@ class SupabaseStore:
             "created_at", desc=True
         ).execute()
         return list(response.data or [])
+
+    def claim_specific_job(self, job_id: str, worker_id: str) -> bool:
+        """Atomically take ownership of one just-created queued job.
+
+        Inline mode creates the row as ``queued`` (the quota RPC always does)
+        and then renders it in the web process. Without an ownership claim a
+        queue worker polling the same database also picks the row up, renders
+        it a second time and overwrites the job state. The conditional update
+        (``status = 'queued'``) is atomic in Postgres, so exactly one of the
+        web process and the worker wins.
+        """
+        if not self.enabled:
+            return True
+        now = _now()
+        response = self.client.table("video_jobs").update({  # type: ignore[union-attr]
+            "status": "running",
+            "stage": "starting",
+            "detail": "Rendering in the web process",
+            "locked_by": worker_id[:200],
+            "locked_at": now,
+            "heartbeat_at": now,
+            "started_at": now,
+            "attempt_count": 1,
+        }).eq("id", job_id).eq("status", "queued").execute()
+        return bool(response.data)
 
     def claim_job(self, worker_id: str) -> Optional[Dict[str, Any]]:
         if not self.enabled:

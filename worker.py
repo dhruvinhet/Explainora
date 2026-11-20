@@ -23,13 +23,9 @@ from app import (
     DOC_DIRECTOR_ANCHOR_CHARS,
     DOC_MAX_CHARS,
     DOC_UPLOAD_DIR,
-    ENABLE_STREAMING,
     _extract_document_text,
-    _clear_job_cancellation,
-    _request_job_cancellation,
-    _run_streaming_video_job,
-    _run_video_job,
     _set_job,
+    run_owned_job,
 )
 from supabase_store import supabase_store
 
@@ -82,31 +78,6 @@ def _touch_health(status: str, job_id: str | None = None) -> None:
                 _last_status_error_log_at = now
 
 
-def _heartbeat(job_id: str, job_done: threading.Event) -> None:
-    while not job_done.wait(HEARTBEAT_SECONDS) and not _stop.is_set():
-        try:
-            _touch_health("busy", job_id)
-            if not supabase_store.heartbeat_job(job_id, WORKER_ID):
-                return
-        except Exception:
-            # A transient heartbeat failure should not destroy an otherwise
-            # healthy render. Stale recovery remains the final safety net.
-            continue
-
-
-def _watch_cancellation(job_id: str, job_done: threading.Event) -> None:
-    """Bridge the durable canceled state into the active render process."""
-    while not job_done.wait(1.0) and not _stop.is_set():
-        try:
-            if supabase_store.is_job_canceled(job_id):
-                _request_job_cancellation(job_id)
-                return
-        except Exception:
-            # A transient read failure must not fail the render. The next poll
-            # retries, while the database has already released the user slot.
-            continue
-
-
 def _hydrate_payload(job: dict) -> tuple[dict, Path | None]:
     request_payload = job.get("request_payload")
     payload = dict(request_payload) if isinstance(request_payload, dict) else {}
@@ -143,16 +114,8 @@ def run_once() -> bool:
     if not job:
         return False
     job_id = str(job["id"])
-    _clear_job_cancellation(job_id)
     _touch_health("busy", job_id)
     downloaded_path: Path | None = None
-    job_done = threading.Event()
-    heartbeat = threading.Thread(target=_heartbeat, args=(job_id, job_done), daemon=True)
-    cancellation = threading.Thread(
-        target=_watch_cancellation, args=(job_id, job_done), daemon=True
-    )
-    heartbeat.start()
-    cancellation.start()
     try:
         payload, downloaded_path = _hydrate_payload(job)
         _set_job(
@@ -168,11 +131,12 @@ def run_once() -> bool:
             scenes=[],
             target_duration_seconds=payload["duration_seconds"],
             user_id=payload["user_id"],
+            error=None,
         )
-        if payload["mode"] == "streaming" and ENABLE_STREAMING:
-            _run_streaming_video_job(job_id, payload)
-        else:
-            _run_video_job(job_id, payload)
+        run_owned_job(
+            job_id, payload, WORKER_ID,
+            on_heartbeat=lambda current: _touch_health("busy", current),
+        )
     except Exception as exc:
         _set_job(
             job_id,
@@ -182,10 +146,6 @@ def run_once() -> bool:
             error=str(exc),
         )
     finally:
-        job_done.set()
-        heartbeat.join(timeout=1)
-        cancellation.join(timeout=1)
-        _clear_job_cancellation(job_id)
         if downloaded_path:
             downloaded_path.unlink(missing_ok=True)
         _touch_health("idle")
