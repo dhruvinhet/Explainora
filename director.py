@@ -146,10 +146,26 @@ CORE RULE: duration defines teaching capacity while the user's question defines 
   probability, absence, or a reference-frame effect as a force. Do not attach a time such as
   "a few seconds" to an outcome unless the source establishes it. Prefer "contributes to" over
   "causes" or "defines" when one factor is not the whole explanation.
-- Write for the ear: every sentence is complete and at most 25 words; never chain four or more
-  comma-separated items in one sentence; do not repeat the same content word three times in a
-  beat. Each visual_action must reuse the key nouns of its own narration so it depicts exactly
-  that spoken claim.
+- VOICE: narration is spoken by a great human teacher to one curious learner, not read from a page.
+  * Open the first scene with a hook in its first beat: a question the learner has wondered about,
+    or a concrete situation they can picture ("Imagine you...", "Ever noticed...?").
+  * Talk to the learner: "you", "we", contractions (it's, you'll, here's). Warm, direct, plain words.
+  * Every scene carries one concrete analogy or everyday example tied to the real mechanism.
+  * Signpost the path: "Here's the thing.", "So why does that matter?", "Picture this:",
+    "Now watch what happens." Vary them; never reuse one signpost in the same video.
+  * Vary rhythm: mix short punchy sentences (3-7 words) with longer ones (at most 22 words). Pose a
+    question now and then, and answer it in the next sentence.
+  * Emphasis lives in punctuation only: a short sentence, a colon, an em dash, a question mark.
+    No caps, asterisks, brackets, or stage directions.
+  * Spell an acronym out the first time it is spoken.
+  * The final scene ends on one plain takeaway sentence the learner could repeat to a friend.
+  * Never use abstract or corporate filler: "leverage", "robust", "seamless", "landscape", "delve",
+    "plays a crucial role", "it is important to note", "in today's world", "various", "diverse
+    applications", "standards across", or chains of abstract nouns. Every sentence says something
+    concrete.
+- Write for the ear: every sentence is complete; never chain four or more comma-separated items in
+  one sentence; do not repeat the same content word three times in a beat. Each visual_action must
+  reuse the key nouns of its own narration so it depicts exactly that spoken claim.
 
 Return strict JSON only.
 """.strip()
@@ -1019,6 +1035,8 @@ def _review_pedagogical_integrity(
         "task": (
             "Return JSON with a scenes list containing only corrected scenes. Preserve scene ids and beat ids. "
             "Make every narration sentence complete, natural, concise, and understandable to the declared audience. "
+            "Keep the teacher's spoken voice (you, contractions, the analogy, questions, short emphatic sentences); "
+            "never flatten it into formal or corporate prose. "
             "Keep sentences speakable, avoid dense consequence lists and repeated wording, and define specialized terms "
             "in plain language before relying on them. Preserve one coherent mental model across scenes. "
             "Audit conceptual categories and causal direction, using your subject knowledge as well as the supplied "
@@ -2372,6 +2390,8 @@ Hard rules:
 - If primary_example contains model-created values, declare them in example_contract
   with constructed_example=true. If it is qualitative or source-provided, keep the
   literal list empty and state that provenance. Never label a real-world claim as constructed.
+- Shape the arc like a teacher: brief 1 opens on the hook (central_question, asked to the learner),
+  then intuition, mechanism, a concrete example, and the last brief lands core_takeaway.
 - Keep the complete JSON comfortably below the completion limit.
 """.strip()
     try:
