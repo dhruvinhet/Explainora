@@ -325,17 +325,23 @@ def capacity_overflow_target(config: LLMConfig):
     gpt-oss-120b model, fastest route) costs about $0.001 per call and keeps
     the scene on time. ``CAPACITY_OVERFLOW_PROVIDER=none`` disables it.
     """
-    if config.provider != "groq":
+    if config.provider not in {"groq", "cerebras"}:
         return None
     name = os.environ.get("CAPACITY_OVERFLOW_PROVIDER", "openrouter").strip().lower()
     if name in {"", "none", "off", "0"} or name == config.provider or name not in SUPPORTED_PROVIDERS:
         return None
     if _OVERFLOW_DISABLED_UNTIL.get(name, 0.0) > __import__("time").time():
         return None
-    overflow = get_llm_config("planner", name)
+    # Cerebras serves the director (5 requests/minute per key measured): a
+    # second job inside a minute waited up to 70 s. Its overflow is the same
+    # model on the overflow provider's configured director route.
+    role = "director" if config.provider == "cerebras" else "planner"
+    overflow = get_llm_config(role, name)
     if not overflow.api_key:
         return None
-    model = os.environ.get("CAPACITY_OVERFLOW_MODEL", "").strip() or config.model
+    model = os.environ.get("CAPACITY_OVERFLOW_MODEL", "").strip() or (
+        overflow.model if config.provider == "cerebras" else config.model
+    )
     overflow = LLMConfig(
         provider=overflow.provider, model=model, api_key=overflow.api_key,
         base_url=overflow.base_url, default_headers=overflow.default_headers,

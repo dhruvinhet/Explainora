@@ -166,3 +166,19 @@ def test_failed_overflow_falls_back_to_waiting_for_groq(monkeypatch):
     groq = LLMConfig(provider="groq", model="m", api_key="g", base_url="u", default_headers={})
     llm_provider.pooled_create(None, groq, {"model": "m", "messages": [], "max_tokens": 10})
     assert served == {"ok": True}
+
+
+def test_cerebras_director_overflows_to_the_same_model_route(monkeypatch):
+    import llm_provider
+
+    monkeypatch.setenv("CAPACITY_OVERFLOW_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("OPENROUTER_DIRECTOR_MODEL", "openai/gpt-oss-120b")
+    monkeypatch.delenv("CAPACITY_OVERFLOW_MODEL", raising=False)
+    monkeypatch.setattr(llm_provider, "_OVERFLOW_DISABLED_UNTIL", {})
+    monkeypatch.setattr(llm_provider, "_OVERFLOW_CLIENTS", {"openrouter": object()})
+    cerebras = llm_provider.LLMConfig(provider="cerebras", model="gpt-oss-120b", api_key="k",
+                                      base_url="https://api.cerebras.ai/v1", default_headers={})
+    overflow, _client = llm_provider.capacity_overflow_target(cerebras)
+    assert overflow.provider == "openrouter"
+    assert overflow.model == "openai/gpt-oss-120b"
