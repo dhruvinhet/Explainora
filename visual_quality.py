@@ -275,7 +275,7 @@ def semantic_fallback_plan(text: str, constraints: Optional[Dict[str, Any]] = No
                 "from": items[index]["id"],
                 "to": items[(index + 1) % len(items)]["id"],
                 "label": _truncate_words(fact, 30),
-                "kind": "arrow",
+                "do": "flow",
                 "semantic_refs": [f"F{index + 1}"] if index < len(facts) else [],
             })
         # Preserve every state-fact reference without drawing duplicate or reverse
