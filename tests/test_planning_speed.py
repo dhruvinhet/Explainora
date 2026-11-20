@@ -112,3 +112,54 @@ def test_saturated_groq_pool_overflows_instead_of_waiting(monkeypatch):
     assert sent["extra_body"]["reasoning"] == {"effort": "low", "exclude": True}
     assert sent["extra_body"]["provider"] == {"sort": "throughput"}
     assert "include_reasoning" not in sent["extra_body"]
+
+
+def test_failed_overflow_falls_back_to_waiting_for_groq(monkeypatch):
+    import llm_provider
+    from llm_provider import LLMConfig
+    import api_key_pool
+
+    class Entry:
+        key = "g1"
+        client = None
+
+    state = {"checkouts": 0}
+
+    class Pool:
+        provider = "groq"
+
+        def entries(self):
+            return [Entry()]
+
+        def checkout(self, estimated, exclude_keys=None):
+            state["checkouts"] += 1
+            return None if state["checkouts"] == 1 else Entry()
+
+        def seconds_until_capacity(self, estimated):
+            return 10.0
+
+        def reconcile(self, *a):
+            pass
+
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: Pool())
+
+    class PaymentRequired(Exception):
+        status_code = 402
+
+    def overflow_create(**kwargs):
+        raise PaymentRequired("Payment required")
+
+    overflow_client = type("C", (), {"chat": type("Chat", (), {"completions": type("X", (), {"create": staticmethod(overflow_create)})()})()})()
+    overflow = LLMConfig(provider="openrouter", model="m", api_key="k", base_url="u", default_headers={})
+    monkeypatch.setattr(llm_provider, "capacity_overflow_target", lambda config: (overflow, overflow_client))
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    served = {}
+
+    def groq_create(**kwargs):
+        served["ok"] = True
+        return type("R", (), {"choices": [], "usage": None, "id": "y"})()
+
+    Entry.client = type("C", (), {"chat": type("Chat", (), {"completions": type("X", (), {"create": staticmethod(groq_create)})()})()})()
+    groq = LLMConfig(provider="groq", model="m", api_key="g", base_url="u", default_headers={})
+    llm_provider.pooled_create(None, groq, {"model": "m", "messages": [], "max_tokens": 10})
+    assert served == {"ok": True}

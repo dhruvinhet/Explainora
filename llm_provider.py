@@ -313,6 +313,7 @@ def provider_routing_extra_body(config: LLMConfig) -> Dict[str, object]:
 
 
 _OVERFLOW_CLIENTS: Dict[str, object] = {}
+_OVERFLOW_DISABLED_UNTIL: Dict[str, float] = {}
 
 
 def capacity_overflow_target(config: LLMConfig):
@@ -328,6 +329,8 @@ def capacity_overflow_target(config: LLMConfig):
         return None
     name = os.environ.get("CAPACITY_OVERFLOW_PROVIDER", "openrouter").strip().lower()
     if name in {"", "none", "off", "0"} or name == config.provider or name not in SUPPORTED_PROVIDERS:
+        return None
+    if _OVERFLOW_DISABLED_UNTIL.get(name, 0.0) > __import__("time").time():
         return None
     overflow = get_llm_config("planner", name)
     if not overflow.api_key:
@@ -520,7 +523,17 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                     moved = _overflow_kwargs(kwargs, overflow_config)
                     moved["_stage"] = stage
                     moved["_job_id"] = job_id
-                    return pooled_create(overflow_client, overflow_config, moved)
+                    try:
+                        return pooled_create(overflow_client, overflow_config, moved)
+                    except Exception as overflow_error:  # noqa: BLE001
+                        # Overflow is an optimization: if it cannot serve
+                        # (e.g. out of credits) keep waiting for Groq instead
+                        # of failing a call that would succeed in seconds.
+                        if is_provider_account_error(overflow_error):
+                            _OVERFLOW_DISABLED_UNTIL[overflow_config.provider] = _time.time() + float(
+                                os.environ.get("DIRECTOR_PROVIDER_COOLDOWN_SECONDS", "900")
+                            )
+                        print(f"[pool] overflow to {overflow_config.provider} failed; waiting for {config.provider} capacity")
             if local_wait is None:
                 raise last_error or RuntimeError("All configured API keys are exhausted for the UTC day.")
             wait_for = min(remaining, max(0.25, float(local_wait), last_retry_after))
