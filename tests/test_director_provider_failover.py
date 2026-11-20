@@ -54,6 +54,7 @@ def test_provider_account_error_classification():
 
 def test_provider_list_parsing(monkeypatch):
     monkeypatch.setenv("DIRECTOR_PROVIDER", "openrouter, cerebras")
+    monkeypatch.setenv("DIRECTOR_FALLBACK_PROVIDERS", "none")
     monkeypatch.setenv("OPENROUTER_API_KEY", "k1")
     monkeypatch.setenv("CEREBRAS_API_KEY", "k2")
     chain = llm_provider.provider_chain("director")
