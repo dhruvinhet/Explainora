@@ -169,6 +169,11 @@ class SceneProgramTests(unittest.TestCase):
         self.assertGreaterEqual(link_start, output_start)
         self.assertLess(min(a["t"] for a in aligned), 0.5)   # never an empty opening
 
+    def test_style_only_notes_are_dropped(self):
+        prog = sanitize_program({"scene": {"parts": [{"id": "a", "label": "Encryption", "note": "glowing"},
+                                                     {"id": "b", "label": "Key", "note": "kept secret"}]}})
+        self.assertEqual([p["note"] for p in prog["parts"]], ["", "kept secret"])
+
     def test_fallback_plan_from_contract(self):
         from visual_quality import semantic_fallback_plan
         contract = {"claim": "Rate hikes slow spending", "required_entities": ["Interest rate", "Loans", "Spending"],

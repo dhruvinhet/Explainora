@@ -118,6 +118,20 @@ def _text(value: Any, limit: int) -> str:
     return _short(rich_text(value), limit)
 
 
+# Words that describe how something is drawn, not what it is. A note made
+# only of them is a drawing instruction that leaked into the picture.
+_STYLE_WORDS = {"glowing", "glow", "glows", "highlighted", "highlight", "animated", "pulsing", "pulse",
+                "blinking", "flashing", "shining", "bright", "bold", "icon", "arrow", "box", "badge",
+                "label", "colored", "coloured", "red", "green", "blue", "yellow", "large", "small",
+                "big", "faded", "dashed", "moving", "spinning", "visual", "diagram", "image"}
+
+
+def _note(value: Any) -> str:
+    note = _text(value, 56)
+    words = re.findall(r"[a-z]+", note.lower())
+    return "" if words and all(w in _STYLE_WORDS for w in words) else note
+
+
 def _id(value: Any, fallback: str) -> str:
     return _slug(value, fallback)[:40] or fallback
 
@@ -148,7 +162,7 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
         pid = f"{pid}_{index + 1}"
     seen.add(pid)
     part: Dict[str, Any] = {"id": pid, "kind": kind, "label": label,
-                            "note": _text(raw.get("note") or raw.get("detail") or raw.get("sub"), 56),
+                            "note": _note(raw.get("note") or raw.get("detail") or raw.get("sub")),
                             "beat": _beat(raw.get("beat")), "at": _text(raw.get("at"), 40),
                             "refs": _refs(raw.get("refs") or raw.get("semantic_refs")),
                             "side": _text(raw.get("side") or raw.get("group"), 24),
