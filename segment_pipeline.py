@@ -1382,9 +1382,8 @@ def run_streaming_pipeline(
     continuity = ContinuityCoordinator()
     opening_scene_ready = threading.Event()
 
-    # Piper loads a large voice model for every process. A small FIFO pool gets
-    # the opening scenes ready first and avoids starting one memory-heavy model
-    # per scene. Visual planners still run for every scene in parallel inside
+    # The narrator voices one scene at a time (one shared model, all cores). A
+    # small FIFO pool gets the opening scenes ready first. Visual planners still run for every scene in parallel inside
     # their scene workers, so remote I/O overlaps this local work.
     tts_workers = max(1, min(
         len(scenes), int(os.environ.get("TTS_WORKERS", "2"))

@@ -117,8 +117,8 @@ for investigation.
 3. Add the GitHub environment secrets and variables above.
 4. Run CI and require every job to pass.
 5. Run the manual `Release` workflow from `main`.
-6. Confirm `/readyz` reports `"tts":{"detail":"piper","ok":true}`.
-7. Verify sign-in, quota reservation, one render with the expected Lessac
-   voice, playback, account, and logout.
+6. Confirm `/readyz` reports `"tts":{"detail":"kokoro","ok":true}`.
+7. Verify sign-in, quota reservation, one render with the expected Kokoro
+   (af_heart) voice, playback, account, and logout.
 8. Configure an external uptime check for `/readyz` and a weekly off-server
    database plus Storage export before accepting real user data.

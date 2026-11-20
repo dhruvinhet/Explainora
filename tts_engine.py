@@ -36,18 +36,17 @@ TTS_BACKEND = (
     .lower()
 )
 
-PIPER_BIN = os.environ.get(
-    "PIPER_BIN",
-    "piper",
-)
-
-PIPER_MODEL = (
-    os.environ.get(
-        "PIPER_MODEL",
-        "",
-    )
-    .strip()
-)
+# Kokoro-82M (Apache-2.0) is the narrator: an open-weight neural voice that
+# runs in-process on CPU through ONNX Runtime. eSpeak remains only as an
+# emergency fallback when the model files are missing in development.
+_MODEL_DIR = Path(os.environ.get("KOKORO_DIR", Path(__file__).resolve().parent / "models" / "kokoro"))
+KOKORO_MODEL = os.environ.get("KOKORO_MODEL", str(_MODEL_DIR / "kokoro-v1.0.onnx")).strip()
+KOKORO_VOICES = os.environ.get("KOKORO_VOICES", str(_MODEL_DIR / "voices-v1.0.bin")).strip()
+KOKORO_VOICE = os.environ.get("KOKORO_VOICE", "af_heart").strip()
+KOKORO_LANG = os.environ.get("KOKORO_LANG", "en-us").strip()
+# Base pace (1.0 = the voice's natural speed; lower is calmer).
+KOKORO_SPEED = max(0.6, min(1.5, float(os.environ.get("KOKORO_SPEED", "1.0"))))
+KOKORO_THREADS = int(os.environ.get("KOKORO_THREADS", "0") or 0)   # 0 = all cores
 
 ESPEAK_BIN = os.environ.get(
     "ESPEAK_BIN",
@@ -64,15 +63,6 @@ TTS_SPEED_WPM = int(
         "TTS_SPEED_WPM",
         "145",
     )
-)
-
-# Piper's speaking rate is controlled by phoneme duration rather than WPM.
-# A small length scale keeps explanations calm enough to follow visually and
-# lets duration-first planning match the actual audio without artificial
-# silence padding. Values above 1 speak more slowly.
-PIPER_LENGTH_SCALE = max(
-    0.5,
-    min(2.0, float(os.environ.get("PIPER_LENGTH_SCALE", "1.08"))),
 )
 
 FFMPEG_BIN = os.environ.get(
@@ -337,86 +327,169 @@ def normalize_tts_text(
 # BACKEND DETECTION
 # =========================================================
 
+def kokoro_available() -> bool:
+    return Path(KOKORO_MODEL).is_file() and Path(KOKORO_VOICES).is_file()
+
+
 def resolve_backend() -> str:
-
-    if TTS_BACKEND not in {
-        "auto",
-        "piper",
-        "espeak",
-    }:
-        raise ValueError(
-            "TTS_BACKEND must be "
-            "auto, piper, or espeak."
-        )
-
-    piper_executable = (
-        shutil.which(
-            PIPER_BIN
-        )
-    )
-
-    piper_model_exists = (
-        bool(PIPER_MODEL)
-        and Path(
-            PIPER_MODEL
-        ).exists()
-    )
-
-    piper_ok = bool(
-        piper_executable
-        and piper_model_exists
-    )
-
-    espeak_ok = bool(
-        shutil.which(
-            ESPEAK_BIN
-        )
-    )
-
-    # -----------------------------------------------------
-    # Explicit Piper
-    # -----------------------------------------------------
-
-    if TTS_BACKEND == "piper":
-
-        if not piper_ok:
-            raise RuntimeError(
-                "Piper selected but Piper executable "
-                "or PIPER_MODEL is unavailable.\n"
-                f"PIPER_BIN={PIPER_BIN!r}\n"
-                f"PIPER_MODEL={PIPER_MODEL!r}"
-            )
-
-        return "piper"
-
-    # -----------------------------------------------------
-    # Explicit eSpeak
-    # -----------------------------------------------------
-
+    """``kokoro`` (default) or ``espeak`` (explicit, or emergency fallback)."""
+    if TTS_BACKEND not in {"auto", "kokoro", "espeak", "piper"}:
+        raise ValueError("TTS_BACKEND must be auto, kokoro, or espeak.")
     if TTS_BACKEND == "espeak":
-
-        if not espeak_ok:
-            raise RuntimeError(
-                "eSpeak selected but executable "
-                "was not found."
-            )
-
+        if not shutil.which(ESPEAK_BIN):
+            raise RuntimeError("eSpeak selected but executable was not found.")
         return "espeak"
-
-    # -----------------------------------------------------
-    # Automatic selection
-    # -----------------------------------------------------
-
-    if piper_ok:
-        return "piper"
-
-    if espeak_ok:
+    if kokoro_available():
+        return "kokoro"      # "piper" in an old environment also means the narrator
+    if TTS_BACKEND == "kokoro":
+        raise RuntimeError(
+            "Kokoro selected but its model files are missing.\n"
+            f"KOKORO_MODEL={KOKORO_MODEL!r}\nKOKORO_VOICES={KOKORO_VOICES!r}"
+        )
+    if shutil.which(ESPEAK_BIN):
         return "espeak"
+    raise RuntimeError("No TTS backend found. Download the Kokoro model (see DEPLOYMENT.md).")
 
-    raise RuntimeError(
-        "No local TTS backend found. "
-        "Install/configure Piper or eSpeak."
-    )
+
+# =========================================================
+# KOKORO: expressive, sentence-level prosody
+# =========================================================
+
+import threading as _threading
+
+_kokoro_lock = _threading.Lock()
+_kokoro_model = None
+
+
+def _kokoro():
+    global _kokoro_model
+    if _kokoro_model is None:
+        import onnxruntime as ort
+        from kokoro_onnx import Kokoro
+
+        options = ort.SessionOptions()
+        if KOKORO_THREADS > 0:
+            options.intra_op_num_threads = KOKORO_THREADS
+        session = ort.InferenceSession(KOKORO_MODEL, options, providers=["CPUExecutionProvider"])
+        _kokoro_model = Kokoro.from_session(session, KOKORO_VOICES)
+    return _kokoro_model
+
+
+_ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "  twenty thirty forty fifty sixty seventy eighty ninety".split(" ")
+
+
+def _two_digits(n: int) -> str:
+    if n < 20:
+        return _ONES[n]
+    tens, ones = divmod(n, 10)
+    return _TENS[tens] + ("-" + _ONES[ones] if ones else "")
+
+
+def _year_words(year: int) -> str:
+    """1958 -> nineteen fifty-eight, 2005 -> two thousand five, 2020 -> twenty twenty."""
+    head, tail = divmod(year, 100)
+    if 2000 <= year <= 2009:
+        return "two thousand" + (" " + _ONES[tail] if tail else "")
+    if tail == 0:
+        return _two_digits(head) + " hundred"
+    return _two_digits(head) + " " + ("oh " + _ONES[tail] if tail < 10 else _two_digits(tail))
+
+
+def speech_prep(text: str) -> str:
+    """Make written forms speak the way a person reads them aloud."""
+    text = re.sub(r"(?<![\d.,])(\d+(?:\.\d+)?)\s?[-–]\s?(\d+(?:\.\d+)?)(?![\d%])", r"\1 to \2", text)
+    text = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s?[x×](?![A-Za-z0-9])", r"\1 times", text)
+
+    def year(match: "re.Match[str]") -> str:
+        n = int(match.group(1))
+        if not 1100 <= n <= 2099:
+            return match.group(0)
+        words = _year_words(n)
+        if match.group(2):     # decades: the 1960s -> the nineteen sixties
+            words = words[:-1] + "ies" if words.endswith("y") else words + "s"
+        return words
+
+    text = re.sub(r"(?<![\d.,$€£₹])\b(1[1-9]\d\d|20\d\d)(s)?\b(?![.,]\d|\s?%)", year, text)
+    return text
+
+
+_SIGNPOST = re.compile(r"^(?:here'?s the thing|picture this|imagine|now|so|but|here'?s where|think about|"
+                       r"remember|in short|the takeaway|that'?s why|why\b)", re.I)
+
+
+def prosody_plan(text: str) -> List[Dict[str, Any]]:
+    """Sentence-level delivery: pace and the pause after each sentence.
+
+    A question is asked a little slower and followed by a beat of silence; a
+    short sentence is an emphasis and lands slower with a longer pause; a
+    signpost gets room before the idea it introduces; the final sentence is
+    delivered calmly. Everything else keeps the natural pace.
+    """
+    sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+|(?<=:)\s+(?=[A-Z])", text) if x.strip()]
+    plan: List[Dict[str, Any]] = []
+    for index, sentence in enumerate(sentences):
+        words = len(sentence.split())
+        speed, pause = 1.0, 0.30
+        if sentence.endswith("?"):
+            speed, pause = 0.95, 0.50
+        elif words <= 6:
+            speed, pause = 0.92, 0.42
+        elif sentence.endswith(":"):
+            pause = 0.38
+        if _SIGNPOST.match(sentence) and words <= 8:
+            pause = max(pause, 0.40)
+        if index == len(sentences) - 1:
+            speed, pause = min(speed, 0.96), 0.0
+        plan.append({"text": sentence, "speed": speed, "pause": pause})
+    return plan
+
+
+def _trim(samples, sr: int):
+    import numpy as np
+
+    loud = np.flatnonzero(np.abs(samples) > 0.01)
+    if loud.size == 0:
+        return samples
+    lead = max(0, loud[0] - int(0.03 * sr))
+    tail = min(len(samples), loud[-1] + int(0.06 * sr))
+    return samples[lead:tail]
+
+
+def prewarm_narrator() -> None:
+    """Load the voice and run one tiny take in the background, so a job's
+    first scene never pays the model load and first-inference warm-up."""
+    def warm() -> None:
+        try:
+            if resolve_backend() == "kokoro":
+                with _kokoro_lock:
+                    _kokoro().create("Hello.", voice=KOKORO_VOICE, lang=KOKORO_LANG, speed=KOKORO_SPEED)
+        except Exception:  # noqa: BLE001 — a failed warm-up surfaces on first use
+            pass
+
+    _threading.Thread(target=warm, name="narrator-prewarm", daemon=True).start()
+
+
+def _synthesize_kokoro(speech_text: str, output_wav: Path, rate_scale: float) -> None:
+    import numpy as np
+
+    pieces = []
+    sr = 24000
+    with _kokoro_lock:     # the phonemizer (espeak-ng) is not thread-safe
+        model = _kokoro()
+        for item in prosody_plan(speech_prep(speech_text)):
+            audio, sr = model.create(item["text"], voice=KOKORO_VOICE, lang=KOKORO_LANG,
+                                     speed=max(0.5, min(2.0, KOKORO_SPEED * item["speed"] / rate_scale)))
+            pieces.append(_trim(np.asarray(audio, dtype=np.float32), sr))
+            if item["pause"]:
+                pieces.append(np.zeros(int(sr * item["pause"] * rate_scale), dtype=np.float32))
+    audio = np.concatenate(pieces) if pieces else np.zeros(int(0.2 * sr), dtype=np.float32)
+    pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
+    with wave.open(str(output_wav), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sr)
+        handle.writeframes(pcm.tobytes())
 
 
 # =========================================================
@@ -432,8 +505,8 @@ def synthesize(
 ) -> Path:
     """Synthesize ``text``. ``rate_scale`` > 1 speaks more slowly.
 
-    It multiplies Piper's ``--length-scale`` (phoneme durations, so no words
-    are dropped or pitch-shifted) or divides eSpeak's words-per-minute.
+    It divides Kokoro's speaking speed and stretches the designed pauses (no
+    words dropped, no pitch shift), or divides eSpeak's words-per-minute.
     """
 
     rate_scale = max(0.5, min(2.0, float(rate_scale or 1.0)))
@@ -482,49 +555,16 @@ def synthesize(
     _tts_started = _tts_time.perf_counter()
 
     # =====================================================
-    # PIPER
+    # KOKORO
     # =====================================================
 
-    if backend == "piper":
-
-        cmd = [
-            PIPER_BIN,
-
-            "--model",
-            PIPER_MODEL,
-
-            "--output_file",
-            str(
-                output_wav
-            ),
-
-            "--length-scale",
-            f"{PIPER_LENGTH_SCALE * rate_scale:.3f}",
-        ]
-
-        # Send bytes instead of relying on Windows text-mode pipes. Force
-        # Piper's Python process to decode redirected stdin as strict UTF-8.
-        piper_env = os.environ.copy()
-        piper_env["PYTHONIOENCODING"] = "utf-8:strict"
-        piper_env["PYTHONUTF8"] = "1"
-        speech_bytes = (speech_text + "\n").encode(
-            "utf-8",
-            errors="strict",
-        )
-
-        _tts_status = "ok"
-        _tts_error = None
+    if backend == "kokoro":
+        _tts_status, _tts_error = "ok", None
         try:
-            _run(
-                cmd,
-                input=speech_bytes,
-                env=piper_env,
-            )
+            _synthesize_kokoro(speech_text, output_wav, rate_scale)
         except Exception as exc:
-            # Piper may create a headerless/empty WAV before failing.
             output_wav.unlink(missing_ok=True)
-            _tts_status = "error"
-            _tts_error = str(exc)[:300]
+            _tts_status, _tts_error = "error", str(exc)[:300]
             raise
         finally:
             if job_id:
@@ -533,7 +573,7 @@ def synthesize(
 
                     log_tts_call(
                         job_id=job_id,
-                        engine="piper",
+                        engine="kokoro",
                         fallback_used=False,
                         latency_ms=(_tts_time.perf_counter() - _tts_started) * 1000,
                         status=_tts_status,
@@ -541,22 +581,8 @@ def synthesize(
                     )
                 except Exception:  # noqa: BLE001 — logging never breaks TTS
                     pass
-
-        if not output_wav.exists():
-            raise RuntimeError(
-                "Piper finished without creating "
-                f"{output_wav}"
-            )
-
-        if (
-            output_wav.stat().st_size
-            <= 44
-        ):
-            raise RuntimeError(
-                "Piper produced an empty or invalid "
-                f"WAV file: {output_wav}"
-            )
-
+        if not output_wav.exists() or output_wav.stat().st_size <= 44:
+            raise RuntimeError(f"Kokoro produced an empty or invalid WAV file: {output_wav}")
         return output_wav
 
     # =====================================================
@@ -630,27 +656,25 @@ def synthesize(
 # =========================================================
 # DURATION FIT (single mechanism for every render path)
 #
-# The script writer budgets words from a calibrated speech rate, but Piper's
-# real duration still varies by a few percent per sentence (it is
-# stochastic) and by more for unusual words. Instead of re-writing narration
-# with extra LLM calls, or time-stretching audio (which sounds unnatural), we
-# measure the first take and, only when it misses the scene budget, re-voice
-# it once or twice at a slightly different speaking rate. Piper's length
-# scale changes phoneme durations, so every word is kept and pitch is
-# unchanged. The change is bounded to a natural-sounding range.
+# The script writer budgets words from a calibrated speech rate, but the real
+# take still differs by a few percent (unusual words, numbers, questions).
+# Instead of re-writing narration with extra LLM calls, or time-stretching
+# audio (which sounds unnatural), we measure the first take and, only when it
+# misses the scene budget, re-voice it once or twice at a slightly different
+# speaking rate. Kokoro's speed changes phoneme durations and the designed
+# pauses scale with it, so every word is kept and pitch is unchanged. The
+# change is bounded to a natural-sounding range.
 # =========================================================
 
 TTS_FIT_ENABLED = os.environ.get("TTS_DURATION_FIT", "1").strip().lower() not in {"0", "false", "no", "off"}
-# 0.80 x the 1.08 base length scale is 0.86 of Piper's default phoneme length
-# (about 14% quicker than its default pace, still natural); 0.85 left long
-# scripts up to 5 s over the requested length.
+# 0.80 speaks up to 1.25x the natural pace (quick but clear); 1.15 is calm.
 TTS_FIT_MIN_RATE = float(os.environ.get("TTS_FIT_MIN_RATE", "0.80"))
 TTS_FIT_MAX_RATE = float(os.environ.get("TTS_FIT_MAX_RATE", "1.15"))
 TTS_FIT_TOLERANCE = float(os.environ.get("TTS_FIT_TOLERANCE", "0.03"))
 TTS_FIT_MAX_PASSES = max(1, min(3, int(os.environ.get("TTS_FIT_MAX_PASSES", "3"))))
-# Measured on en_US-lessac-medium: duration moves ~0.7x as much as the length
-# scale because inter-sentence silences do not scale.
-_TTS_RATE_ELASTICITY = 0.7
+# Measured on Kokoro af_heart: a take's length moves ~0.55x as much as the
+# requested rate (its duration predictor compresses speech sub-linearly).
+_TTS_RATE_ELASTICITY = 0.55
 
 
 def scene_speech_target(scene: Dict[str, Any], max_boundary_pause: float = 0.9) -> Dict[str, float]:

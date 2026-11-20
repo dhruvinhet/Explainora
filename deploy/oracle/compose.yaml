@@ -13,10 +13,11 @@ x-runtime: &runtime
     FFMPEG_BIN: ffmpeg
     FFPROBE_BIN: ffprobe
     # Production voice identity is part of the product contract. Fail closed
-    # if Piper is unavailable instead of silently changing narrators.
-    TTS_BACKEND: piper
-    PIPER_BIN: piper
-    PIPER_MODEL: /app/voices/en_US-lessac-medium.onnx
+    # if the Kokoro model is missing instead of silently changing narrators.
+    TTS_BACKEND: kokoro
+    KOKORO_MODEL: /app/voices/kokoro-v1.0.onnx
+    KOKORO_VOICES: /app/voices/voices-v1.0.bin
+    KOKORO_VOICE: af_heart
     MAX_WORKERS: "2"
     MAX_VISUAL_WORKERS: "8"
     SCENE_WORKERS: "8"

@@ -26,9 +26,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_ENV=production \
     JOB_EXECUTION_MODE=queue \
     USE_STREAMING=0 \
-    TTS_BACKEND=piper \
-    PIPER_BIN=piper \
-    PIPER_MODEL=/app/voices/en_US-lessac-medium.onnx \
+    TTS_BACKEND=kokoro \
+    KOKORO_MODEL=/app/voices/kokoro-v1.0.onnx \
+    KOKORO_VOICES=/app/voices/voices-v1.0.bin \
+    KOKORO_VOICE=af_heart \
     ESPEAK_BIN=espeak-ng \
     FFMPEG_BIN=ffmpeg \
     FFPROBE_BIN=ffprobe \
@@ -58,22 +59,22 @@ COPY requirements.txt requirements.lock ./
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --upgrade pip && pip install -r requirements.lock
 
-# The voice files are deliberately not stored in Git. Pin both downloads to
-# immutable voice release URLs and verify their content in BuildKit so an
-# upstream change cannot silently alter production narration.
+# The narrator (Kokoro-82M, Apache-2.0) is deliberately not stored in Git.
+# Pin both downloads to immutable release URLs and verify their content in
+# BuildKit so an upstream change cannot silently alter production narration.
 RUN mkdir -p /app/voices
-ADD --checksum=sha256:5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f \
-    https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx \
-    /app/voices/en_US-lessac-medium.onnx
-ADD --checksum=sha256:efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0 \
-    https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json \
-    /app/voices/en_US-lessac-medium.onnx.json
+ADD --checksum=sha256:7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5 \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx \
+    /app/voices/kokoro-v1.0.onnx
+ADD --checksum=sha256:bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin \
+    /app/voices/voices-v1.0.bin
 
 COPY --chown=10001:10001 . .
 COPY --from=frontend-build --chown=10001:10001 /build/frontend/dist /app/frontend/dist
 RUN mkdir -p /home/pencilvid /app/work/uploads /app/work/icon_cache \
       /app/work/logs/runs /app/outputs \
-    && chmod 0444 /app/voices/en_US-lessac-medium.onnx* \
+    && chmod 0444 /app/voices/* \
     && chown -R 10001:10001 /home/pencilvid /app/work /app/outputs
 
 USER 10001:10001

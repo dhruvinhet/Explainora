@@ -124,7 +124,7 @@ def test_oracle_environment_template_preserves_role_based_llm_routing():
     assert "GROQ_FAST_PLANNER_MODEL=openai/gpt-oss-20b" in template
 
 
-def test_production_image_and_compose_pin_piper_voice():
+def test_production_image_and_compose_pin_kokoro_narrator():
     dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
     oracle_compose = Path("deploy/oracle/compose.yaml").read_text(encoding="utf-8")
     local_compose = Path("compose.production.yaml").read_text(encoding="utf-8")
@@ -132,13 +132,16 @@ def test_production_image_and_compose_pin_piper_voice():
         encoding="utf-8"
     )
 
-    assert "piper-tts==1.7.0" in Path("requirements.lock").read_text(encoding="utf-8")
-    assert "TTS_BACKEND=piper" in dockerfile
-    assert "PIPER_MODEL=/app/voices/en_US-lessac-medium.onnx" in dockerfile
-    assert "ADD --checksum=sha256:5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f" in dockerfile
+    lock = Path("requirements.lock").read_text(encoding="utf-8")
+    assert "kokoro-onnx==0.6.1" in lock and "piper-tts" not in lock
+    assert "TTS_BACKEND=kokoro" in dockerfile
+    assert "KOKORO_MODEL=/app/voices/kokoro-v1.0.onnx" in dockerfile
+    assert "ADD --checksum=sha256:7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5" in dockerfile
+    assert "ADD --checksum=sha256:bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d" in dockerfile
     for compose in (oracle_compose, local_compose):
-        assert "TTS_BACKEND: piper" in compose
-        assert "PIPER_BIN: piper" in compose
-        assert "PIPER_MODEL: /app/voices/en_US-lessac-medium.onnx" in compose
+        assert "TTS_BACKEND: kokoro" in compose
+        assert "KOKORO_MODEL: /app/voices/kokoro-v1.0.onnx" in compose
+        assert "PIPER" not in compose
     assert "TTS_SPEED_WPM=145" in environment
+    assert "VISUAL_PLANNING_MODE=semantic" in environment
     assert "CONTAINER_TTS_BACKEND" not in environment

@@ -29,11 +29,14 @@ CALIBRATION_FILE = Path(os.environ.get(
 ))
 DEFAULT_SLOPE = 60.0 / float(os.environ.get("DIRECTOR_WPM", "145"))
 DEFAULT_INTERCEPT = float(os.environ.get("DIRECTOR_WPS_INTERCEPT_DEFAULT", "0.15"))
-PIPER_COLD_START_WPM = max(
-    100.0, min(260.0, float(os.environ.get("PIPER_COLD_START_WPM", "178")))
+# Cold-start pace of the Kokoro narrator (af_heart, speed 1.0, sentence-level
+# pauses), measured on 6 real lesson scenes: median 141 words/minute and 0.77
+# of the text-feature estimate. Observations replace both after 3 samples.
+NARRATOR_COLD_START_WPM = max(
+    100.0, min(260.0, float(os.environ.get("NARRATOR_COLD_START_WPM", "141")))
 )
-PIPER_COLD_START_FEATURE_SCALE = max(
-    0.5, min(1.2, float(os.environ.get("PIPER_COLD_START_FEATURE_SCALE", "0.67")))
+NARRATOR_COLD_START_FEATURE_SCALE = max(
+    0.5, min(1.2, float(os.environ.get("NARRATOR_COLD_START_FEATURE_SCALE", "0.77")))
 )
 MIN_SLOPE, MAX_SLOPE = 1.0 / 4.5, 1.0 / 1.5
 
@@ -44,17 +47,22 @@ _rejected_samples = 0
 
 
 def voice_profile() -> Dict[str, Any]:
-    backend = os.environ.get("TTS_BACKEND", "auto").strip().lower()
-    model = Path(os.environ.get("PIPER_MODEL", "")).name if backend in {"auto", "piper"} else ""
-    voice = os.environ.get("TTS_VOICE", "en-us").strip().lower()
-    speed = int(os.environ.get("TTS_SPEED_WPM", "145"))
-    length_scale = round(float(os.environ.get("PIPER_LENGTH_SCALE", "1.08")), 4)
-    language = os.environ.get("TTS_LANGUAGE", voice.split("-")[0] or "unknown").strip().lower()
-    raw = f"{backend}|{model}|{voice}|{speed}|{length_scale}|{language}"
+    """The exact narrator whose pace the observations describe."""
+    requested = os.environ.get("TTS_BACKEND", "auto").strip().lower()
+    backend = "espeak" if requested == "espeak" else "kokoro"
+    if backend == "kokoro":
+        model = Path(os.environ.get("KOKORO_MODEL", "kokoro-v1.0.onnx")).name
+        voice = os.environ.get("KOKORO_VOICE", "af_heart").strip().lower()
+        speed = os.environ.get("KOKORO_SPEED", "1.0").strip()
+        language = os.environ.get("KOKORO_LANG", "en-us").strip().lower()
+    else:
+        model, voice = "", os.environ.get("TTS_VOICE", "en-us").strip().lower()
+        speed = os.environ.get("TTS_SPEED_WPM", "145").strip()
+        language = voice.split("-")[0] or "unknown"
+    raw = f"{backend}|{model}|{voice}|{speed}|{language}"
     return {
         "id": hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16],
-        "backend": backend, "model": model, "voice": voice,
-        "speed_wpm": speed, "length_scale": length_scale, "language": language,
+        "backend": backend, "model": model, "voice": voice, "speed": speed, "language": language,
     }
 
 
@@ -125,8 +133,8 @@ def _profile_scale(profile: Optional[Dict[str, Any]] = None) -> Tuple[float, int
         if base > 0 and actual > 0:
             ratios.append(actual / base)
     if len(ratios) < MIN_SAMPLES:
-        if selected.get("backend") in {"auto", "piper"} and selected.get("model"):
-            return PIPER_COLD_START_FEATURE_SCALE, len(ratios)
+        if selected.get("backend") == "kokoro":
+            return NARRATOR_COLD_START_FEATURE_SCALE, len(ratios)
         return 1.0, len(ratios)
     return max(0.65, min(1.45, statistics.median(ratios[-100:]))), len(ratios)
 
@@ -174,8 +182,8 @@ def model() -> Tuple[float, float, int]:
         return DEFAULT_SLOPE, DEFAULT_INTERCEPT, 0
     if len(pairs) < MIN_SAMPLES:
         profile = voice_profile()
-        if profile.get("backend") in {"auto", "piper"} and profile.get("model"):
-            return 60.0 / PIPER_COLD_START_WPM, DEFAULT_INTERCEPT, len(pairs)
+        if profile.get("backend") == "kokoro":
+            return 60.0 / NARRATOR_COLD_START_WPM, DEFAULT_INTERCEPT, len(pairs)
         return DEFAULT_SLOPE, DEFAULT_INTERCEPT, len(pairs)
     # Scene samples occupy a narrow word-count range, which makes an OLS
     # intercept/slope pair unstable (one slow short sentence can make the

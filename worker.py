@@ -158,6 +158,8 @@ def main() -> None:
     signal.signal(signal.SIGINT, _request_stop)
     signal.signal(signal.SIGTERM, _request_stop)
     _touch_health("idle")
+    from tts_engine import prewarm_narrator
+    prewarm_narrator()
     try:
         supabase_store.recover_stale_jobs(STALE_AFTER_SECONDS)
     except Exception:

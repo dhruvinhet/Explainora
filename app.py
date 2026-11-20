@@ -2717,6 +2717,9 @@ def serve_react_app(path: str):
 
 if __name__ == "__main__":
     debug = os.environ.get("FLASK_DEBUG", "0").strip() == "1"
+    if os.environ.get("JOB_EXECUTION_MODE", "inline").strip().lower() == "inline":
+        from tts_engine import prewarm_narrator
+        prewarm_narrator()
     app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", "5000")),

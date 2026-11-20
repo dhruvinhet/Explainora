@@ -26,15 +26,27 @@ private Supabase Storage. Local `work/` and `outputs/` are scratch space only.
 ## 1. Local production image
 
 The production Compose file pins `FFMPEG_BIN=ffmpeg`, `FFPROBE_BIN=ffprobe`,
-and pins `TTS_BACKEND=piper` inside Linux. The immutable image installs the
-native Piper runtime and downloads the
-`en_US-lessac-medium` ONNX voice from its pinned voice release with SHA-256
-verification. Compose also pins the container paths for the executable and
-model, preventing Windows development paths in `.env` from overriding them.
-Piper is fail-closed in production: if its executable or ONNX model is
-missing, readiness fails instead of silently generating with a different
-voice. An emergency switch to eSpeak therefore requires an explicit reviewed
-Compose change.
+and pins `TTS_BACKEND=kokoro` inside Linux. The narrator is Kokoro-82M
+(open weights, Apache-2.0) running in-process on CPU through ONNX Runtime
+(`kokoro-onnx`, MIT; its phonemizer bundles espeak-ng, GPL-3.0, as Piper's did).
+The immutable image downloads `kokoro-v1.0.onnx` (325 MB) and `voices-v1.0.bin`
+(28 MB) from the pinned kokoro-onnx release with SHA-256 verification; wheels
+exist for x86_64 and aarch64 (Oracle Ampere). Kokoro is fail-closed in
+production: if a model file is missing, readiness fails instead of silently
+generating with a different voice. An emergency switch to eSpeak therefore
+requires an explicit reviewed Compose change.
+
+Outside Docker (for example a plain Oracle VM), download the model once:
+
+```bash
+scripts/download_kokoro.sh /opt/explainora/models/kokoro
+export KOKORO_DIR=/opt/explainora/models/kokoro    # or KOKORO_MODEL + KOKORO_VOICES
+export TTS_BACKEND=kokoro
+```
+
+Measured on an 8-core x86 box: real-time factor 0.10-0.15 (a 20 s scene is
+voiced in about 2.5 s), comparable to Piper. On a 4-OCPU Ampere VM expect
+roughly 2x slower; set `KOKORO_THREADS` to the core count left for TTS.
 
 Start Docker Desktop, copy `.env.example` to `.env`, and set real development
 credentials. Do not commit `.env`.

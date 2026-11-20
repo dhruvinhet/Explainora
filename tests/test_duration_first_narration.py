@@ -29,32 +29,23 @@ def _write_wav(path: Path, seconds: float, rate: int = 8000) -> None:
 
 
 def test_voice_profile_isolated_by_voice_and_speed(monkeypatch):
-    monkeypatch.setenv("TTS_BACKEND", "piper")
-    monkeypatch.setenv("PIPER_MODEL", "voice.onnx")
-    monkeypatch.setenv("TTS_VOICE", "en-us")
-    monkeypatch.setenv("TTS_SPEED_WPM", "145")
+    monkeypatch.setenv("TTS_BACKEND", "kokoro")
+    monkeypatch.setenv("KOKORO_VOICE", "af_heart")
+    monkeypatch.setenv("KOKORO_SPEED", "1.0")
     first = duration_calibrator.voice_profile()["id"]
-    monkeypatch.setenv("TTS_SPEED_WPM", "165")
+    monkeypatch.setenv("KOKORO_SPEED", "1.1")
     second = duration_calibrator.voice_profile()["id"]
-    assert first != second
+    monkeypatch.setenv("KOKORO_VOICE", "am_michael")
+    third = duration_calibrator.voice_profile()["id"]
+    assert len({first, second, third}) == 3
 
 
-def test_voice_profile_isolated_by_piper_length_scale(monkeypatch):
-    monkeypatch.setenv("TTS_BACKEND", "piper")
-    monkeypatch.setenv("PIPER_MODEL", "voice.onnx")
-    monkeypatch.setenv("PIPER_LENGTH_SCALE", "1.00")
-    first = duration_calibrator.voice_profile()["id"]
-    monkeypatch.setenv("PIPER_LENGTH_SCALE", "1.08")
-    second = duration_calibrator.voice_profile()["id"]
-    assert first != second
-
-
-def test_piper_cold_start_budget_matches_real_voice_rate(monkeypatch):
-    monkeypatch.setenv("TTS_BACKEND", "piper")
-    monkeypatch.setenv("PIPER_MODEL", "voice.onnx")
+def test_narrator_cold_start_budget_matches_real_voice_rate(monkeypatch):
+    monkeypatch.setenv("TTS_BACKEND", "kokoro")
     monkeypatch.setattr(duration_calibrator, "_detailed_samples", [])
     monkeypatch.setattr(duration_calibrator, "SLOPE_OVERRIDE", None)
-    assert duration_calibrator.estimate_words(115.0) >= 330
+    # 141 words per minute measured on the Kokoro narrator
+    assert 255 <= duration_calibrator.estimate_words(115.0) <= 285
 
 
 def test_word_budget_uses_robust_voice_rate_not_unstable_ols(monkeypatch):
