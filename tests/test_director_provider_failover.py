@@ -78,8 +78,9 @@ def test_single_director_provider_gets_implicit_keyed_fallback(monkeypatch):
     monkeypatch.delenv("DIRECTOR_FALLBACK_PROVIDERS", raising=False)
     monkeypatch.setenv("CEREBRAS_API_KEY", "c-test")
     monkeypatch.setenv("OPENROUTER_API_KEY", "o-test")
+    monkeypatch.setenv("GROQ_API_KEY", "g-test")
     names = [config.provider for config in llm_provider.provider_chain("director")]
-    assert names[:2] == ["cerebras", "openrouter"]
+    assert names == ["cerebras", "openrouter", "groq"]
 
     monkeypatch.setenv("DIRECTOR_FALLBACK_PROVIDERS", "none")
     assert [c.provider for c in llm_provider.provider_chain("director")] == ["cerebras"]

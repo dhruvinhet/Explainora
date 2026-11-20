@@ -261,7 +261,7 @@ def provider_chain(role: str) -> list:
         # The director is a single point of failure for every job (a Cerebras
         # 402 failed 100% of jobs in 0.6 s). Unless disabled, any other
         # director-capable provider that has a key is an implicit fallback.
-        fallback = os.environ.get("DIRECTOR_FALLBACK_PROVIDERS", "openrouter,cerebras").strip().lower()
+        fallback = os.environ.get("DIRECTOR_FALLBACK_PROVIDERS", "openrouter,cerebras,groq").strip().lower()
         if fallback not in {"", "none", "off", "0"}:
             names = names + [item.strip() for item in fallback.split(",") if item.strip()]
     chain = []
