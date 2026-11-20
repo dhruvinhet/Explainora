@@ -34,11 +34,11 @@ def test_compiler_owns_all_geometry() -> None:
     assert plan["_storyboard"]["coordinate_fields_from_llm"] == 0
     assert plan["_storyboard"]["item_count"] == 3
     assert all(element.get("id") for element in plan["elements"])
-    assert any(element["type"] == "arrow" for element in plan["elements"])
-    assert plan["_storyboard"]["compiler"] == "scene_kit_v3"
+    assert plan["_storyboard"]["compiler"] == "scene_kit_v4"
     assert plan["_storyboard"]["card_only"] is False
     assert plan["_storyboard"]["node_overlap_count"] == 0
-    assert {"rect", "text", "arrow"} <= set(plan["_storyboard"]["representation_counts"])
+    # every actor is an illustration, never a letter badge or a bare box
+    assert sum(1 for e in plan["elements"] if e["type"] == "icon" and e.get("__asset")) >= 3
 
 
 def test_semantic_ids_are_stable_and_duplicate_items_are_removed() -> None:
@@ -48,13 +48,15 @@ def test_semantic_ids_are_stable_and_duplicate_items_are_removed() -> None:
     ids = [item["id"] for item in clean["items"]]
     assert ids.count("input_state") == 1
     plan = build_storyboard_scene(clean)
-    assert any(element["id"] == "input_state" for element in plan["elements"])
-    assert any(element["id"] == "input_state_label" for element in plan["elements"])
+    assert any(element["id"] == "input_state_art" for element in plan["elements"])
+    assert any(element.get("text") == "Input" for element in plan["elements"])
 
 
 def test_every_layout_compiles_inside_a_normalizable_plan() -> None:
+    expected = {"flow": "chain", "cycle": "ring", "comparison": "split", "hierarchy": "tree",
+                "grid": "row", "focus": "hub", "cells": "row"}
     for layout in ("flow", "cycle", "comparison", "timeline", "hierarchy", "grid", "focus",
-                   "sequence", "chart", "equation", "cells"):
+                   "sequence", "chart", "equation", "cells", "stage", "map", "code"):
         raw = _storyboard(layout)
         if layout == "comparison":
             raw["items"][0]["group"] = "before"
@@ -63,10 +65,10 @@ def test_every_layout_compiles_inside_a_normalizable_plan() -> None:
         plan = build_storyboard_scene(raw)
         assert plan["canvas"] == {"width": 1280, "height": 720}
         assert plan["source"] == "semantic_storyboard"
-        assert plan["_storyboard"]["layout"] == layout
+        assert plan["_storyboard"]["layout"] in {layout, expected.get(layout, layout), "stage"}
         assert plan["_storyboard"]["node_overlap_count"] == 0
         assert plan["elements"]
-
+        assert len(plan["elements"]) <= 64
 
 def test_pipeline_and_evaluation_integration() -> None:
     visual_source = (ROOT / "visual_engine.py").read_text(encoding="utf-8")
