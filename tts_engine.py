@@ -641,7 +641,9 @@ def synthesize(
 # =========================================================
 
 TTS_FIT_ENABLED = os.environ.get("TTS_DURATION_FIT", "1").strip().lower() not in {"0", "false", "no", "off"}
-TTS_FIT_MIN_RATE = float(os.environ.get("TTS_FIT_MIN_RATE", "0.85"))
+# 0.80 x the 1.08 base length scale is still ~14% slower than Piper's raw
+# rate; 0.85 left long scripts up to 5 s over the requested length.
+TTS_FIT_MIN_RATE = float(os.environ.get("TTS_FIT_MIN_RATE", "0.80"))
 TTS_FIT_MAX_RATE = float(os.environ.get("TTS_FIT_MAX_RATE", "1.15"))
 TTS_FIT_TOLERANCE = float(os.environ.get("TTS_FIT_TOLERANCE", "0.03"))
 TTS_FIT_MAX_PASSES = max(1, min(3, int(os.environ.get("TTS_FIT_MAX_PASSES", "3"))))
