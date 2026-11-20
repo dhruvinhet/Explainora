@@ -312,6 +312,54 @@ def provider_routing_extra_body(config: LLMConfig) -> Dict[str, object]:
     return {}
 
 
+_OVERFLOW_CLIENTS: Dict[str, object] = {}
+
+
+def capacity_overflow_target(config: LLMConfig):
+    """Pay-as-you-go provider used when every pooled Groq key is at capacity.
+
+    Groq's free tier debits prompt + max_tokens per key per minute, so two
+    back-to-back jobs exhaust 8 keys and later scenes waited 30-50 s for
+    capacity (measured). Sending only those calls to OpenRouter (same
+    gpt-oss-120b model, fastest route) costs about $0.001 per call and keeps
+    the scene on time. ``CAPACITY_OVERFLOW_PROVIDER=none`` disables it.
+    """
+    if config.provider != "groq":
+        return None
+    name = os.environ.get("CAPACITY_OVERFLOW_PROVIDER", "openrouter").strip().lower()
+    if name in {"", "none", "off", "0"} or name == config.provider or name not in SUPPORTED_PROVIDERS:
+        return None
+    overflow = get_llm_config("planner", name)
+    if not overflow.api_key:
+        return None
+    model = os.environ.get("CAPACITY_OVERFLOW_MODEL", "").strip() or config.model
+    overflow = LLMConfig(
+        provider=overflow.provider, model=model, api_key=overflow.api_key,
+        base_url=overflow.base_url, default_headers=overflow.default_headers,
+    )
+    client = _OVERFLOW_CLIENTS.get(name)
+    if client is None:
+        client = create_llm_client(overflow)
+        _OVERFLOW_CLIENTS[name] = client
+    return overflow, client
+
+
+def _overflow_kwargs(kwargs: dict, overflow: LLMConfig) -> dict:
+    moved = dict(kwargs)
+    moved["model"] = overflow.model
+    extra = dict(moved.get("extra_body") or {})
+    effort = extra.pop("reasoning_effort", None)
+    extra.pop("include_reasoning", None)
+    if overflow.provider == "openrouter":
+        if effort:
+            extra["reasoning"] = {"effort": effort, "exclude": True}
+        extra.update(provider_routing_extra_body(overflow))
+    elif effort:
+        extra["reasoning_effort"] = effort
+    moved["extra_body"] = extra
+    return moved
+
+
 def missing_key_message(config: LLMConfig) -> str:
     return (
         f"{config.provider.upper()}_API_KEY environment variable is missing "
@@ -459,6 +507,20 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                     "All configured API keys are at capacity and the bounded wait expired."
                 )
             local_wait = pool.seconds_until_capacity(estimated) if hasattr(pool, "seconds_until_capacity") else 0.5
+            overflow_after = max(0.0, float(os.environ.get("CAPACITY_OVERFLOW_AFTER_SECONDS", "3")))
+            if local_wait is None or float(local_wait) > overflow_after:
+                target = capacity_overflow_target(config)
+                if target is not None:
+                    overflow_config, overflow_client = target
+                    print(
+                        f"[pool] {config.provider} keys at capacity "
+                        f"(next slot in {local_wait if local_wait is not None else 'n/a'} s); "
+                        f"sending this call to {overflow_config.provider}"
+                    )
+                    moved = _overflow_kwargs(kwargs, overflow_config)
+                    moved["_stage"] = stage
+                    moved["_job_id"] = job_id
+                    return pooled_create(overflow_client, overflow_config, moved)
             if local_wait is None:
                 raise last_error or RuntimeError("All configured API keys are exhausted for the UTC day.")
             wait_for = min(remaining, max(0.25, float(local_wait), last_retry_after))
@@ -520,9 +582,13 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                         response_payload=response_payload,
                         **usage_details,
                     )
-                    if entry is not None and pool is not None and hasattr(pool, "reconcile"):
-                        pool.reconcile(entry, estimated, int(getattr(response_usage, "total_tokens", 0) or estimated))
                 except Exception:  # noqa: BLE001 — logging never breaks the call
+                    pass
+            if entry is not None and pool is not None and hasattr(pool, "reconcile"):
+                try:
+                    usage = getattr(response, "usage", None)
+                    pool.reconcile(entry, estimated, int(getattr(usage, "total_tokens", 0) or estimated))
+                except Exception:  # noqa: BLE001 — accounting never breaks the call
                     pass
             return response
         except RateLimitError as exc:

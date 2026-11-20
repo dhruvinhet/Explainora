@@ -2061,6 +2061,13 @@ Only visualize the main idea of THIS scene.
                 "VISUAL_COMPACT_MAX_TOKENS",
                 "2200" if constrained_output_model else "3600",
             ))
+            if constrained_output_model:
+                # Groq debits prompt + max_tokens from the key's per-minute
+                # budget up front. Compact outputs measured <= 1.8k tokens, so
+                # a larger cap (the shipped .env sets 3600) only burns capacity.
+                max_tokens = min(max_tokens, int(os.environ.get(
+                    "VISUAL_CONSTRAINED_MAX_TOKENS", "2600"
+                )))
 
         else:
             # Resolve the skin at render time: the prompt template was

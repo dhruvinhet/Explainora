@@ -69,3 +69,46 @@ def test_run_logs_never_contain_key_characters():
     fingerprint = key_fingerprint(key)
     assert fingerprint.startswith("k_") and "SECR" not in fingerprint and "gsk_" not in fingerprint
     assert fingerprint == key_fingerprint(key)
+
+
+def test_saturated_groq_pool_overflows_instead_of_waiting(monkeypatch):
+    import llm_provider
+    from llm_provider import LLMConfig
+
+    class FullPool:
+        provider = "groq"
+
+        def entries(self):
+            return [object()]
+
+        def checkout(self, estimated, exclude_keys=None):
+            return None
+
+        def seconds_until_capacity(self, estimated):
+            return 45.0
+
+    import api_key_pool
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: FullPool())
+    sent = {}
+
+    class Completions:
+        def create(self, **kwargs):
+            sent.update(kwargs)
+            return type("R", (), {"choices": [], "usage": None, "id": "x"})()
+
+    overflow_client = type("C", (), {"chat": type("Chat", (), {"completions": Completions()})()})()
+    overflow = LLMConfig(provider="openrouter", model="openai/gpt-oss-120b", api_key="k",
+                         base_url="https://openrouter.ai/api/v1", default_headers={})
+    monkeypatch.setattr(llm_provider, "capacity_overflow_target", lambda config: (overflow, overflow_client))
+    slept = []
+    monkeypatch.setattr("time.sleep", lambda seconds: slept.append(seconds))
+    groq = LLMConfig(provider="groq", model="openai/gpt-oss-120b", api_key="g",
+                     base_url="https://api.groq.com/openai/v1", default_headers={})
+    llm_provider.pooled_create(None, groq, {
+        "model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 100, "extra_body": {"reasoning_effort": "low", "include_reasoning": False},
+    })
+    assert slept == []
+    assert sent["extra_body"]["reasoning"] == {"effort": "low", "exclude": True}
+    assert sent["extra_body"]["provider"] == {"sort": "throughput"}
+    assert "include_reasoning" not in sent["extra_body"]
