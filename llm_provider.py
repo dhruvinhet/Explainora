@@ -342,6 +342,12 @@ def _is_transient_transport_error(error: Exception) -> bool:
     }
 
 
+def _key_fingerprint(key: str) -> str:
+    from api_key_pool import key_fingerprint
+
+    return key_fingerprint(key)
+
+
 def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: int = -1):
     """chat.completions.create with automatic multi-key failover on 429.
 
@@ -494,7 +500,7 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                         stage=stage,
                         provider=config.provider,
                         model=config.model,
-                        key_prefix=entry.key[:8] if entry is not None else "",
+                        key_prefix=_key_fingerprint(entry.key) if entry is not None else "",
                         prompt_tokens=int(usage_details.pop("prompt_tokens", 0)),
                         completion_tokens=int(usage_details.pop("completion_tokens", 0)),
                         latency_ms=(_time.perf_counter() - started) * 1000,
@@ -542,7 +548,7 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                             stage=stage,
                             provider=config.provider,
                             model=config.model,
-                            key_prefix=entry.key[:8] if entry is not None else "",
+                            key_prefix=_key_fingerprint(entry.key) if entry is not None else "",
                             prompt_tokens=0,
                             completion_tokens=0,
                             latency_ms=(_time.perf_counter() - started) * 1000,
@@ -576,7 +582,7 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                     log_llm_call(
                         job_id=job_id, stage=stage, provider=config.provider,
                         model=config.model,
-                        key_prefix=entry.key[:8] if entry is not None else "",
+                        key_prefix=_key_fingerprint(entry.key) if entry is not None else "",
                         prompt_tokens=0, completion_tokens=0,
                         latency_ms=(_time.perf_counter() - started) * 1000,
                         retries=max(0, attempts - 1), status="error",

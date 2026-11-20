@@ -60,3 +60,12 @@ def test_token_estimate_is_close_to_real_usage():
     messages = [{"role": "system", "content": "x" * 12600}, {"role": "user", "content": "y" * 400}]
     estimate = estimate_message_tokens(messages)
     assert 2884 <= estimate <= 2884 * 1.35
+
+
+def test_run_logs_never_contain_key_characters():
+    from api_key_pool import key_fingerprint
+
+    key = "gsk_SECRETSECRETSECRET"
+    fingerprint = key_fingerprint(key)
+    assert fingerprint.startswith("k_") and "SECR" not in fingerprint and "gsk_" not in fingerprint
+    assert fingerprint == key_fingerprint(key)

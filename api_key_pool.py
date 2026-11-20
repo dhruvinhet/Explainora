@@ -61,6 +61,15 @@ from llm_provider import (
 )
 
 
+
+def key_fingerprint(key: str) -> str:
+    """Stable, non-reversible id for logs: never expose characters of a key."""
+    import hashlib
+
+    if not key:
+        return ""
+    return "k_" + hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:10]
+
 def _parse_keys() -> List[str]:
     return _parse_provider_keys("groq")
 
@@ -465,7 +474,7 @@ def pool_status() -> List[Dict]:
             out.append(
                 {
                     "provider": pool.provider,
-                    "key_prefix": e.key[:8] + "…",
+                    "key_prefix": key_fingerprint(e.key),
                     "usage_this_minute_tokens": round(e.usage_this_minute(now), 1),
                     "requests_last_minute": sum(
                         timestamp > now - 60 for timestamp in e.request_times
