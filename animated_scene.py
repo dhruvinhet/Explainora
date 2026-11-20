@@ -194,6 +194,8 @@ def sanitize_animations(raw: Any, narration_seconds: float, n_elements: int) -> 
         fx = _sanitize_fx(item.get("fx"))
         if fx:
             entry["fx"] = fx
+        if item.get("seq") is True:
+            entry["seq"] = True
         out.append(entry)
     return out
 
@@ -1343,6 +1345,7 @@ def _align_beat_timed(
         ordered = sorted(groups.values(), key=lambda group: any(a.get("_late_emphasis") for a in group))
         count = len(ordered)
         usable = max(0.1, (end - start) * 0.8)
+        previous_base = None
         for rank, group in enumerate(ordered):
             if any(a.get("_late_emphasis") for a in group):
                 # Emphasis lands as the beat finishes, after its reveal.
@@ -1354,6 +1357,11 @@ def _align_beat_timed(
                 spoken = _anchor_in_window(anchors, words, start, end)
                 if spoken is not None:
                     base = spoken
+            if previous_base is not None and any(a.get("seq") for a in group):
+                # Sequenced groups (a compiled scene's events) depend on the
+                # ones before them: a link never draws before its endpoint.
+                base = max(base, min(previous_base + 0.3, max(start, end - 0.3)))
+            previous_base = base
             for animation in group:
                 animation["t"] = round(max(0.05, min(max_start, base + float(animation.get("o", 0.0)))), 3)
                 if animation["t"] + animation["d"] > total_seconds:

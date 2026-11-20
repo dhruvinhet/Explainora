@@ -483,7 +483,7 @@ class Canvas:
                 offset: float = 0.0, words: Optional[List[str]] = None,
                 fx: Optional[Dict[str, Any]] = None) -> None:
         entry: Dict[str, Any] = {"id": eid, "a": kind, "d": round(duration, 3), "g": group,
-                                 "o": round(offset, 3)}
+                                 "o": round(offset, 3), "seq": True}
         if beat:
             entry["beat_id"] = beat
         if words:
@@ -1832,6 +1832,7 @@ class _Timeline:
         self.parent = _parent_of(prog)
         self.deferred_items = {s["on"] for s in prog["steps"] if s["do"] == "next"}
         self.targeted = {s["on"] for s in prog["steps"]}
+        self.entered_on: Dict[str, Tuple[List[str], str]] = {}
         self.n = 0
 
     # events -------------------------------------------------------------
@@ -1851,6 +1852,7 @@ class _Timeline:
         part, h = self.parts[pid], self.comp.handles[pid]
         words = words or _anchor_words(part.get("at"), part.get("label"), part.get("value"))
         beat = beat or part.get("beat", "")
+        self.entered_on[pid] = (words, beat)
         items = h.get("items")
         body = h.get("body", h["all"]) if items is not None else h["all"]
         anims = []
@@ -1933,7 +1935,8 @@ class _Timeline:
             return
         self.drawn.add(lid)
         link = next((l for l in self.prog["links"] if l["id"] == lid), {})
-        words = words or _anchor_words(link.get("at"), link.get("label"))
+        words = words or _anchor_words(link.get("at"), link.get("label")) or \
+            self.entered_on.get(route["to"], ([], ""))[0]
         anims = [(route["curve"], "draw", 0.7, 0.0, None)]
         anims += [(h_, "fade", 0.25, 0.6, None) for h_ in route["heads"]]
         anims += [(l_, "fade", 0.35, 0.45, None) for l_ in route["labels"]]
@@ -2157,7 +2160,9 @@ class _Timeline:
                 bi = found if found is not None else max(cursor, min(len(self.beats) - 1, n_ * len(self.beats) // total))
                 cursor = bi
             elif bi is not None:
-                cursor = max(cursor, bi)
+                # events are in narration order: never earlier than the last
+                bi = max(cursor, bi)
+                cursor = bi
             beat = ids[bi] if bi is not None and ids else ""
             groups += 1
             for eid, kind, d, o, fx in ev["anims"]:
@@ -2307,7 +2312,7 @@ map {places:["Germany","China"]} | group {label,layout:row|column,parts:[...<=4 
 STEP ACTIONS (the animation, in narration order): show (enter) | draw (link appears) | flow (particles stream along a link "a>b", or a pulse wave through layers) | send (a token travels "a>b") | highlight (ring; optional "item":n) | count (value counts up) | grow (bars) | next (reveal next list item / timeline event / table row / code line) | become (on the replacing part) | mark {"mark":"check"|"cross"} | zoom.
 "on" is a part id or "from>to". "at" = one or two words from the narration where it happens. "beat" = the narration beat id.
 
-RULES: 2-6 top-level parts. Labels are real nouns from the narration, never placeholders or drawing words (arrow, box, icon). Numbers only if stated in the scene text or INTERNAL SEMANTIC CONSTRAINTS; never invent statistics. Every required entity/fact there must be visible as a label, note, value or link label carrying its E#/F# in "refs" (never display refs). Notation: H_2O, x^2. Every part must matter to the narration; no decoration. Prefer motion that IS the explanation (data flowing, a token moving, a count rising, a step being checked). Use 3-8 steps spread over all beats; each beat gets at least one step. Output only the JSON."""
+RULES: 2-6 top-level parts. Labels are real nouns from the narration, never placeholders or drawing words (arrow, box, icon). Numbers only if stated in the scene text or INTERNAL SEMANTIC CONSTRAINTS; never invent statistics. Every required entity/fact there must be visible as a label, note, value or link label carrying its E#/F# in "refs" (never display refs). Notation: H_2O, x^2. Every part must matter to the narration; no decoration. Prefer motion that IS the explanation (data flowing, a token moving, a count rising, a step being checked). Every id used in links and steps must be a part you defined (group children count). When the narration has numbers, stages over time, layers, a formula, code, many similar units, rows of facts or places, show them with value, timeline, layers, equation, code, grid, table or map instead of plain boxes. Use 3-8 steps spread over all beats; each beat gets at least one step. Output only the JSON."""
 
 PROGRAM_EXAMPLE = {"scene": {"title": "Requests are balanced across servers", "layout": "row",
                              "parts": [{"id": "users", "kind": "box", "label": "Users", "shape": "person"},

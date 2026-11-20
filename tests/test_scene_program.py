@@ -151,6 +151,23 @@ class SceneProgramTests(unittest.TestCase):
         sugar_words = [a.get("w") for a in plan["animations"] if plan["elements"][a["e"]].get("owner_id") == "sugar"]
         self.assertIn(["sugar"], sugar_words)
 
+    def test_links_never_start_before_their_endpoints(self):
+        import animated_scene
+        raw = {"scene": {"layout": "row", "parts": [{"id": "a", "label": "Values"}, {"id": "b", "label": "Output"}],
+                         "links": [{"from": "a", "to": "b"}], "steps": [{"do": "show", "on": "a", "beat": "b1"}]}}
+        beats = [{"id": "b1", "text": "Values are summed into the output"}]
+        plan = compile_scene_program(raw, beats)
+        anims = animated_scene.parse_animations_from_plan(plan, 6.0)
+        for a in anims:
+            a["_beat_start_fraction"], a["_beat_end_fraction"] = 0.0, 1.0
+        words = [{"word": w, "start": i * 0.9, "end": i * 0.9 + 0.5}
+                 for i, w in enumerate("Values are summed into the output".split())]
+        aligned = animated_scene.narrate_align_animations(anims, 6.0, beats[0]["text"], words)
+        owner = lambda a: plan["elements"][a["e"]].get("owner_id", "")  # noqa: E731
+        output_start = min(a["t"] for a in aligned if owner(a) == "b")
+        link_start = min(a["t"] for a in aligned if owner(a).startswith("link:"))
+        self.assertGreaterEqual(link_start, output_start)
+
     def test_fallback_plan_from_contract(self):
         from visual_quality import semantic_fallback_plan
         contract = {"claim": "Rate hikes slow spending", "required_entities": ["Interest rate", "Loans", "Spending"],

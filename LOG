@@ -1,0 +1,551 @@
+ * Serving Flask app 'app'
+ * Debug mode: off
+{"timestamp": "2026-11-20T20:19:18.612467Z", "level": "info", "logger": "werkzeug", "message": "\u001b[31m\u001b[1mWARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.\u001b[0m\n * Running on all addresses (0.0.0.0)\n * Running on http://127.0.0.1:5055\n * Running on http://172.30.0.2:5055"}
+{"timestamp": "2026-11-20T20:19:18.612579Z", "level": "info", "logger": "werkzeug", "message": "\u001b[33mPress CTRL+C to quit\u001b[0m"}
+{"timestamp": "2026-11-20T20:19:22.983955Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "49e1edc89ad943dda98d79c9b2c14a5a", "method": "GET", "path": "/", "status": 200, "duration_ms": 2.28, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:22.984451Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:22] \"GET / HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:27.715358Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "a0e9103d895142fa916ff94c3c4b9280", "method": "POST", "path": "/api/videos", "status": 202, "duration_ms": 1.18, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:27.715776Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:27] \"\u001b[35m\u001b[1mPOST /api/videos HTTP/1.1\u001b[0m\" 202 -"}
+{"timestamp": "2026-11-20T20:19:27.719768Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "9bbd1c02402d4774967f7b115b1674f4", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.16, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:27.719969Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:27] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+[director] director_plan attempt 1/3 provider=cerebras model=gpt-oss-120b max_tokens=8000
+{"timestamp": "2026-11-20T20:19:28.223858Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "f2be7ed7b7d74de9a364025998da9779", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:28.224117Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:28] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:28.727654Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "bc40fb6a9d8240cb9dd7cb3c70b6e008", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.2, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:28.727912Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:28] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:29.135110Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=7807
+TTS backend: piper
+TTS backend: piper
+{"timestamp": "2026-11-20T20:19:29.263983Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "afb35dd4ec0f4492949ea32c7f8e3f97", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:29.264223Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:29] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+{"timestamp": "2026-11-20T20:19:29.768176Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "7a68e99702bc49cfb878960721b84d5a", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:29.768453Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:29] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:30.274859Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "23a14dc629f24d7f807fa2edf8081772", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.18, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:30.275056Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:30] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+TTS backend: piper
+{"timestamp": "2026-11-20T20:19:30.733603Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Weighted sum of value vectors","layout":"row","parts":[{"id":"v1","kind":"box","label":"Value 1","shape":"pill"},{"id":"v2","kind":"box","label":"Value 2","shape":"pill"},{"id":"v3","kind":"box","label":"Value 3","shape":"pill"},{"id":"out","kind":"box","label":"Output","shape":"pill"}],"links":[{"from":"v1","to":"out","kind":"arrow"},{"from":"v2","to":"out","kind":"arrow"},{"from":"v3","to":"out","kind":"arrow"}],"steps":[{"do":"show","on":"v1","at":"value","beat":"s3_core"},{"do":"show","on":"v2","at":"value","beat":"s3_core"},{"do":"show","on":"v3","at":"value","beat":"s3_core"},{"do":"draw","on":"v1>out","at":"weighted","beat":"s3_core"},{"do":"draw","on":"v2>out","at":"weighted","beat":"s3_core"},{"do":"draw","on":"v3>out","at":"weighted","beat":"s3_core"},{"do":"highlight","on":"out","at":"output","beat":"s3_core"}],"takeaway":"Weighted values combine into a single output"}}
+==========================================
+
+TTS backend: piper
+{"timestamp": "2026-11-20T20:19:30.797076Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "1e6655658fc74904b0ddbc75df133391", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.14, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:30.804933Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:30] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:30.874233Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 400 Bad Request\""}
+Visual generation attempt 1/2 failed:
+Error code: 400 - Failed to generate JSON. Please adjust your prompt. See 'failed_generation' for more details.
+
+========== VISUAL ATTEMPT 2/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+Visual generation succeeded on attempt 1.
+{"timestamp": "2026-11-20T20:19:30.997214Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Query compares to keys and softmaxes","layout":"column","parts":[{"id":"word","kind":"box","label":"target word","shape":"cloud"},{"id":"query","kind":"box","label":"query vector","shape":"pill"},{"id":"keys","kind":"group","label":"key vectors","layout":"row","parts":[{"id":"k1","kind":"box","label":"key 1","shape":"pill"},{"id":"k2","kind":"box","label":"key 2","shape":"pill"},{"id":"k3","kind":"box","label":"key 3","shape":"pill"}]},{"id":"dot","kind":"table","label":"dot‑product matrix","rows":[["","key 1","key 2","key 3"],["query", "·","·","·"]]},{"id":"soft","kind":"chart","type":"bar","label":"softmax weights","values":[0.2,0.5,0.3],"labels":["key 1","key 2","key 3"]}],"links":[{"from":"query","to":"k1","label":"compare","kind":"arrow"},{"from":"query","to":"k2","label":"compare","kind":"arrow"},{"from":"query","to":"k3","label":"compare","kind":"arrow"},{"from":"dot","to":"soft","kind":"flow"}],"steps":[{"do":"show","on":"word","at":"target","beat":"s2_core"},{"do":"show","on":"query","at":"query","beat":"s2_core"},{"do":"draw","on":"query>k1","at":"arrow","beat":"s2_core"},{"do":"draw","on":"query>k2","at":"arrow","beat":"s2_core"},{"do":"draw","on":"query>k3","at":"arrow","beat":"s2_core"},{"do":"show","on":"dot","at":"dot‑product","beat":"s2_core"},{"do":"show","on":"soft","at":"softmax","beat":"s2_core"},{"do":"grow","on":"soft","at":"probabilities","beat":"s2_core"}],"takeaway":"Softmax turns raw similarities into normalized attention weights"}}
+==========================================
+
+Visual generation succeeded on attempt 1.
+{"timestamp": "2026-11-20T20:19:31.269451Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:19:31.316356Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "48eebba6cd1c473e90419e3f97ca7c29", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.16, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:31.316565Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:31] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:31.822556Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "85791aba7afd405ab3323fecbaaff47a", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.19, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:31.822746Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:31] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:32.029856Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Attention weights on a sentence","layout":"row","parts":[{"id":"sent","kind":"box","label":"The cat sat","shape":"doc"},{"id":"target","kind":"box","label":"cat","shape":"pill"},{"id":"word1","kind":"box","label":"The","shape":"pill"},{"id":"word2","kind":"box","label":"sat","shape":"pill"}],"links":[{"from":"target","to":"word1","label":"0.3","kind":"arrow"},{"from":"target","to":"word2","label":"0.5","kind":"arrow"}],"steps":[{"do":"show","on":"sent","at":"sentence","beat":"b1"},{"do":"highlight","on":"target","at":"cat","beat":"b1"},{"do":"draw","on":"target>word1","at":"0.3","beat":"b2"},{"do":"draw","on":"target>word2","at":"0.5","beat":"b2"}],"takeaway":"Attention assigns different weights to each word"}}
+==========================================
+
+Visual generation succeeded on attempt 2.
+{"timestamp": "2026-11-20T20:19:32.354073Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "10d656264e16469780cf97ade73256bc", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:32.354253Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:32] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:32.506589Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:19:32.811041Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:19:32.868492Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "a741fc6955b549f39fb1b26e258b68fc", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:32.869612Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:32] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:33.373325Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "07346e52cda5463998dee64b8a49d386", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:33.373588Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:33] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:33.877108Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "c50162ef16c043f29d658cf046c3261c", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:33.877333Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:33] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:34.382141Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "aa7a76a500044aee8e0a6dbe8b960460", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:34.382341Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:34] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:34.885223Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "381270af112040d7858f6d54e51692ca", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:34.885422Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:34] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:35.388375Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "393ab5c8400e4f1e80cf729e614d2218", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:35.388562Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:35] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:35.891242Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "1c089268053b4af993cf56f058ecb638", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:35.891455Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:35] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:36.401294Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "724beceae0c64d87a1391990ae13e4db", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:36.401452Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:36] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:36.905331Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "d7074c28d05146dfb6b363da404d8854", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:36.905489Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:36] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:37.414943Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "ffb6d9918f3244cf8ef412861c00cb2a", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:37.415132Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:37] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:37.918206Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "0ebc2c283c2f42e4acacc5d856fbfde3", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:37.918861Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:37] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:38.423118Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "f02b47556422473bb268e1ee88df7227", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.25, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:38.423300Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:38] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:38.926864Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "54681d3eeb7249d6aa07065506556241", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:38.927044Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:38] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:39.432497Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "7aea1fc9e7ff4ae3b28450285cd95844", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:39.432789Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:39] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:19:39.938580Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "b54d956e3d3d464abf3829e05b3e9577", "method": "GET", "path": "/api/jobs/4023b4a05edf", "status": 200, "duration_ms": 0.87, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:19:39.938764Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:49:39] \"GET /api/jobs/4023b4a05edf HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:45.053400Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "faa602f07807462dbbdcddb25e77b539", "method": "POST", "path": "/api/videos", "status": 202, "duration_ms": 0.87, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:45.053614Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:45] \"\u001b[35m\u001b[1mPOST /api/videos HTTP/1.1\u001b[0m\" 202 -"}
+[director] director_plan attempt 1/3 provider=cerebras model=gpt-oss-120b max_tokens=8000
+{"timestamp": "2026-11-20T20:20:45.058525Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "38984fb1c35d4a5e9df3a533edbb1d31", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.1, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:45.059140Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:45] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:45.562435Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "50fe66dd7d6e4d448ec5c396b647c311", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:45.562684Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:45] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:46.066155Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "ba1f41d2f90e44e793ce54b4c96de2aa", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.14, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:46.066344Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:46] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:46.550554Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=8859
+[director] director_pedagogical_review attempt 1/1 provider=cerebras model=gpt-oss-120b max_tokens=4955
+{"timestamp": "2026-11-20T20:20:46.569331Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "5428db46de1f44468ae9e692358952ac", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.13, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:46.569495Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:46] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:46.980077Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=3022
+[director] response rejected: ValueError("Pedagogical review left structural defects: [{'scene_id': 1, 'beat_index': 0, 'beat_id': 's1_core', 'reasons': ['dense_spoken_list']}]")
+TTS backend: piper
+TTS backend: piper
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+{"timestamp": "2026-11-20T20:20:47.081445Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "0c9af8f65dbb4a9790b729298fb3b487", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:47.081642Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:47] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:47.593352Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "c715fdcfb6af46bbbf3a992c6b4ac296", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:47.593535Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:47] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:48.097030Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "8b2a719057974cb1a6fadb511ef57fe0", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:48.097198Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:48] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+TTS backend: piper
+{"timestamp": "2026-11-20T20:20:48.326148Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Package moves to last‑mile delivery","layout":"flow","parts":[{"id":"package","kind":"box","label":"Package","shape":"doc","icon":"package"},{"id":"carrier","kind":"box","label":"Carrier vehicle","shape":"chip","icon":"truck"},{"id":"region","kind":"box","label":"Region map","shape":"screen","icon":"map"},{"id":"tracking","kind":"box","label":"Tracking badge","shape":"pill","icon":"badge"},{"id":"driver","kind":"box","label":"Local driver","shape":"person","icon":"person"}],"links":[{"from":"carrier","to":"region","label":"travels","kind":"flow"},{"from":"carrier","to":"driver","label":"hands off","kind":"arrow"},{"from":"package","to":"carrier","label":"picked up","kind":"arrow"}],"steps":[{"do":"show","on":"package","at":"package","beat":"s2_core"},{"do":"show","on":"carrier","at":"carrier","beat":"s2_core"},{"do":"send","on":"package>carrier","at":"picks up","beat":"s2_core"},{"do":"flow","on":"carrier>region","at":"across regions","beat":"s2_core"},{"do":"highlight","on":"tracking","at":"updated","beat":"s2_core"},{"do":"send","on":"carrier>driver","at":"hands off","beat":"s2_core"}],"takeaway":"The carrier loads, transports, updates tracking, and hands the package to the driver"}}
+==========================================
+
+{"timestamp": "2026-11-20T20:20:48.465556Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Package delivery chain","layout":"flow","parts":[{"id":"pkg","kind":"box","label":"Package","shape":"doc"},{"id":"door","kind":"box","label":"Doorstep","shape":"house"},{"id":"hub","kind":"box","label":"Sorting hub","shape":"cloud"},{"id":"trans","kind":"box","label":"Long‑distance transport","shape":"truck"},{"id":"last","kind":"box","label":"Last‑mile delivery","shape":"person"}],"links":[{"from":"hub","to":"trans","kind":"arrow"},{"from":"trans","to":"last","kind":"arrow"},{"from":"last","to":"door","kind":"arrow"}],"steps":[{"do":"show","on":"pkg","at":"package","beat":"s3_core"},{"do":"show","on":"hub","at":"sorting hub","beat":"s3_core"},{"do":"show","on":"trans","at":"long‑distance transport","beat":"s3_core"},{"do":"show","on":"last","at":"last‑mile delivery","beat":"s3_core"},{"do":"show","on":"door","at":"doorstep","beat":"s3_core"},{"do":"draw","on":"hub>trans","at":"arrow","beat":"s3_core"},{"do":"draw","on":"trans>last","at":"arrow","beat":"s3_core"},{"do":"draw","on":"last>door","at":"arrow","beat":"s3_core"}],"takeaway":"The package travels through sorting, transport, and local delivery before reaching your doorstep."}}
+==========================================
+
+{"timestamp": "2026-11-20T20:20:48.600958Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:20:48.607263Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:20:48.626365Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "3fe41244ac414d3aafee2b94b18d8b5b", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.14, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:48.636471Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:48] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+Visual generation succeeded on attempt 1.
+Visual generation succeeded on attempt 1.
+TTS backend: piper
+{"timestamp": "2026-11-20T20:20:49.145281Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "37ddbd4193e0400d84234832dac2e4d9", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.16, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:49.145441Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:49] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:49.147587Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Package journey from warehouse to doorstep","layout":"flow","parts":[{"id":"wh","kind":"box","label":"Warehouse","shape":"building"},{"id":"pkg","kind":"box","label":"Package","shape":"doc"},{"id":"hub","kind":"box","label":"Sorting hub","shape":"cloud"},{"id":"trans","kind":"group","label":"Transport","layout":"row","parts":[{"id":"truck","kind":"box","label":"Truck","shape":"vehicle"},{"id":"plane","kind":"box","label":"Plane","shape":"airplane"},{"id":"carrier","kind":"box","label":"Local carrier","shape":"van"}]},{"id":"door","kind":"box","label":"Doorstep","shape":"door"}],"links":[{"from":"wh","to":"hub","label":"to hub","kind":"arrow"},{"from":"hub","to":"truck","kind":"arrow"},{"from":"hub","to":"plane","kind":"arrow"},{"from":"hub","to":"carrier","kind":"arrow"},{"from":"truck","to":"door","kind":"arrow"},{"from":"plane","to":"door","kind":"arrow"},{"from":"carrier","to":"door","kind":"arrow"}],"steps":[{"do":"show","on":"wh","at":"warehouse","beat":"b1"},{"do":"show","on":"pkg","at":"package","beat":"b1"},{"do":"flow","on":"wh>hub","at":"sorting hub","beat":"b2"},{"do":"send","on":"hub>truck","at":"truck","beat":"b3"},{"do":"send","on":"hub>plane","at":"plane","beat":"b4"},{"do":"send","on":"hub>carrier","at":"local carrier","beat":"b5"},{"do":"flow","on":"truck>door","at":"doorstep","beat":"b6"},{"do":"flow","on":"plane>door","at":"doorstep","beat":"b6"},{"do":"flow","on":"carrier>door","at":"doorstep","beat":"b6"}],"takeaway":"Package moves from warehouse through hub onto multiple transport modes toward your door"}}
+==========================================
+
+Visual generation succeeded on attempt 1.
+{"timestamp": "2026-11-20T20:20:49.661843Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "5afe09b7475042469eb674fb999ce384", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:49.662041Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:49] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:50.122925Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:20:50.165358Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "7ff661e535f64d04a46abd7f14e129ca", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.15, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:50.165559Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:50] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:50.668480Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "1c75824e9afc4450b024589475855cfc", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:50.668675Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:50] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:51.171409Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "60d58513c0dd4c98920b557c88f0c90c", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:51.171611Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:51] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:51.674607Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "7ddd32122a0e42df85ce8dac38e272e6", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:51.674799Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:51] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:52.177298Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "1a280122e3484b0191e57869a58d0fdf", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.16, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:52.177479Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:52] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:52.680205Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "2781ed17d7554285b9ade3da46cd7028", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.2, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:52.680414Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:52] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:53.183085Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "0dde4b8409524c378d07a26571036589", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.18, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:53.183309Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:53] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:53.686195Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "4202d28ce1c649319653d5f3015d8c3a", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.19, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:53.686360Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:53] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:54.193647Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "04a3f22196ee4b3eae2c7e1b6613d14c", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:54.193803Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:54] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:54.696177Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "58997b0cde2846c0a797e10df1564b63", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.2, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:54.696334Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:54] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:55.201234Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "9f7b3c18272d418fa373ba8200bef198", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:55.201397Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:55] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:55.704093Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "c50c16562dc343fc83a5fa042ed5acd1", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.22, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:55.704272Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:55] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:56.208827Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "ac33ed796c72484aa8aac12643a40fb9", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.26, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:56.208999Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:56] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:56.712127Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "8f627e1ddd6942b1a507d248c04c9a9c", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.22, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:56.712575Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:56] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:57.215016Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "7bce17207af342b8a1cc0936ccfd6d5b", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:57.215207Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:57] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:57.718004Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "00967849ee914e759800b4d531fd55fa", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:57.718157Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:57] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:58.220858Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "7dbbc3a662624d2689db66aee6cdd2d3", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:58.221017Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:58] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:20:58.724839Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "34555db6135d4e40bee7f169dd33e3e0", "method": "GET", "path": "/api/jobs/0ae4dd859784", "status": 200, "duration_ms": 1.32, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:20:58.725057Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:50:58] \"GET /api/jobs/0ae4dd859784 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:46.605188Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "39978b8eccff487aa6010dc9f0463d1b", "method": "POST", "path": "/api/videos", "status": 202, "duration_ms": 0.97, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:46.605487Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:46] \"\u001b[35m\u001b[1mPOST /api/videos HTTP/1.1\u001b[0m\" 202 -"}
+{"timestamp": "2026-11-20T20:23:46.607604Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "bee4a0a53452416aa9eab7654bf7c067", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.12, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:46.607766Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:46] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+[director] director_plan attempt 1/3 provider=cerebras model=gpt-oss-120b max_tokens=8000
+{"timestamp": "2026-11-20T20:23:47.110955Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "d407711bab614d34a5ce1f6d2dd002f4", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.14, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:47.111176Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:47] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:47.613928Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "25f76452e77d4e239971ae3ae1c0f5d7", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.13, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:47.614115Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:47] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:48.117055Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "f73cc097e4a74592bf91e0f24fd54dd4", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.15, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:48.117270Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:48] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:48.188483Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=9595
+[director] director_pedagogical_review attempt 1/1 provider=cerebras model=gpt-oss-120b max_tokens=5331
+{"timestamp": "2026-11-20T20:23:48.620087Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "14068bd1925442a2b9b3611596972798", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.13, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:48.620255Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:48] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:49.122993Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "d6f2a1e5ac6949fd9163691a7e1d358f", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:49.123217Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:49] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:49.267384Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=10586
+[director] response rejected: ValueError("Pedagogical review left structural defects: [{'scene_id': 2, 'beat_index': 0, 'beat_id': 's2_core', 'reasons': ['dense_spoken_list']}]")
+TTS backend: piper
+TTS backend: piper
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+{"timestamp": "2026-11-20T20:23:49.626493Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "547ab1475f38468f834a22c203713aa1", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:49.626677Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:49] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:50.134374Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "314fff17963f4030a0036c3d1a382f86", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:50.134536Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:50] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+TTS backend: piper
+{"timestamp": "2026-11-20T20:23:50.610158Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Higher rates cut demand","layout":"row","parts":[{"id":"loan","kind":"box","label":"Loan","shape":"doc","note":"higher rates"},{"id":"firms","kind":"box","label":"Firms","shape":"person"},{"id":"households","kind":"box","label":"Households","shape":"person"},{"id":"demand","kind":"chart","type":"bar","values":[100,60],"labels":["Demand"],"unit":"%"}],"links":[{"from":"firms","to":"demand","label":"spend less","kind":"arrow"},{"from":"households","to":"demand","label":"refinance less","kind":"arrow"}],"steps":[{"do":"show","on":"loan","at":"loan","beat":"b1"},{"do":"show","on":"firms","at":"firms","beat":"b1"},{"do":"show","on":"households","at":"households","beat":"b1"},{"do":"show","on":"demand","at":"demand","beat":"b1"},{"do":"draw","on":"firms>demand","at":"spend","beat":"b2"},{"do":"draw","on":"households>demand","at":"refinance","beat":"b2"},{"do":"grow","on":"demand","at":"shrinking","beat":"b2"}],"takeaway":"Higher rates raise loan cost, so firms and households cut spending, shrinking overall demand"}}
+==========================================
+
+{"timestamp": "2026-11-20T20:23:50.666344Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "9a487b99a74949b78e3b420e8161c709", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.15, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:50.666497Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:50] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:50.811217Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+TTS backend: piper
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Higher rates cut spending","layout":"flow","parts":[{"id":"cb","kind":"box","label":"Central Bank","shape":"cylinder","icon":"central_bank"},{"id":"loan","kind":"box","label":"Loan Document","note":"higher interest","shape":"doc"},{"id":"biz","kind":"box","label":"Businesses","shape":"person"},{"id":"cons","kind":"box","label":"Consumers","shape":"person"},{"id":"spend","kind":"box","label":"Spending","note":"shrinking","shape":"pill"},{"id":"eco","kind":"value","value":"↓","label":"Economy","note":"slowed"}],"links":[{"from":"cb","to":"loan","label":"higher rate","kind":"arrow"},{"from":"loan","to":"biz","kind":"arrow"},{"from":"loan","to":"cons","kind":"arrow"},{"from":"biz","to":"spend","kind":"arrow"},{"from":"cons","to":"spend","kind":"arrow"},{"from":"spend","to":"eco","kind":"arrow"}],"steps":[{"do":"show","on":"cb","at":"higher","beat":"b1"},{"do":"draw","on":"cb>loan","at":"higher rate","beat":"b1"},{"do":"show","on":"loan","at":"higher interest","beat":"b2"},{"do":"flow","on":"loan>biz","at":"businesses","beat":"b2"},{"do":"flow","on":"loan>cons","at":"consumers","beat":"b2"},{"do":"send","on":"biz>spend","at":"spend","beat":"b3"},{"do":"send","on":"cons>spend","at":"spend","beat":"b3"},{"do":"highlight","on":"spend","at":"shrinking","beat":"b3"},{"do":"show","on":"eco","at":"slowed","beat":"b4"}],"takeaway":"Higher rates raise costs and shrink spending, slowing the economy."}}
+==========================================
+
+Visual generation succeeded on attempt 1.
+{"timestamp": "2026-11-20T20:23:50.913422Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Rate hikes cool the economy","layout":"row","parts":[{"id":"thermo","kind":"box","label":"Thermostat","note":"inflation","shape":"screen"},{"id":"growth","kind":"box","label":"Growth","note":"shortening","shape":"arrow"},{"id":"caution","kind":"box","label":"Too aggressively","note":"risk","shape":"diamond"}],"links":[{"from":"thermo","to":"growth","label":"dampening borrowing","kind":"flow"},{"from":"growth","to":"caution","label":"risk of slowdown","kind":"arrow"}],"steps":[{"do":"show","on":"thermo","at":"inflation","beat":"b1"},{"do":"flow","on":"thermo>growth","at":"dampening","beat":"b1"},{"do":"highlight","on":"growth","at":"shortening","beat":"b2"},{"do":"show","on":"caution","at":"too aggressively","beat":"b3"}],"takeaway":"Rate hikes lower inflation but can slow growth if overused"}}
+==========================================
+
+{"timestamp": "2026-11-20T20:23:51.236849Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "93817f34c5e24c718db9694e6a7ee32d", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:51.264851Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:51] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+Visual generation succeeded on attempt 1.
+Visual generation succeeded on attempt 1.
+TTS backend: piper
+{"timestamp": "2026-11-20T20:23:51.795672Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "03ed63c1f9a94f8cb9ddfbb90c7444c1", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.14, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:51.795841Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:51] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:52.010878Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:23:52.322567Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "df833cf050454a0dafdd4108afb1116a", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.16, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:52.322736Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:52] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:52.500135Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+TTS backend: piper
+{"timestamp": "2026-11-20T20:23:52.825190Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "181f5a2d347e4d048e18741228c0c7e5", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.15, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:52.825352Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:52] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:53.333266Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "11319def972448c18cf616e1d827ea29", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.15, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:53.333426Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:53] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:53.836610Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "d304da34a1fa444eb69f07cc6621c13a", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:53.836849Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:53] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:53.903394Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:23:54.340045Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "8a48b1a2e39d4b2e8da92b257a67c0a6", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.22, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:54.340288Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:54] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:54.843889Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "6d844c4e87984d6c83ecc09ca2179967", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:54.844052Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:54] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:55.346966Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "907deddad32b4057ad230af8ef73698d", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.19, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:55.348894Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:55] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:55.851487Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "dbab886bc5fe413295216ee48bbca614", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.16, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:55.851653Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:55] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:56.354398Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "0808a7afc51e4b41bde481584d4915d9", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:56.354572Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:56] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:56.861278Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "c1d780df099748d09b0c3404e3e4c476", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:56.861452Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:56] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:57.365311Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "a3c80c6089a74d7298c7a496e06c037a", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:57.365472Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:57] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:57.873273Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "d3c58b5d000940319186cbe616f60f4f", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.22, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:57.873444Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:57] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:58.375813Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "83a440d072fc439e9a4c8e72850ed09e", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.2, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:58.375969Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:58] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:58.878664Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "88acf18d5ece4e1b82ebcac4ba610be5", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:58.878850Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:58] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:59.382906Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "a04266465af94acc97d6e82313245488", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.33, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:59.383205Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:59] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:23:59.886665Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "9db142681dd6426d8ac063dca8bc149a", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:23:59.886838Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:53:59] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:24:00.389780Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "e502a02159d94ac096693046c7067981", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.25, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:24:00.389958Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:54:00] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:24:00.893754Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "bda98682fde94966b3cb7f23711ee60e", "method": "GET", "path": "/api/jobs/59324fd6369a", "status": 200, "duration_ms": 0.92, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:24:00.893944Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:54:00] \"GET /api/jobs/59324fd6369a HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:06.012667Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "c0a8ed77c9414257af4db1e2b451cc64", "method": "POST", "path": "/api/videos", "status": 202, "duration_ms": 0.8, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:06.012878Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:06] \"\u001b[35m\u001b[1mPOST /api/videos HTTP/1.1\u001b[0m\" 202 -"}
+[director] director_plan attempt 1/3 provider=cerebras model=gpt-oss-120b max_tokens=8000
+{"timestamp": "2026-11-20T20:25:06.017055Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "11811fd694734fe18a9fbcf10a245143", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.13, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:06.017376Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:06] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:06.520441Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "ddb8d3b254dd41e69ceae8e94746071d", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.15, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:06.520635Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:06] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:07.023682Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "e82bddd7c0a0403c8826ebb9f4f68d35", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.13, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:07.023909Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:07] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:07.351737Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=9479
+[director] director_pedagogical_review attempt 1/1 provider=cerebras model=gpt-oss-120b max_tokens=4569
+{"timestamp": "2026-11-20T20:25:07.527131Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "c58539ab10304ddaa4c3b8b414c0850f", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.14, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:07.527324Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:07] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:07.905147Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=5482
+[director] response rejected: ValueError("Pedagogical review left structural defects: [{'scene_id': 3, 'beat_index': 0, 'beat_id': 's3_impact', 'reasons': ['dense_spoken_list']}]")
+[director] director_duration_expand_1_3 attempt 1/3 provider=cerebras model=gpt-oss-120b max_tokens=2600
+{"timestamp": "2026-11-20T20:25:08.031240Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "b52b7909981044d0a01e05142336ba8a", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.15, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:08.031441Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:08] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:08.534823Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "a4d0fd999c24403588bf7689e540e86d", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.14, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:08.535012Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:08] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:08.557866Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=1181
+[director] director_fact_verify attempt 1/3 provider=cerebras model=gpt-oss-120b max_tokens=3000
+{"timestamp": "2026-11-20T20:25:08.882118Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.cerebras.ai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+[director] finish_reason=stop characters=45
+TTS backend: piper
+TTS backend: piper
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+
+========== VISUAL ATTEMPT 1/2 ==========
+compact: False
+
+
+========== VISUAL MODEL ==========
+provider: groq
+model: openai/gpt-oss-120b
+max_tokens: 2000
+thinking: low (hidden)
+==================================
+
+{"timestamp": "2026-11-20T20:25:09.046388Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "1cd9792c1f1a4d81a5306ad9efeb0d25", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.21, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:09.046631Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:09] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:09.565413Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "e5b2ba214abb4f628ba91c0ce383b13d", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.19, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:09.565610Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:09] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:10.073239Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "784b249ee7444fc9a3ed2e4976f68381", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:10.073426Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:10] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:10.089256Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Hand‑copied books were rare and costly","layout":"cycle","parts":[{"id":"monk","kind":"box","label":"Monk","shape":"person"},{"id":"manuscript","kind":"box","label":"Manuscript","shape":"doc"},{"id":"stack","kind":"group","label":"Printed pages","layout":"column","parts":[{"id":"page1","kind":"box","label":"Page","shape":"doc"},{"id":"page2","kind":"box","label":"Page","shape":"doc"}]}],"links":[{"from":"monk","to":"manuscript","label":"copies","kind":"arrow"}],"steps":[{"do":"show","on":"monk","at":"hand‑copied","beat":"s1_motivation"},{"do":"show","on":"manuscript","at":"hand‑copied","beat":"s1_motivation"},{"do":"flow","on":"monk>manuscript","at":"copies","beat":"s1_motivation"},{"do":"highlight","on":"monk","mark":"check","at":"labor‑intensive","beat":"s1_add1"},{"do":"zoom","on":"monk","at":"labor‑intensive","beat":"s1_add1"},{"do":"fade","on":"stack","at":"limited elite patrons","beat":"s1_add1"}],"takeaway":"Before printing, each book required a monk’s labor, making copies scarce"}}
+==========================================
+
+{"timestamp": "2026-11-20T20:25:10.121049Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+TTS backend: piper
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Printing dozens from one type set","layout":"flow","parts":[{"id":"type","kind":"box","label":"Movable type","shape":"cylinder"},{"id":"press","kind":"box","label":"Printing press","shape":"machine"},{"id":"sheets","kind":"group","label":"Printed sheets","layout":"row","parts":[{"id":"sheet1","kind":"box","label":"Sheet","shape":"doc"},{"id":"sheet2","kind":"box","label":"Sheet","shape":"doc"},{"id":"sheet3","kind":"box","label":"Sheet","shape":"doc"}]}],"links":[{"from":"type","to":"press","label":"feeds","kind":"flow"},{"from":"press","to":"sheets","label":"produces","kind":"arrow"}],"steps":[{"do":"show","on":"type","at":"type","beat":"s2_mechanism"},{"do":"flow","on":"type>press","at":"feeds","beat":"s2_mechanism"},{"do":"draw","on":"press>sheets","at":"radiates","beat":"s2_mechanism"},{"do":"show","on":"sheets","at":"dozens","beat":"s2_add1"},{"do":"next","on":"sheets","at":"quickly","beat":"s2_add1"}],"takeaway":"One set of type creates many copies fast"}}
+==========================================
+
+Visual generation succeeded on attempt 1.
+TTS backend: piper
+Visual generation succeeded on attempt 1.
+{"timestamp": "2026-11-20T20:25:10.604387Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "7049db2f7a6749d8b7cd8f773a7352b8", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.16, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:10.604596Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:10] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:10.709291Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/chat/completions \"HTTP/1.1 200 OK\""}
+model: openai/gpt-oss-120b
+finish_reason: stop
+{"scene":{"title":"Latin grammar spreads across Europe","layout":"flow","parts":[{"id":"mainz","kind":"box","label":"Mainz","shape":"city","icon":"book"},{"id":"paris","kind":"box","label":"Paris","shape":"city","icon":"scholar"},{"id":"venice","kind":"box","label":"Venice","shape":"city","icon":"merchant"},{"id":"wittenberg","kind":"box","label":"Wittenberg","shape":"city","icon":"reformer"},{"id":"graph","kind":"chart","type":"line","label":"Readers","values":[10,30,60,120],"labels":["Mainz","Paris","Venice","Wittenberg"],"unit":"copies"}],"links":[{"from":"mainz","to":"paris","kind":"arrow"},{"from":"mainz","to":"venice","kind":"arrow"},{"from":"mainz","to":"wittenberg","kind":"arrow"}],"steps":[{"do":"show","on":"mainz","at":"Mainz","beat":"b1"},{"do":"show","on":"paris","at":"Paris","beat":"b1"},{"do":"show","on":"venice","at":"Venice","beat":"b1"},{"do":"show","on":"wittenberg","at":"Wittenberg","beat":"b1"},{"do":"draw","on":"mainz>paris","at":"arrow","beat":"b1"},{"do":"draw","on":"mainz>venice","at":"arrow","beat":"b1"},{"do":"draw","on":"mainz>wittenberg","at":"arrow","beat":"b1"},{"do":"show","on":"graph","at":"graph","beat":"b2"},{"do":"grow","on":"graph","at":"rising","beat":"b2"}],"takeaway":"Printed grammar quickly reached scholars, merchants and reformers, boosting readership."}}
+==========================================
+
+{"timestamp": "2026-11-20T20:25:10.945147Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:25:11.124668Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "325f2b593ba74210b67ad838ce088afb", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.2, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:11.124854Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:11] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+Visual generation succeeded on attempt 1.
+TTS backend: piper
+{"timestamp": "2026-11-20T20:25:11.627950Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "1fef948dcb53468fa347765857349af6", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.18, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:11.628128Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:11] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+TTS backend: piper
+{"timestamp": "2026-11-20T20:25:12.134503Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "2b892036a6084d72abf687cb076c1c7a", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.18, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:12.134707Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:12] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:12.641327Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "7e185e20cbce4ca7882707cd6c1809f3", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.19, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:12.641527Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:12] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:13.147267Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "f72cb24a9d7f4621a6bdd170863507eb", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.18, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:13.147467Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:13] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:13.467826Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:25:13.650382Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "bcd1c2bd5ab64f7eb63d3ccb2a721196", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:13.650589Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:13] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:13.667107Z", "level": "info", "logger": "httpx2", "message": "HTTP Request: POST https://api.groq.com/openai/v1/audio/transcriptions \"HTTP/1.1 200 OK\""}
+{"timestamp": "2026-11-20T20:25:14.153803Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "1769377d14704a8daf2d37fc6f854c78", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.2, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:14.154012Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:14] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:14.657034Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "d986adc7e1744ef7a29a11b0d49944d0", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.16, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:14.657248Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:14] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:15.160143Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "362ead041b1d4967b1b2960428ddcf32", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.18, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:15.160332Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:15] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:15.662844Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "08d7f0800aba43eb9f91742c13d71268", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.18, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:15.663023Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:15] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:16.167052Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "ed6e0f98120845ecaec997568b7b6694", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.17, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:16.167231Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:16] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:16.670539Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "c734b2fb08234934b092232e8f35123c", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.53, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:16.670802Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:16] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:17.173653Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "e1e6e114b88747b181729bb246197b3c", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:17.173880Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:17] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:17.677362Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "789ed998322b473387b6fa3a20fd5d2a", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.32, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:17.677599Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:17] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:18.185340Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "90da864b2e584f518441e923386c653d", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:18.185540Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:18] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:18.689367Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "47ca690cff4b4aa9aac381bed05536f3", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.22, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:18.689573Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:18] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:19.197400Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "be23eeb50b374caba523f089831c3c9d", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.23, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:19.197576Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:19] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:19.700635Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "a316d4df752d4132877869a8f6657e6c", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.37, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:19.700912Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:19] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:20.203743Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "cba7784fb7a54d8a8408c03ace075293", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.26, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:20.203943Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:20] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:20.707451Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "54abc98171d54ca691a85f8f2939236e", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.32, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:20.707996Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:20] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:21.211679Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "03cb461933664966917826ad17ac373b", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.24, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:21.211911Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:21] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:21.715132Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "5cce5cfc92184ed5b42b68ae4dec22de", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.2, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:21.715341Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:21] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:22.218744Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "ba4f0b16e15b4d56a474388917e64478", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 0.25, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:22.218938Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:22] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
+{"timestamp": "2026-11-20T20:25:22.723292Z", "level": "info", "logger": "http", "message": "request_complete", "request_id": "6a3e3a4ad47e4437aeac2a5fb02a643e", "method": "GET", "path": "/api/jobs/b68e34f74c44", "status": 200, "duration_ms": 1.02, "remote_addr": "127.0.0.1"}
+{"timestamp": "2026-11-20T20:25:22.723479Z", "level": "info", "logger": "werkzeug", "message": "127.0.0.1 - - [21/Nov/2026 01:55:22] \"GET /api/jobs/b68e34f74c44 HTTP/1.1\" 200 -"}
