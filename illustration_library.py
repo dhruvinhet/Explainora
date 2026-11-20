@@ -141,6 +141,17 @@ LEXICON: Dict[str, str] = {
     "science": "microscope", "research": "microscope", "scientist": "scientist", "lab": "alembic",
 }
 
+# General science vocabulary added after the first live dev run (neurons).
+LEXICON.update({
+    "ion": "atom", "proton": "atom", "neutron": "atom", "nucleus": "atom", "particle": "atom",
+    "membrane": "cell", "tissue": "cell", "cytoplasm": "cell", "vesicle": "bubbles", "bubble": "bubbles",
+    "axon": "neuron", "dendrite": "neuron", "synapse": "neuron", "nerve cell": "neuron",
+    "impulse": "high-voltage", "spike": "high-voltage", "electric signal": "high-voltage",
+    "electrical signal": "high-voltage", "channel": "door", "pore": "door", "gate": "door",
+    "organ": "anatomical-heart",
+})
+
+
 CATEGORY_DEFAULTS: Dict[str, str] = {
     "person": "person", "people": "busts-in-silhouette", "animal": "paw-prints", "plant": "potted-plant",
     "body": "anatomical-heart", "cell": "cell", "microbe": "microbe", "chemical": "molecule",
@@ -201,50 +212,72 @@ def has_asset(name: str) -> bool:
     return name in _library()["assets"]
 
 
-@lru_cache(maxsize=4096)
-def resolve(query: str, category: str = "") -> Tuple[str, str]:
-    """(asset name, how it was found). Always returns an illustration."""
-    lib = _library()
-    assets = lib["assets"]
-    phrase = " ".join(re.findall(r"[a-z0-9]+", str(query or "").lower()))
+def _strong(phrase: str, assets: Dict[str, Any]) -> str:
+    """Exact phrase, asset name or lemma match; '' when none."""
     words = _words(phrase)
     if phrase in LEXICON:
-        return LEXICON[phrase], "lexicon"
+        return LEXICON[phrase]
     slug = "-".join(phrase.split())
     if slug in assets:
-        return slug, "name"
+        return slug
     lemma_phrase = " ".join(_lemma(w) for w in words)
     if lemma_phrase in LEXICON:
-        return LEXICON[lemma_phrase], "lexicon"
+        return LEXICON[lemma_phrase]
     if "-".join(lemma_phrase.split()) in assets:
-        return "-".join(lemma_phrase.split()), "name"
-    # The head noun (last word) carries the meaning of a compound phrase.
-    for word in reversed(words):
-        for key in (word, _lemma(word)):
-            if key in LEXICON and (word == words[-1] or len(words) == 1):
-                return LEXICON[key], "lexicon"
+        return "-".join(lemma_phrase.split())
+    return ""
+
+
+def _head(words: List[str]) -> str:
+    """The head noun (last word) carries the meaning of a compound phrase."""
+    if words:
+        for key in (words[-1], _lemma(words[-1])):
+            if key in LEXICON:
+                return LEXICON[key]
+    return ""
+
+
+@lru_cache(maxsize=4096)
+def resolve(query: str, category: str = "", label: str = "") -> Tuple[str, str]:
+    """(asset name, how it was found). Always returns an illustration.
+
+    ``query`` is the object the planner asked to draw and ``label`` the name
+    shown on screen; an exact hit on either beats a partial hit on the other.
+    """
+    lib = _library()
+    assets = lib["assets"]
+    phrases = [" ".join(re.findall(r"[a-z0-9]+", str(text or "").lower())) for text in (query, label)]
+    phrases = [p for k, p in enumerate(phrases) if p and p not in phrases[:k]]
+    for phrase in phrases:
+        hit = _strong(phrase, assets)
+        if hit:
+            return hit, "lexicon" if hit != "-".join(phrase.split()) else "name"
+    for phrase in phrases:
+        hit = _head(_words(phrase))
+        if hit:
+            return hit, "lexicon"
     scores: Dict[str, float] = {}
-    for position, word in enumerate(words):
-        head = 1.6 if position == len(words) - 1 else 1.0
-        for key in {word, _lemma(word)}:
-            for name, weight in lib["index"].get(key, {}).items():
-                scores[name] = scores.get(name, 0.0) + weight * head
-    if scores:
-        best = max(scores.items(), key=lambda kv: (kv[1], -len(kv[0].split("-")), kv[0]))
-        if best[1] >= 3.0:
-            return best[0], "keyword"
-    for word in reversed(words):
-        if _lemma(word) in LEXICON:
-            return LEXICON[_lemma(word)], "lexicon"
+    for rank, phrase in enumerate(phrases):
+        words = _words(phrase)
+        for position, word in enumerate(words):
+            head = 1.6 if position == len(words) - 1 else 1.0
+            for key in {word, _lemma(word)}:
+                for name, weight in lib["index"].get(key, {}).items():
+                    scores[name] = scores.get(name, 0.0) + weight * head * (1.0 if rank == 0 else 0.8)
+    best = max(scores.items(), key=lambda kv: (kv[1], -len(kv[0].split("-")), kv[0])) if scores else None
+    if best and best[1] >= 3.0:
+        return best[0], "keyword"
+    for phrase in phrases:
+        for word in reversed(_words(phrase)):
+            if _lemma(word) in LEXICON:
+                return LEXICON[_lemma(word)], "lexicon"
     cat = " ".join(_words(category))
     if cat in CATEGORY_DEFAULTS:
         return CATEGORY_DEFAULTS[cat], "category"
     if cat in LEXICON:
         return LEXICON[cat], "category"
-    if scores:
-        best = max(scores.items(), key=lambda kv: (kv[1], -len(kv[0].split("-")), kv[0]))
-        if best[1] >= 1.2:
-            return best[0], "keyword_weak"
+    if best and best[1] >= 1.2:
+        return best[0], "keyword_weak"
     return CATEGORY_DEFAULTS["concept"], "default"
 
 

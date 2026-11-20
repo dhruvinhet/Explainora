@@ -669,7 +669,8 @@ class _Scene:
     def illustration(self, eid: str, item: Dict[str, Any], cx: float, cy: float, size: float,
                      layer: int = 3) -> str:
         from illustration_library import resolve
-        name, how = resolve(item.get("obj") or item.get("label", ""), item.get("cat", ""))
+        name, how = resolve(item.get("obj") or item.get("label", ""), item.get("cat", ""),
+                            item.get("label", ""))
         self.assets_used[eid] = (name, how)
         element = {"type": "icon", "id": eid, "query": _short(item.get("label") or item.get("obj"), 60),
                    "__asset": name, "x": round(cx, 1), "y": round(cy, 1),
@@ -749,9 +750,14 @@ def _setting(scene: _Scene, beat: str) -> None:
         star = scene.path("stars", stars, stroke="#E2E8F0", stroke_width=5, layer=0)
         scene.animate(star, "twinkle", 1.0, beat, "camera", 0.0, fx={"period": 3.2})
     if s == "cell":
-        scene.add({"type": "ellipse", "id": "membrane", "x": w / 2, "y": h / 2 + 30, "rx": w * 0.47,
-                   "ry": h * 0.42, "fill": "#FFE4E6", "stroke": "#FDA4AF", "stroke_width": 10,
-                   "opacity": 0.75, "dash": "26 14"}, 0)
+        # Neighbouring cells at the edges frame the stage without crossing it.
+        for k, (cx, cy, r) in enumerate(((-110.0, h * 0.62, 300.0), (w + 90.0, h * 0.3, 260.0))):
+            blob = scene.circle(f"cell_{k}", cx, cy, r, "#FFE4E6", "#FECDD3", 10, layer=0, opacity=0.8)
+            scene.animate(blob, "sway", 1.0, beat, "camera", 0.0, fx={"amp": 10.0, "period": 11.0 + 4 * k})
+        if not scene.lean:
+            for k, (x, y) in enumerate(((w * 0.36, h - 40.0), (w * 0.7, 108.0), (w * 0.93, h - 70.0))):
+                dot = scene.circle(f"vesicle_{k}", x, y, 9, "#FDA4AF", layer=0, opacity=0.6)
+                scene.animate(dot, "twinkle", 1.0, beat, "camera", 0.0, fx={"period": 3.0 + k})
     if s == "room":
         scene.rect("floor", 0, h - 120, w, 120, "#EADBC8", layer=0)
         scene.rect("floor_edge", 0, h - 124, w, 6, "#D6C2A8", layer=0)
@@ -783,11 +789,11 @@ def _takeaway(scene: _Scene, board: Dict[str, Any], last_beat: str) -> None:
         return
     lines, size = fit_lines(takeaway["text"], 22, 900, 1, 17, True)
     w = text_width(lines[0], size, True) + 48
-    y = CANVAS_HEIGHT - 66
+    y = CANVAS_HEIGHT - 40
     pill = scene.rect("takeaway", CANVAS_WIDTH / 2 - w / 2, y - 24, w, 48, INK, rx=24, layer=4)
     text = scene.text("takeaway_text", CANVAS_WIDTH / 2, y + size * 0.36, lines, size, "#FFFFFF", "700",
                       layer=5, owner=pill)
-    beat = takeaway.get("beat") or last_beat
+    beat = last_beat or takeaway.get("beat")   # a conclusion lands once the picture is complete
     words = _words_of(takeaway["text"])
     scene.animate(pill, "pop", 0.45, beat, "takeaway", 0.0, words)
     scene.animate(text, "fade", 0.4, beat, "takeaway", 0.12, words)
