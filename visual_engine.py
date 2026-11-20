@@ -577,6 +577,12 @@ WRITING RULES
    CONSTRAINTS to the item or relation that shows them; never display them.
 10. Use stable short ids (snake_case ids are fine; ids are never displayed).
 11. Use 3-6 items normally; max 10 for cells.
+12. Items are the things, states or ideas being explained - never parts of a
+    drawing ("x-axis", "curve", "arrow", "marker", "label" are not items).
+    A trend or relationship between quantities is a chart only when the
+    numbers are stated; otherwise show it as a flow or comparison.
+13. Every required entity and fact in INTERNAL SEMANTIC CONSTRAINTS must be
+    visible as an item label, detail, value or relation label.
 
 Return VALID JSON only:
 {

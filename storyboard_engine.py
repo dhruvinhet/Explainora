@@ -1062,8 +1062,11 @@ def build_storyboard_scene(raw: Any) -> Dict[str, Any]:
     if not board:
         return {}
     _items_by_beat_order(board["items"])
-    for item in board["items"]:
-        item["_icon_ok"] = _icon_available(item["icon"])
+    # Icon lookups are network-bound and independent: resolve them together.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(board["items"])))) as pool:
+        for item, ok in zip(board["items"], pool.map(_icon_available, [i["icon"] for i in board["items"]])):
+            item["_icon_ok"] = ok
     scene = _Scene()
     first_beat = next((item["beat"] for item in board["items"] if item["beat"]), "")
 

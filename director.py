@@ -1196,6 +1196,12 @@ def _synchronize_semantic_contracts_after_factual_repair(
                     value for value in anchors
                     if supported(value, f"beat_{beat_index}.exact_anchors")
                 ]
+        # Quantities this scene's verified narration actually speaks may be
+        # shown on screen; the visual gate checks against this list.
+        contract["authorized_quantities"] = sorted({
+            token for token in _quantified_tokens(narration)
+            if _canonical_quantity(token) in authorized
+        })
 
 _director_provider_lock = threading.Lock()
 _director_provider_disabled_until: Dict[str, float] = {}
