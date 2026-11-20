@@ -587,7 +587,9 @@ WRITING RULES
     A trend or relationship between quantities is a chart only when the
     numbers are stated; otherwise show it as a flow or comparison.
 13. Every required entity and fact in INTERNAL SEMANTIC CONSTRAINTS must be
-    visible as an item label, detail, value or relation label.
+    visible as an item label, detail, value or relation label, and carry its
+    E#/F# in semantic_refs. A required drawn connection ("oxygen arrow") is a
+    relation (label "releases oxygen") whose semantic_refs holds its E#.
 
 Return VALID JSON only:
 {
