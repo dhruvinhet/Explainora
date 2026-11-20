@@ -45,6 +45,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       espeak-ng \
       ffmpeg \
       fonts-dejavu-core \
+      fonts-inter \
       fonts-liberation \
       libcairo2 \
       libpango-1.0-0 \

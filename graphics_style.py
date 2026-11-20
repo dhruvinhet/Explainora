@@ -149,6 +149,23 @@ def apply_graphic_style(plan: Dict[str, Any]) -> Dict[str, Any]:
     if theme_name not in THEMES:
         theme_name = "editorial"
     family = os.environ.get("GRAPHICS_ICON_FAMILY", "mdi").strip().lower() or "mdi"
+    compiled = isinstance(plan.get("_storyboard"), dict) and str(
+        plan["_storyboard"].get("compiler", "")
+    ).startswith("scene_kit")
+    if compiled:
+        # The scene-kit compiler already applied the design system (palette,
+        # type scale, icon badges). Restyling it would overwrite deliberate
+        # badge/icon colours, so only the shared render settings are set.
+        for element in elements:
+            if str(element.get("type", "")).lower() == "icon":
+                element["__icon_family"] = family
+        result["_graphic_style"] = {
+            "applied": False, "reason": "compiled_scene_design",
+            "icon_family": family, "icon_license": ICON_LICENSES.get(family, "verify-upstream"),
+            "base_background": theme["background"], "extra_llm_calls": 0,
+            "icon_resolutions": [],
+        }
+        return result
     font_family = os.environ.get(
         "GRAPHICS_FONT_FAMILY", "Inter, Segoe UI, Arial, sans-serif"
     ).strip()

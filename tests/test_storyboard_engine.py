@@ -35,10 +35,10 @@ def test_compiler_owns_all_geometry() -> None:
     assert plan["_storyboard"]["item_count"] == 3
     assert all(element.get("id") for element in plan["elements"])
     assert any(element["type"] == "arrow" for element in plan["elements"])
-    assert plan["_storyboard"]["compiler"] == "deterministic_v2"
+    assert plan["_storyboard"]["compiler"] == "scene_kit_v3"
     assert plan["_storyboard"]["card_only"] is False
     assert plan["_storyboard"]["node_overlap_count"] == 0
-    assert {"icon", "circle", "pill"} <= set(plan["_storyboard"]["representation_counts"])
+    assert {"rect", "text", "arrow"} <= set(plan["_storyboard"]["representation_counts"])
 
 
 def test_semantic_ids_are_stable_and_duplicate_items_are_removed() -> None:
@@ -53,7 +53,8 @@ def test_semantic_ids_are_stable_and_duplicate_items_are_removed() -> None:
 
 
 def test_every_layout_compiles_inside_a_normalizable_plan() -> None:
-    for layout in ("flow", "cycle", "comparison", "timeline", "hierarchy", "grid", "focus"):
+    for layout in ("flow", "cycle", "comparison", "timeline", "hierarchy", "grid", "focus",
+                   "sequence", "chart", "equation", "cells"):
         raw = _storyboard(layout)
         if layout == "comparison":
             raw["items"][0]["group"] = "before"

@@ -161,7 +161,6 @@ def test_semantic_fallback_is_an_illustrated_relationship_not_concept_cards():
     })
     assert fallback["_fallback"]["strategy"] == "illustrated_evidence_rescue"
     assert fallback["_storyboard"]["card_only"] is False
-    assert any(element.get("type") == "ellipse" for element in fallback["elements"])
     assert any(
         element.get("type") == "arrow" and "F1" in element.get("semantic_refs", [])
         for element in fallback["elements"]
@@ -197,7 +196,7 @@ def test_illustrated_rescue_handles_unrelated_open_world_contracts():
     for contract in contracts:
         plan = visual_quality.semantic_fallback_plan("unused instruction", contract)
         assert plan["_storyboard"]["card_only"] is False
-        assert {"ellipse", "arrow"}.issubset({e.get("type") for e in plan["elements"]})
+        assert "arrow" in {e.get("type") for e in plan["elements"]}
         svg, _ = visual_engine.render_visual_plan(plan, sketch=False)
         assert svg.startswith("<svg") and "semantic_fallback" not in svg
 

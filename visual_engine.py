@@ -335,9 +335,9 @@ SEMANTIC_STORYBOARD_ENABLED = os.environ.get(
 # semantic storyboards only when the model explicitly chooses a structured
 # diagram. semantic remains available for controlled experiments; elements is
 # the exact pre-issue-3 behavior.
-VISUAL_PLANNING_MODE = os.environ.get("VISUAL_PLANNING_MODE", "hybrid").strip().lower()
+VISUAL_PLANNING_MODE = os.environ.get("VISUAL_PLANNING_MODE", "semantic").strip().lower()
 if VISUAL_PLANNING_MODE not in {"hybrid", "elements", "semantic"}:
-    VISUAL_PLANNING_MODE = "hybrid"
+    VISUAL_PLANNING_MODE = "semantic"
 
 HTTP = requests.Session()
 HTTP.headers.update({"User-Agent": "text-to-visual-svg/2.0"})
@@ -533,97 +533,69 @@ Return valid JSON only. Default schema:
 
 
 SEMANTIC_STORYBOARD_PROMPT = """
-You are a senior visual communication designer.
+You are the art director of an animated explainer video. For ONE scene, decide
+what the viewer must SEE while the narration plays. A local renderer draws it:
+it owns every coordinate, colour, font, icon badge and animation. You only
+choose the structure and the words.
 
-Convert ANY user content into ONE clear 2D visual composition. The input may be
-physical, abstract, technical, educational, mathematical, procedural,
-algorithmic, comparative, or narrative.
+PICK THE LAYOUT BY THE SHAPE OF THE IDEA (never by subject name):
+- flow: ordered steps or a cause -> effect chain (2-6 items, in order)
+- cycle: a loop that repeats (3-6 items, in order around the loop)
+- comparison: two sides (give every item group = one of exactly two names)
+- timeline: dated or ordered events (put the date/era in value)
+- hierarchy: parts of a whole / categories (relations parent -> child)
+- grid: 2-6 parallel facts, examples, reasons or properties
+- focus: one central idea with 3-6 related ideas around it (center: emphasis true)
+- sequence: messages between 2-4 actors over time (items = actors,
+  relations = messages in order, each with a short label)
+- chart: numbers to compare (items carry numeric value; chart.type bar|line)
+- equation: a formula (equation = the formula; items = its terms, label = the
+  symbol exactly as written in the formula, detail = what it means)
+- cells: a row of values such as an array, a sequence or digits (label = value,
+  detail = index/pointer note; emphasis true on highlighted cells)
 
-Do NOT classify using hardcoded topic names. Describe visual meaning, not SVG
-geometry. A deterministic local compositor will choose all coordinates, sizes,
-typography, colors, layers and connector endpoints.
+WRITING RULES
+1. title: the scene's one-line claim in plain words (<= 48 chars), not a topic name.
+2. Labels are 1-4 words (<= 28 chars). detail is one short phrase (<= 60 chars).
+   Never write variable-like labels (no snake_case, no "x=2 units").
+3. icon: 1-2 concrete nouns for a recognizable pictogram (e.g. "server",
+   "leaf", "coin", "factory"). Use an icon for most items; omit only when no
+   object fits.
+4. Notation: write subscripts as H_2O, CO_2, x_i and powers as x^2, e^{n+1}.
+5. Numbers: show only values stated in the scene text or authorized by the
+   INTERNAL SEMANTIC CONSTRAINTS. Never invent statistics.
+6. Relations: from/to item ids; label = the verb of the connection
+   (e.g. "absorbs", "sends SYN", "causes"). Label every relation in flow,
+   cycle and sequence.
+7. beat: the beat_id (from the NARRATION-LOCKED VISUAL TIMELINE) in which
+   the narration first talks about this item or relation. Items appear in
+   that beat, so the picture builds up exactly as the voice explains it.
+   Every beat must introduce at least one item or relation.
+8. takeaway: optional one-line conclusion (<= 60 chars) shown at the end, with
+   the beat where it is said.
+9. semantic_refs: attach the E#/F# references from INTERNAL SEMANTIC
+   CONSTRAINTS to the item or relation that shows them; never display them.
+10. Use stable short ids (snake_case ids are fine; ids are never displayed).
+11. Use 3-6 items normally; max 10 for cells.
 
-INFORMATION DESIGN RULES
-1. Preserve the exact meaning of the input.
-2. Preserve important literal values exactly: numbers, short labels, states,
-   ordering, directions, and relationships.
-3. If showing a sequence/transformation, every displayed state must be logically
-   consistent with the previous state and the user's description.
-4. Do not invent intermediate values just to fill space.
-5. Show only the key states needed to understand the idea.
-6. Prefer visual structure over prose. Do not turn the response into stacked
-   paragraphs or a poster made of text boxes.
-7. Use short labels. Most labels should be <= 28 characters.
-8. A title is optional; use it only if it helps.
-9. Use arrows for direction/transition, not long explanatory sentences.
-10. Use stable semantic ids for recurring objects across continued scenes.
-11. Choose the layout by communication structure, not by subject name.
-12. For repeated values/items, draw each item as its own simple shape when that
-    improves understanding.
-13. Prefer 3-8 semantic items; maximum 10.
-14. Never output x, y, width, height, font size, color, layer, SVG path, or
-    individual drawing elements. Those are local compositor responsibilities.
-15. Do NOT reduce the scene to a collection of cards. Preserve visual form:
-    physical/recognizable objects should normally be icons, circular objects
-    should be circles/rings, axes or scales can be bars, and standalone values
-    can be pills. Use cards for genuinely abstract concepts or states.
-16. When the content has visually depictable objects, use at least two useful
-    non-card representations unless doing so would be semantically incorrect.
-
-STABLE SEMANTIC IDS
-- Give every meaningful item a short descriptive id such as repository,
-  branch_main, or commit_node.
-- Never use random ids or hashes.
-- When the scene instruction says it CONTINUES a visual state, use the exact
-  requested semantic object names as id prefixes. This lets the local renderer
-  preserve recurring objects without another model call.
-
-STORYBOARD LAYOUTS
-- flow: ordered stages or transformations
-- cycle: repeating loop
-- comparison: two groups; give every item a shared group name
-- timeline: events ordered in time
-- hierarchy: parent/child structure
-- grid: related items without directional dependency
-- focus: one emphasized core item with surrounding ideas
-
-ITEM FIELDS
-- id: stable semantic identifier
-- label: short visible label
-- detail: optional short second line
-- kind: concept|object|state|value|event|group
-- representation: card|circle|ring|icon|label|pill|bar
-  Choose this from visual form. Never use card as a universal default.
-- size: small|medium|large; use large only for the main visual subject
-- group: optional semantic grouping, required for comparison
-- emphasis: true only for the one or two most important items
-- icon: optional 1-3 word object query; omit for abstract ideas
-- semantic_refs: opaque E/F references from INTERNAL SEMANTIC CONSTRAINTS that
-  this item visibly represents; never show these references as labels
-
-RELATION FIELDS
-- from/to: item ids
-- label: optional short connector label
-- kind: arrow|association. Association is an undirected visual link.
-
-Before returning JSON, silently check:
-- factual/logical fidelity
-- no accidental duplicated/lost values
-- every relation references existing item ids
-- minimal unnecessary text
-
-Return VALID JSON only, exactly:
-{{
-  "storyboard": {{
-    "title": "optional short title",
-    "layout": "flow|cycle|comparison|timeline|hierarchy|grid|focus",
+Return VALID JSON only:
+{
+  "storyboard": {
+    "title": "short claim",
+    "layout": "flow|cycle|comparison|timeline|hierarchy|grid|focus|sequence|chart|equation|cells",
     "items": [
-      {{"id": "stable_id", "label": "short label", "detail": "optional", "kind": "object", "representation": "icon", "icon": "short icon query", "size": "medium", "group": "optional", "emphasis": false}}
+      {"id": "sun", "label": "Sunlight", "detail": "supplies the energy", "icon": "sun",
+        "value": "", "group": "", "emphasis": false, "beat": "beat_1", "semantic_refs": []}
     ],
-    "relations": [{{"from": "stable_id", "to": "another_id", "label": "optional", "kind": "arrow"}}]
-  }}
-}}
+    "relations": [{"from": "sun", "to": "leaf", "label": "powers", "beat": "beat_2"}],
+    "equation": "",
+    "chart": {"type": "bar", "unit": "", "y_label": ""},
+    "takeaway": {"text": "", "beat": ""}
+  }
+}
+Omit empty optional fields.
 """.strip()
+
 
 PLAN_REVIEW_PROMPT = f"""
 You are a senior visual-design reviewer and semantic verifier.
@@ -1907,6 +1879,18 @@ def beat_visual_timeline_instruction(scene: Dict[str, Any]) -> str:
         })
     from animated_scene import fast_svg_animation_available
     static_only = not fast_svg_animation_available()
+    if VISUAL_PLANNING_MODE == "semantic":
+        return (
+            "NARRATION-LOCKED VISUAL TIMELINE. The scene's spoken beats, in order. "
+            "Give every storyboard item and relation the beat_id in which the "
+            "narration first speaks about it; every beat must introduce at least "
+            "one item or relation that shows what that beat says.\n"
+            + json.dumps(
+                [{"beat_id": row["beat_id"], "spoken_narration": row["spoken_narration"],
+                  "visual_action": row["visual_action"]} for row in timeline],
+                ensure_ascii=False, separators=(",", ":"),
+            )
+        )
     output_rule = (
         "The runtime will render static beat states. Do not emit animations. "
         "Instead add a compact top-level beat_states array with exactly one row "
@@ -2623,6 +2607,13 @@ def _sanitize_elements(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
 
         dash = str(raw.get("dash", "")).strip()
         e["dash"] = dash if re.fullmatch(r"[0-9.,\s-]*", dash) else ""
+        # Deterministic compilers own their typography and icon colours.
+        for style_key in ("__icon_color", "__font_family"):
+            style_value = raw.get(style_key)
+            if isinstance(style_value, str) and re.fullmatch(r"[#A-Za-z0-9 ,.\-]{1,80}", style_value):
+                e[style_key] = style_value
+        if raw.get("__linecap") in {"round", "butt", "square"}:
+            e["__linecap"] = raw["__linecap"]
 
         # IMPORTANT: coordinates are NOT clamped to the canvas here. We preserve
         # the planner's geometry, then fit the whole composition uniformly.
@@ -2800,8 +2791,18 @@ def normalize_visual_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
 
     plan = canonicalize_visual_plan(plan)
     elements = _sanitize_elements(plan)
-    fixed_canvas_coordinates = any(_background_element(element) for element in elements)
-    layout = _compute_layout_transform(elements)
+    compiled_scene = isinstance(plan.get("_storyboard"), dict) and str(
+        plan["_storyboard"].get("compiler", "")
+    ).startswith("scene_kit")
+    # A compiled scene is laid out on the real canvas by design; refitting it
+    # would only move the title off its grid and shrink the type.
+    fixed_canvas_coordinates = compiled_scene or any(
+        _background_element(element) for element in elements
+    )
+    layout = (
+        {"scale": 1.0, "translate_x": 0.0, "translate_y": 0.0}
+        if compiled_scene else _compute_layout_transform(elements)
+    )
     # Enforce the publication floor after layout scaling, not merely on raw
     # font_size. Otherwise a valid 18px label silently becomes 14-16px when a
     # large composition is fitted to the canvas.
@@ -2816,7 +2817,7 @@ def normalize_visual_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
             if current * scale + 1e-6 < required:
                 element["font_size"] = required / scale
                 changed = True
-        if not changed:
+        if not changed or compiled_scene:
             break
         layout = _compute_layout_transform(elements)
     if fixed_canvas_coordinates:
@@ -3519,7 +3520,14 @@ def render_visual_plan(
 
     graphic_meta = plan.get("_graphic_style") if isinstance(plan.get("_graphic_style"), dict) else {}
     base_background = graphic_meta.get("base_background", "white")
-    parts.append(f'<rect width="{width}" height="{height}" fill="{esc(base_background)}"/>')
+    # A soft vertical wash gives every scene depth without competing with
+    # the content (a flat fill looked like an empty slide).
+    parts.append(
+        f'<defs><linearGradient id="sceneWash" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0" stop-color="{esc(base_background)}"/>'
+        f'<stop offset="1" stop-color="#EAF0F7"/></linearGradient></defs>'
+    )
+    parts.append(f'<rect width="{width}" height="{height}" fill="url(#sceneWash)"/>')
 
     # The whole composition is transformed uniformly. This is what prevents a
     # y=1000 plan from being clamped into a pile at the bottom of the canvas.
@@ -3528,176 +3536,183 @@ def render_visual_plan(
     used_icons: List[Dict[str, str]] = []
 
     for index, e in enumerate(plan["elements"]):
-        kind = e["type"]
-        shape_filter = _effect_attr(e, sketch=sketch)
+        # One wrapper group per plan element: the animation renderer targets
+        # data-e="index" instead of counting SVG tags, so multi-shape icons,
+        # rotated shapes and monograms animate as a whole.
+        parts.append(f'<g data-e="{index}">')
+        try:
+            kind = e["type"]
+            shape_filter = _effect_attr(e, sketch=sketch)
 
-        if kind == "icon":
-            query = e["query"]
-            family = str(e.get("__icon_family") or graphic_meta.get("icon_family") or "").strip()
-            icon_name, resolved_query, resolution_attempts = resolve_iconify(
-                query, preferred_family=family or None
-            )
-            graphic_meta["icon_resolution_attempts"] = int(
-                graphic_meta.get("icon_resolution_attempts", 0)
-            ) + resolution_attempts
-            if resolved_query and resolved_query.strip().lower() != query.strip().lower():
-                graphic_meta["icon_query_reductions"] = int(
-                    graphic_meta.get("icon_query_reductions", 0)
-                ) + 1
+            if kind == "icon":
+                query = e["query"]
+                family = str(e.get("__icon_family") or graphic_meta.get("icon_family") or "").strip()
+                icon_name, resolved_query, resolution_attempts = resolve_iconify(
+                    query, preferred_family=family or None
+                )
+                graphic_meta["icon_resolution_attempts"] = int(
+                    graphic_meta.get("icon_resolution_attempts", 0)
+                ) + resolution_attempts
+                if resolved_query and resolved_query.strip().lower() != query.strip().lower():
+                    graphic_meta["icon_query_reductions"] = int(
+                        graphic_meta.get("icon_query_reductions", 0)
+                    ) + 1
 
-            if not icon_name:
-                print(f"No Iconify result for: {query}")
-                # A semantic monogram is more informative than the old generic
-                # dot fallback and keeps one SVG element per visual-plan item.
-                parts.append(_render_icon_monogram(e, query))
-                graphic_meta["icon_monogram_fallbacks"] = int(graphic_meta.get("icon_monogram_fallbacks", 0)) + 1
-                graphic_meta.setdefault("icon_resolutions", []).append({
-                    "query": query, "status": "monogram_fallback",
-                    "attempts": resolution_attempts,
-                    "fallback_reason": "no_semantically_matching_icon",
-                    "semantic_confidence": "rejected_or_unavailable",
-                    "license": None, "license_status": "not_resolved",
-                })
+                if not icon_name:
+                    print(f"No Iconify result for: {query}")
+                    # A semantic monogram is more informative than the old generic
+                    # dot fallback and keeps one SVG element per visual-plan item.
+                    parts.append(_render_icon_monogram(e, query))
+                    graphic_meta["icon_monogram_fallbacks"] = int(graphic_meta.get("icon_monogram_fallbacks", 0)) + 1
+                    graphic_meta.setdefault("icon_resolutions", []).append({
+                        "query": query, "status": "monogram_fallback",
+                        "attempts": resolution_attempts,
+                        "fallback_reason": "no_semantically_matching_icon",
+                        "semantic_confidence": "rejected_or_unavailable",
+                        "license": None, "license_status": "not_resolved",
+                    })
+                    continue
+
+                try:
+                    raw_svg = fetch_icon_svg(icon_name)
+                    parsed = extract_svg(raw_svg)
+                    rendered = render_icon(
+                        parsed,
+                        float(e["x"]),
+                        float(e["y"]),
+                        float(e["width"]),
+                        float(e["height"]),
+                        namespace=f"icon_{index}",
+                        rotation=float(e.get("rotation", 0)),
+                        opacity=float(e.get("opacity", 1)),
+                        sketch=sketch,
+                        color=str(e.get("__icon_color", "#172033")),
+                    )
+                    parts.append(rendered)
+                    used_icons.append({
+                        "query": query, "resolved_query": resolved_query or query,
+                        "icon": icon_name,
+                        "family": icon_name.split(":", 1)[0],
+                        "semantic_confidence": "validated_name_token_overlap",
+                        "license": None,
+                        "license_status": "collection_metadata_not_fetched",
+                    })
+                    graphic_meta["icons_resolved"] = int(graphic_meta.get("icons_resolved", 0)) + 1
+                    graphic_meta.setdefault("icon_resolutions", []).append({
+                        "query": query, "status": "resolved",
+                        "resolved_query": resolved_query or query,
+                        "icon": icon_name, "attempts": resolution_attempts,
+                        "family": icon_name.split(":", 1)[0],
+                        "semantic_confidence": "validated_name_token_overlap",
+                        "license": None,
+                        "license_status": "collection_metadata_not_fetched",
+                    })
+                except Exception as exc:
+                    print(f"Failed to render icon {icon_name}: {exc}")
+                    parts.append(_render_icon_monogram(e, query))
+                    graphic_meta["icon_monogram_fallbacks"] = int(graphic_meta.get("icon_monogram_fallbacks", 0)) + 1
+                    graphic_meta.setdefault("icon_resolutions", []).append({
+                        "query": query, "status": "render_fallback",
+                        "resolved_query": resolved_query or query,
+                        "icon": icon_name, "attempts": resolution_attempts,
+                        "family": icon_name.split(":", 1)[0],
+                        "fallback_reason": str(exc)[:300],
+                        "semantic_confidence": "validated_but_render_failed",
+                        "license": None,
+                        "license_status": "collection_metadata_not_fetched",
+                    })
                 continue
 
-            try:
-                raw_svg = fetch_icon_svg(icon_name)
-                parsed = extract_svg(raw_svg)
-                rendered = render_icon(
-                    parsed,
-                    float(e["x"]),
-                    float(e["y"]),
-                    float(e["width"]),
-                    float(e["height"]),
-                    namespace=f"icon_{index}",
-                    rotation=float(e.get("rotation", 0)),
-                    opacity=float(e.get("opacity", 1)),
-                    sketch=sketch,
-                    color=str(e.get("__icon_color", "#172033")),
-                )
-                parts.append(rendered)
-                used_icons.append({
-                    "query": query, "resolved_query": resolved_query or query,
-                    "icon": icon_name,
-                    "family": icon_name.split(":", 1)[0],
-                    "semantic_confidence": "validated_name_token_overlap",
-                    "license": None,
-                    "license_status": "collection_metadata_not_fetched",
-                })
-                graphic_meta["icons_resolved"] = int(graphic_meta.get("icons_resolved", 0)) + 1
-                graphic_meta.setdefault("icon_resolutions", []).append({
-                    "query": query, "status": "resolved",
-                    "resolved_query": resolved_query or query,
-                    "icon": icon_name, "attempts": resolution_attempts,
-                    "family": icon_name.split(":", 1)[0],
-                    "semantic_confidence": "validated_name_token_overlap",
-                    "license": None,
-                    "license_status": "collection_metadata_not_fetched",
-                })
-            except Exception as exc:
-                print(f"Failed to render icon {icon_name}: {exc}")
-                parts.append(_render_icon_monogram(e, query))
-                graphic_meta["icon_monogram_fallbacks"] = int(graphic_meta.get("icon_monogram_fallbacks", 0)) + 1
-                graphic_meta.setdefault("icon_resolutions", []).append({
-                    "query": query, "status": "render_fallback",
-                    "resolved_query": resolved_query or query,
-                    "icon": icon_name, "attempts": resolution_attempts,
-                    "family": icon_name.split(":", 1)[0],
-                    "fallback_reason": str(exc)[:300],
-                    "semantic_confidence": "validated_but_render_failed",
-                    "license": None,
-                    "license_status": "collection_metadata_not_fetched",
-                })
-            continue
+            open_wrap = _rotation_wrapper_open(e)
+            close_wrap = _rotation_wrapper_close(e)
+            if open_wrap:
+                parts.append(open_wrap)
 
-        open_wrap = _rotation_wrapper_open(e)
-        close_wrap = _rotation_wrapper_close(e)
-        if open_wrap:
-            parts.append(open_wrap)
-
-        if kind == "rect":
-            parts.append(
-                f'<rect x="{e["x"]:.2f}" y="{e["y"]:.2f}" '
-                f'width="{e["width"]:.2f}" height="{e["height"]:.2f}" '
-                f'rx="{e.get("rx", 8):.2f}" {_style_attrs(e)}{shape_filter}/>'
-            )
-
-        elif kind == "circle":
-            parts.append(
-                f'<circle cx="{e["x"]:.2f}" cy="{e["y"]:.2f}" r="{e["radius"]:.2f}" '
-                f'{_style_attrs(e)}{shape_filter}/>'
-            )
-
-        elif kind == "ellipse":
-            parts.append(
-                f'<ellipse cx="{e["x"]:.2f}" cy="{e["y"]:.2f}" '
-                f'rx="{e["rx"]:.2f}" ry="{e["ry"]:.2f}" {_style_attrs(e)}{shape_filter}/>'
-            )
-
-        elif kind == "line":
-            parts.append(
-                f'<line x1="{e["x1"]:.2f}" y1="{e["y1"]:.2f}" '
-                f'x2="{e["x2"]:.2f}" y2="{e["y2"]:.2f}" '
-                f'{_style_attrs(e, include_fill=False)}{shape_filter}/>'
-            )
-
-        elif kind == "arrow":
-            parts.append(
-                f'<line x1="{e["x1"]:.2f}" y1="{e["y1"]:.2f}" '
-                f'x2="{e["x2"]:.2f}" y2="{e["y2"]:.2f}" '
-                f'{_style_attrs(e, include_fill=False)} marker-end="url(#{_marker_id(e.get("stroke", "#172033"))})"{shape_filter}/>'
-            )
-
-        elif kind == "path":
-            parts.append(
-                f'<path d="{esc(e["d"])}" {_style_attrs(e)}{shape_filter}/>'
-            )
-
-        elif kind == "polygon":
-            parts.append(
-                f'<polygon points="{esc(e["points"])}" {_style_attrs(e)}{shape_filter}/>'
-            )
-
-        elif kind == "polyline":
-            parts.append(
-                f'<polyline points="{esc(e["points"])}" {_style_attrs(e)}{shape_filter}/>'
-            )
-
-        elif kind == "text":
-            anchor = {"left": "start", "center": "middle", "right": "end"}.get(
-                e.get("align"), "start"
-            )
-            font_weight = esc(e.get("font_weight", "normal"))
-            lines = _wrap_text(
-                _sanitize_text_content(e["text"]),
-                max_chars=int(e.get("__max_chars", 30)),
-                max_lines=int(e.get("__max_lines", 12)),
-            )
-            line_height = float(e["font_size"]) * 1.18
-
-            if len(lines) == 1:
+            if kind == "rect":
                 parts.append(
-                    f'<text x="{e["x"]:.2f}" y="{e["y"]:.2f}" text-anchor="{anchor}" '
-                    f'font-family="{esc(e.get("__font_family", "Arial, sans-serif"))}" font-size="{e["font_size"]:.2f}" '
-                    f'font-weight="{font_weight}" fill="{esc(e["fill"])}" '
-                    f'opacity="{float(e.get("opacity", 1)):.3f}">{esc(lines[0])}</text>'
+                    f'<rect x="{e["x"]:.2f}" y="{e["y"]:.2f}" '
+                    f'width="{e["width"]:.2f}" height="{e["height"]:.2f}" '
+                    f'rx="{e.get("rx", 8):.2f}" {_style_attrs(e)}{shape_filter}/>'
                 )
-            else:
-                tspans = []
-                for i, line in enumerate(lines):
-                    dy = 0 if i == 0 else line_height
-                    tspans.append(
-                        f'<tspan x="{e["x"]:.2f}" dy="{dy:.2f}">{esc(line)}</tspan>'
+
+            elif kind == "circle":
+                parts.append(
+                    f'<circle cx="{e["x"]:.2f}" cy="{e["y"]:.2f}" r="{e["radius"]:.2f}" '
+                    f'{_style_attrs(e)}{shape_filter}/>'
+                )
+
+            elif kind == "ellipse":
+                parts.append(
+                    f'<ellipse cx="{e["x"]:.2f}" cy="{e["y"]:.2f}" '
+                    f'rx="{e["rx"]:.2f}" ry="{e["ry"]:.2f}" {_style_attrs(e)}{shape_filter}/>'
+                )
+
+            elif kind == "line":
+                parts.append(
+                    f'<line x1="{e["x1"]:.2f}" y1="{e["y1"]:.2f}" '
+                    f'x2="{e["x2"]:.2f}" y2="{e["y2"]:.2f}" '
+                    f'{_style_attrs(e, include_fill=False)}{shape_filter}/>'
+                )
+
+            elif kind == "arrow":
+                parts.append(
+                    f'<line x1="{e["x1"]:.2f}" y1="{e["y1"]:.2f}" '
+                    f'x2="{e["x2"]:.2f}" y2="{e["y2"]:.2f}" '
+                    f'{_style_attrs(e, include_fill=False)} marker-end="url(#{_marker_id(e.get("stroke", "#172033"))})"{shape_filter}/>'
+                )
+
+            elif kind == "path":
+                parts.append(
+                    f'<path d="{esc(e["d"])}" {_style_attrs(e)}{shape_filter}/>'
+                )
+
+            elif kind == "polygon":
+                parts.append(
+                    f'<polygon points="{esc(e["points"])}" {_style_attrs(e)}{shape_filter}/>'
+                )
+
+            elif kind == "polyline":
+                parts.append(
+                    f'<polyline points="{esc(e["points"])}" {_style_attrs(e)}{shape_filter}/>'
+                )
+
+            elif kind == "text":
+                anchor = {"left": "start", "center": "middle", "right": "end"}.get(
+                    e.get("align"), "start"
+                )
+                font_weight = esc(e.get("font_weight", "normal"))
+                lines = _wrap_text(
+                    _sanitize_text_content(e["text"]),
+                    max_chars=int(e.get("__max_chars", 30)),
+                    max_lines=int(e.get("__max_lines", 12)),
+                )
+                line_height = float(e["font_size"]) * 1.18
+
+                if len(lines) == 1:
+                    parts.append(
+                        f'<text x="{e["x"]:.2f}" y="{e["y"]:.2f}" text-anchor="{anchor}" '
+                        f'font-family="{esc(e.get("__font_family", "Arial, sans-serif"))}" font-size="{e["font_size"]:.2f}" '
+                        f'font-weight="{font_weight}" fill="{esc(e["fill"])}" '
+                        f'opacity="{float(e.get("opacity", 1)):.3f}">{esc(lines[0])}</text>'
                     )
-                parts.append(
-                    f'<text x="{e["x"]:.2f}" y="{e["y"]:.2f}" text-anchor="{anchor}" '
-                    f'font-family="{esc(e.get("__font_family", "Arial, sans-serif"))}" font-size="{e["font_size"]:.2f}" '
-                    f'font-weight="{font_weight}" fill="{esc(e["fill"])}" '
-                    f'opacity="{float(e.get("opacity", 1)):.3f}">' + "".join(tspans) + "</text>"
-                )
+                else:
+                    tspans = []
+                    for i, line in enumerate(lines):
+                        dy = 0 if i == 0 else line_height
+                        tspans.append(
+                            f'<tspan x="{e["x"]:.2f}" dy="{dy:.2f}">{esc(line)}</tspan>'
+                        )
+                    parts.append(
+                        f'<text x="{e["x"]:.2f}" y="{e["y"]:.2f}" text-anchor="{anchor}" '
+                        f'font-family="{esc(e.get("__font_family", "Arial, sans-serif"))}" font-size="{e["font_size"]:.2f}" '
+                        f'font-weight="{font_weight}" fill="{esc(e["fill"])}" '
+                        f'opacity="{float(e.get("opacity", 1)):.3f}">' + "".join(tspans) + "</text>"
+                    )
 
-        if close_wrap:
-            parts.append(close_wrap)
+            if close_wrap:
+                parts.append(close_wrap)
+        finally:
+            parts.append("</g>")
 
     parts.append("</g>")
     parts.append("</svg>")

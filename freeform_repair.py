@@ -1380,6 +1380,15 @@ def repair_post_continuity_plan(
     elements = result.get("elements")
     if not isinstance(elements, list):
         return result
+    if isinstance(result.get("_storyboard"), dict) and str(
+        result["_storyboard"].get("compiler", "")
+    ).startswith("scene_kit"):
+        # Compiled scenes are collision-free by construction; this guard's
+        # heuristics are for model-authored coordinates and would move a
+        # designed layout (labels pushed off cards, icons out of badges).
+        result["_freeform_repair"] = {"post_continuity_applied": False,
+                                      "reason": "compiled_scene_layout"}
+        return result
     previous = result.get("_freeform_repair") if isinstance(result.get("_freeform_repair"), dict) else {}
     diagnostics = dict(previous)
     diagnostics.update({

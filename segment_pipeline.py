@@ -400,7 +400,7 @@ def _build_segment(
 
     # ---- adaptive scene budget (per-scene share of the global budget) --------
     semantic_storyboards = os.environ.get(
-        "VISUAL_PLANNING_MODE", "hybrid"
+        "VISUAL_PLANNING_MODE", "semantic"
     ).strip().lower() == "semantic"
     # The compositor determines element order after the model response, so an
     # LLM cannot safely target element indices. The existing token-free local
@@ -761,7 +761,12 @@ def _build_segment(
         str(beat.get("beat_id", f"beat_{index + 1}"))
         for index, beat in enumerate(beat_rows)
     }
-    if ANIM_ENABLED and (
+    compiled_scene = isinstance(visual_plan.get("_storyboard"), dict) and str(
+        visual_plan["_storyboard"].get("compiler", "")
+    ).startswith("scene_kit")
+    # A compiled scene ships its own beat-bound choreography; partial beat
+    # coverage is completed below by mapping, never by discarding it.
+    if ANIM_ENABLED and not (compiled_scene and animations) and (
         len(animations) < beat_count
         or not required_beat_ids.issubset(meaningful_covered)
     ):
@@ -877,11 +882,17 @@ def _build_segment(
         beat_weight_total = max(1, sum(beat_weights))
         beat_starts = [sum(beat_weights[:index]) / beat_weight_total for index in range(len(beat_weights))]
         beat_ends = [sum(beat_weights[:index + 1]) / beat_weight_total for index in range(len(beat_weights))]
+        # Animations of one visual object (same group "g") share a beat, so an
+        # unassigned object is never split across beats.
+        group_first: Dict[str, int] = {}
+        for order, a in enumerate(animations):
+            group_first.setdefault(str(a.get("g", f"#{order}")), order)
         for order, a in enumerate(animations):
             if str(a.get("_beat_id", "")) not in beat_ids:
+                first = group_first.get(str(a.get("g", f"#{order}")), order)
                 phase = min(
                     beat_count - 1,
-                    int((order / max(1, len(animations))) * beat_count),
+                    int((first / max(1, len(animations))) * beat_count),
                 )
                 a["_beat_id"] = (
                     str(beat_rows[phase].get("beat_id", f"beat_{phase + 1}"))
@@ -890,7 +901,7 @@ def _build_segment(
             phase = beat_ids.index(str(a.get("_beat_id"))) if beat_ids else 0
             a["_beat_start_fraction"] = beat_starts[phase] if beat_starts else 0
             a["_beat_end_fraction"] = beat_ends[phase] if beat_ends else 1
-            if "w" not in a and beat_rows and not synthesized_for_beats:
+            if "w" not in a and beat_rows and not synthesized_for_beats and not compiled_scene:
                 anchor_words = [
                     token for token in re.findall(
                         r"[a-z0-9]+", str(beat_rows[phase].get("narration", "")).casefold()
@@ -908,7 +919,7 @@ def _build_segment(
             if str(element.get("type", "")).lower() in meaningful_types
         ]
         for beat_index, beat_id in enumerate(beat_ids):
-            if not drawable:
+            if not drawable or compiled_scene:
                 break
             target = drawable[min(beat_index, len(drawable) - 1)]
             animations.append({

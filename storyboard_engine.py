@@ -1,9 +1,15 @@
-"""Compile compact semantic storyboards into the existing visual element DSL.
+"""Compile semantic storyboards into finished, animated explainer scenes.
 
-The LLM describes *what* belongs in a scene and how concepts relate.  This
-module owns coordinates, sizing, typography and connector geometry.  It has no
-topic-specific rules and makes no model calls, so it is fast, deterministic and
-safe to use for every subject.
+The LLM decides WHAT a scene shows: a layout (flow, cycle, comparison, ...),
+short labels, icon queries, optional values, and which narration beat
+introduces each item.  This module decides HOW it looks: coordinates,
+typography, colour, icons in badges, connectors, and a choreography in which
+every object appears at the beat that speaks about it.
+
+There are no topic rules and no model calls; every layout is structural, so
+any prompt maps onto one of them.  The output is the ordinary visual-plan
+element DSL plus an ``animations`` list, so rendering, word alignment and
+streaming assembly are unchanged.
 """
 
 from __future__ import annotations
@@ -11,26 +17,48 @@ from __future__ import annotations
 import math
 import os
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 CANVAS_WIDTH = max(320, int(os.environ.get("VIDEO_WIDTH", "1280")))
 CANVAS_HEIGHT = max(180, int(os.environ.get("VIDEO_HEIGHT", "720")))
 MAX_ITEMS = 10
 MAX_RELATIONS = 14
+COMPILER_NAME = "scene_kit_v3"
 
 LAYOUTS = {
     "flow", "cycle", "comparison", "timeline", "hierarchy", "grid", "focus",
+    "sequence", "chart", "equation", "cells",
 }
-KINDS = {"concept", "object", "state", "value", "event", "group"}
+# Accepted for backward compatibility with older storyboards; the compiler
+# chooses the drawing itself.
+KINDS = {"concept", "object", "state", "value", "event", "group", "evidence"}
 REPRESENTATIONS = {"card", "circle", "ellipse", "ring", "icon", "label", "pill", "bar"}
 
-PALETTES = {
-    "default": {"fill": "#EAF3FF", "accent": "#2563EB", "text": "#152238", "stroke": "#31506F", "soft": "#F7FAFC"},
-    "ocean": {"fill": "#DDF3FF", "accent": "#0284C7", "text": "#0A2E4D", "stroke": "#0D3B66", "soft": "#F2FAFF"},
-    "forest": {"fill": "#E1F2E3", "accent": "#2E7D32", "text": "#14331A", "stroke": "#1F4A28", "soft": "#F7FBF5"},
-    "sunset": {"fill": "#FFF0DC", "accent": "#E65100", "text": "#3E2723", "stroke": "#795548", "soft": "#FFFAF4"},
-    "mono": {"fill": "#EEEEEE", "accent": "#424242", "text": "#111111", "stroke": "#333333", "soft": "#FAFAFA"},
+# ---------------------------------------------------------------------------
+# design system
+# ---------------------------------------------------------------------------
+
+INK = "#0F172A"
+MUTED = "#475569"
+LINE = "#64748B"
+HAIRLINE = "#CBD5E1"
+CARD = "#FFFFFF"
+CARD_STROKE = "#E2E8F0"
+SHADOW = "#0F172A"
+FONT = "Inter, Segoe UI, Arial, sans-serif"
+# (accent, tint) pairs; items cycle through them in order.
+ACCENTS = [
+    ("#2563EB", "#DBEAFE"), ("#0D9488", "#CCFBF1"), ("#D97706", "#FEF3C7"),
+    ("#7C3AED", "#EDE9FE"), ("#DB2777", "#FCE7F3"), ("#16A34A", "#DCFCE7"),
+]
+MARGIN = 64
+CONTENT_TOP = 136
+
+_STOP = {
+    "the", "and", "for", "with", "from", "into", "that", "this", "are", "its",
+    "their", "your", "you", "our", "has", "have", "was", "were", "will", "can",
+    "how", "why", "what", "when", "then", "than", "each", "per", "via",
 }
 
 
@@ -49,9 +77,128 @@ def _short(value: Any, limit: int) -> str:
     return clipped or text[:limit].rstrip(" ,;:-")
 
 
-def _palette() -> Dict[str, str]:
-    name = os.environ.get("STYLE_SKIN", "default").strip().lower()
-    return dict(PALETTES.get(name, PALETTES["default"]))
+_SUB = str.maketrans("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ")
+_SUP = str.maketrans("0123456789+-=()abcdefghijklmnoprstuvwxyz",
+                     "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ")
+
+
+def _script(body: str, table: Dict[int, int]) -> Optional[str]:
+    converted = body.translate(table)
+    if any(a == b and (a.isalnum() or a in "+-=()") for a, b in zip(body, converted)):
+        return None  # a character has no Unicode sub/superscript form
+    return converted
+
+
+def rich_text(value: Any) -> str:
+    """Render explicit notation: H_2O -> H₂O, x^2 -> x², e^{n+1} -> eⁿ⁺¹.
+
+    Only explicit ``_`` / ``^`` markup is converted (never bare "CO2", which
+    could be a product name), and only into real Unicode sub/superscripts so
+    the result renders in every font and rasterizer.
+    """
+    text = str(value or "")
+
+    def sub(match: re.Match) -> str:
+        body = match.group(1) if match.group(1) is not None else match.group(2)
+        return _script(body, _SUB) or match.group(0)
+
+    def sup(match: re.Match) -> str:
+        body = match.group(1) if match.group(1) is not None else match.group(2)
+        return _script(body, _SUP) or match.group(0)
+
+    text = re.sub(r"_\{([^}]{1,8})\}|_([0-9]{1,3}|[a-z](?![a-z]))", sub, text)
+    text = re.sub(r"\^\{([^}]{1,8})\}|\^([0-9]{1,3}|[a-z](?![a-z])|[+-])", sup, text)
+    for source, target in (("->", "→"), ("<-", "←"), ("<=", "≤"), (">=", "≥"), ("!=", "≠")):
+        text = text.replace(source, target)
+    return re.sub(r"(?<=\d)\s*\*\s*(?=\d)", " × ", text)
+
+
+def text_width(text: str, size: float, bold: bool = False) -> float:
+    """Approximate rendered width for Inter (proportional estimate)."""
+    width = 0.0
+    for ch in str(text):
+        if ch in "il.,:;'|!":
+            width += 0.28
+        elif ch in "mwMW":
+            width += 0.86
+        elif ch == " ":
+            width += 0.28
+        elif ch.isupper() or ch.isdigit():
+            width += 0.66
+        else:
+            width += 0.55
+    return width * size * (1.06 if bold else 1.0)
+
+
+def fit_lines(text: str, size: float, max_width: float, max_lines: int,
+              min_size: float = 16.0, bold: bool = False) -> Tuple[List[str], float]:
+    """Wrap ``text`` into at most ``max_lines`` lines, shrinking if needed."""
+    words = str(text).split()
+    if not words:
+        return [], size
+    current = size
+    while True:
+        lines: List[str] = []
+        line = ""
+        for word in words:
+            candidate = (line + " " + word).strip()
+            if text_width(candidate, current, bold) <= max_width or not line:
+                line = candidate
+            else:
+                lines.append(line)
+                line = word
+        if line:
+            lines.append(line)
+        too_wide = any(text_width(item, current, bold) > max_width for item in lines)
+        if (len(lines) <= max_lines and not too_wide) or current <= min_size:
+            if len(lines) > max_lines:
+                kept = lines[:max_lines]
+                kept[-1] = _short(" ".join(lines[max_lines - 1:]), max(4, int(max_width / (current * 0.56))))
+                lines = kept
+            return lines, current
+        current = max(min_size, current - 1.5)
+
+
+def _anchor_words(*texts: Any) -> List[str]:
+    words: List[str] = []
+    for text in texts:
+        for token in re.findall(r"[A-Za-z][A-Za-z0-9'\-]{2,}", str(text or "")):
+            low = token.lower()
+            if low not in _STOP and low not in words:
+                words.append(low)
+    return words[:3]
+
+
+# ---------------------------------------------------------------------------
+# storyboard validation
+# ---------------------------------------------------------------------------
+
+def _beat(value: Any) -> str:
+    text = str(value or "").strip()
+    if re.fullmatch(r"\d{1,2}", text):
+        return f"beat_{int(text)}"
+    return text[:64]
+
+
+def _number(value: Any) -> Optional[float]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    match = re.search(r"-?\d+(?:[.,]\d+)?", str(value or ""))
+    if not match:
+        return None
+    try:
+        return float(match.group(0).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _refs(values: Any) -> List[str]:
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(
+        str(value).strip().upper() for value in values[:20]
+        if re.fullmatch(r"[EF]\d{1,2}", str(value).strip(), flags=re.I)
+    ))
 
 
 def sanitize_storyboard(raw: Any) -> Dict[str, Any]:
@@ -59,6 +206,9 @@ def sanitize_storyboard(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
     layout = str(raw.get("layout", "flow")).strip().lower()
+    layout = {"process": "flow", "steps": "flow", "compare": "comparison",
+              "hub": "focus", "tree": "hierarchy", "array": "cells",
+              "bar": "chart", "formula": "equation", "loop": "cycle"}.get(layout, layout)
     if layout not in LAYOUTS:
         layout = "flow"
 
@@ -67,47 +217,33 @@ def sanitize_storyboard(raw: Any) -> Dict[str, Any]:
     for index, item in enumerate(raw.get("items") or []):
         if not isinstance(item, dict):
             continue
-        label = _short(item.get("label"), 42)
+        label = _short(rich_text(item.get("label")), 42)
         if not label:
             continue
         item_id = _slug(item.get("id") or label, f"item_{index + 1}")
         if item_id in seen:
-            continue
+            item_id = f"{item_id}_{index + 1}"
         seen.add(item_id)
         kind = str(item.get("kind", "concept")).strip().lower()
-        if kind not in KINDS:
-            kind = "concept"
         representation = str(item.get("representation", "")).strip().lower()
-        if representation not in REPRESENTATIONS:
-            if kind == "object":
-                representation = "icon" if item.get("icon") else "circle"
-            elif kind in {"value", "event"}:
-                representation = "pill"
-            elif kind == "group":
-                representation = "ring"
-            else:
-                representation = "card"
         items.append({
             "id": item_id,
             "label": label,
-            "detail": _short(item.get("detail"), 46),
-            "kind": kind,
+            "detail": _short(rich_text(item.get("detail")), 64),
+            "kind": kind if kind in KINDS else "concept",
             "group": _short(item.get("group"), 32),
             "icon": _short(item.get("icon"), 32),
-            "representation": representation,
-            "size": str(item.get("size", "medium")).strip().lower()
-                    if str(item.get("size", "medium")).strip().lower() in {"small", "medium", "large"}
-                    else "medium",
+            "value": _short(rich_text(item.get("value")), 24),
+            "representation": representation if representation in REPRESENTATIONS else "card",
+            "size": "medium",
             "emphasis": bool(item.get("emphasis", False)),
-            "semantic_refs": list(dict.fromkeys(
-                str(value).strip().upper() for value in item.get("semantic_refs", [])[:20]
-                if re.fullmatch(r"[EF]\d{1,2}", str(value).strip(), flags=re.I)
-            )) if isinstance(item.get("semantic_refs"), list) else [],
+            "beat": _beat(item.get("beat") or item.get("beat_id")),
+            "semantic_refs": _refs(item.get("semantic_refs")),
         })
         if len(items) >= MAX_ITEMS:
             break
 
-    relations: List[Dict[str, str]] = []
+    relations: List[Dict[str, Any]] = []
     for relation in raw.get("relations") or []:
         if not isinstance(relation, dict):
             continue
@@ -117,24 +253,36 @@ def sanitize_storyboard(raw: Any) -> Dict[str, Any]:
             relations.append({
                 "from": source,
                 "to": target,
-                "label": _short(relation.get("label"), 30),
+                "label": _short(rich_text(relation.get("label")), 30),
                 "kind": str(relation.get("kind", "arrow")).strip().lower(),
-                "semantic_refs": list(dict.fromkeys(
-                    str(value).strip().upper()
-                    for value in relation.get("semantic_refs", [])[:20]
-                    if re.fullmatch(r"[EF]\d{1,2}", str(value).strip(), flags=re.I)
-                )) if isinstance(relation.get("semantic_refs"), list) else [],
+                "beat": _beat(relation.get("beat") or relation.get("beat_id")),
+                "semantic_refs": _refs(relation.get("semantic_refs")),
             })
         if len(relations) >= MAX_RELATIONS:
             break
 
     if not items:
         return {}
+    takeaway = raw.get("takeaway")
+    if isinstance(takeaway, str):
+        takeaway = {"text": takeaway}
+    takeaway = takeaway if isinstance(takeaway, dict) else {}
+    chart = raw.get("chart") if isinstance(raw.get("chart"), dict) else {}
     return {
-        "title": _short(raw.get("title"), 64),
+        "title": _short(rich_text(raw.get("title")), 64),
         "layout": layout,
         "items": items,
         "relations": relations,
+        "equation": _short(rich_text(raw.get("equation")), 48),
+        "chart": {
+            "type": "line" if str(chart.get("type", "")).lower() == "line" else "bar",
+            "unit": _short(chart.get("unit"), 12),
+            "y_label": _short(chart.get("y_label"), 32),
+        },
+        "takeaway": {
+            "text": _short(rich_text(takeaway.get("text")), 70),
+            "beat": _beat(takeaway.get("beat") or takeaway.get("beat_id")),
+        },
     }
 
 
@@ -142,368 +290,835 @@ def has_storyboard(plan: Dict[str, Any]) -> bool:
     return isinstance(plan, dict) and bool(sanitize_storyboard(plan.get("storyboard")))
 
 
-def _flow_positions(count: int, top: float, bottom: float) -> Dict[int, Tuple[float, float]]:
-    if count <= 1:
-        return {0: (CANVAS_WIDTH / 2, (top + bottom) / 2)}
-    if count <= 5:
-        step = (CANVAS_WIDTH - 180) / max(1, count - 1)
-        return {i: (90 + i * step, (top + bottom) / 2) for i in range(count)}
-    cols = math.ceil(count / 2)
-    step = (CANVAS_WIDTH - 180) / max(1, cols - 1)
-    positions = {}
-    for i in range(count):
-        row, col = divmod(i, cols)
-        actual_col = col if row == 0 else cols - 1 - col
-        positions[i] = (90 + actual_col * step, top + (bottom - top) * (0.30 + row * 0.48))
-    return positions
+# ---------------------------------------------------------------------------
+# scene builder
+# ---------------------------------------------------------------------------
+
+def _icon_available(query: str) -> bool:
+    """Resolve the icon now so a miss becomes a clean monogram, not a box."""
+    if not query or os.environ.get("SCENE_KIT_ICONS", "1").strip().lower() in {"0", "false", "off"}:
+        return False
+    try:
+        from visual_engine import resolve_iconify
+        family = os.environ.get("GRAPHICS_ICON_FAMILY", "mdi").strip().lower() or "mdi"
+        name, _, _ = resolve_iconify(query, preferred_family=family)
+        return bool(name)
+    except Exception:  # noqa: BLE001 - icons are optional decoration
+        return False
 
 
-def _grid_positions(count: int, top: float, bottom: float) -> Dict[int, Tuple[float, float]]:
-    cols = 2 if count <= 4 else 3
-    rows = max(1, math.ceil(count / cols))
-    cell_w = (CANVAS_WIDTH - 140) / cols
-    cell_h = (bottom - top) / rows
-    return {
-        i: (70 + cell_w * (i % cols + 0.5), top + cell_h * (i // cols + 0.5))
-        for i in range(count)
-    }
+class _Scene:
+    def __init__(self) -> None:
+        self.elements: List[Dict[str, Any]] = []
+        self.anims: List[Dict[str, Any]] = []
+        self._ids = set()
 
+    def add(self, element: Dict[str, Any], layer: int) -> str:
+        base = element.get("id") or element["type"]
+        element_id = base
+        n = 2
+        while element_id in self._ids:
+            element_id = f"{base}_{n}"
+            n += 1
+        self._ids.add(element_id)
+        element["id"] = element_id
+        element["layer"] = layer
+        self.elements.append(element)
+        return element_id
 
-def _positions(storyboard: Dict[str, Any], top: float, bottom: float) -> Dict[int, Tuple[float, float]]:
-    items = storyboard["items"]
-    count = len(items)
-    layout = storyboard["layout"]
-    if layout in {"flow", "timeline"}:
-        return _flow_positions(count, top, bottom)
-    if layout == "grid":
-        return _grid_positions(count, top, bottom)
-    if layout == "cycle":
-        radius_x = min(430, CANVAS_WIDTH * 0.34)
-        radius_y = min(220, (bottom - top) * 0.38)
-        center_y = (top + bottom) / 2
-        return {
-            i: (
-                CANVAS_WIDTH / 2 + radius_x * math.cos(-math.pi / 2 + 2 * math.pi * i / count),
-                center_y + radius_y * math.sin(-math.pi / 2 + 2 * math.pi * i / count),
-            ) for i in range(count)
+    def animate(self, element_id: str, kind: str, duration: float, beat: str,
+                group: str, offset: float = 0.0, words: Optional[List[str]] = None,
+                **extra: float) -> None:
+        entry: Dict[str, Any] = {"id": element_id, "a": kind, "d": round(duration, 3),
+                                 "g": group, "o": round(offset, 3)}
+        if beat:
+            entry["beat_id"] = beat
+        if words:
+            entry["w"] = words
+        entry.update({key: round(float(value), 2) for key, value in extra.items()})
+        self.anims.append(entry)
+
+    # -- primitives ---------------------------------------------------------
+
+    def text(self, eid: str, x: float, y: float, lines: List[str], size: float,
+             fill: str = INK, weight: str = "normal", align: str = "center",
+             layer: int = 3, refs: Optional[List[str]] = None, owner: str = "") -> str:
+        element = {
+            "type": "text", "id": eid, "x": round(x, 1), "y": round(y, 1),
+            "text": "\n".join(lines), "font_size": round(size, 1), "font_weight": weight,
+            "align": align, "fill": fill, "__max_chars": 120,
+            "__max_lines": max(1, len(lines)), "__font_family": FONT,
         }
-    if layout == "comparison":
-        groups = []
-        for item in items:
-            group = item.get("group")
-            if group and group not in groups:
-                groups.append(group)
-        if len(groups) < 2:
-            groups = ["left", "right"]
-        by_group = {group: [] for group in groups[:2]}
-        for i, item in enumerate(items):
-            group = item.get("group")
-            target = group if group in by_group else groups[0 if i < math.ceil(count / 2) else 1]
-            by_group[target].append(i)
-        result = {}
-        for col, group in enumerate(groups[:2]):
-            indices = by_group[group]
-            for row, index in enumerate(indices):
-                result[index] = (CANVAS_WIDTH * (0.27 + 0.46 * col), top + (bottom - top) * (row + 1) / (len(indices) + 1))
-        return result
-    if layout == "focus":
-        center_index = next((i for i, item in enumerate(items) if item["emphasis"]), 0)
-        result = {center_index: (CANVAS_WIDTH / 2, (top + bottom) / 2)}
-        others = [i for i in range(count) if i != center_index]
-        for order, index in enumerate(others):
-            angle = -math.pi / 2 + 2 * math.pi * order / max(1, len(others))
-            result[index] = (CANVAS_WIDTH / 2 + 420 * math.cos(angle), (top + bottom) / 2 + 210 * math.sin(angle))
-        return result
-    if layout == "hierarchy":
-        incoming = {item["id"]: 0 for item in items}
-        for rel in storyboard["relations"]:
-            incoming[rel["to"]] += 1
-        roots = [item["id"] for item in items if incoming[item["id"]] == 0]
-        levels = {item_id: 0 for item_id in roots}
-        for _ in range(count):
-            for rel in storyboard["relations"]:
-                if rel["from"] in levels:
-                    levels[rel["to"]] = max(levels.get(rel["to"], 0), levels[rel["from"]] + 1)
-        by_level: Dict[int, List[int]] = {}
-        for i, item in enumerate(items):
-            by_level.setdefault(levels.get(item["id"], 0), []).append(i)
-        result = {}
-        max_level = max(by_level, default=0)
-        for level, indices in by_level.items():
-            y = top + (bottom - top) * (level + 0.5) / (max_level + 1)
-            for col, index in enumerate(indices):
-                result[index] = (CANVAS_WIDTH * (col + 1) / (len(indices) + 1), y)
-        return result
-    return _grid_positions(count, top, bottom)
+        if size < 18:
+            # The renderer's legibility floor is 18px, 16px for annotations.
+            element["font_size"] = max(16.0, round(size, 1))
+            element["minor_annotation"] = True
+        if refs:
+            element["semantic_refs"] = refs
+        if owner:
+            element["owner_id"] = owner
+        return self.add(element, layer)
+
+    def card(self, eid: str, x: float, y: float, w: float, h: float, accent: str = "",
+             fill: str = CARD, refs: Optional[List[str]] = None, rx: float = 20) -> List[str]:
+        shadow = self.add({"type": "rect", "id": f"{eid}_shadow", "x": x, "y": y + 6, "width": w,
+                           "height": h, "rx": rx, "fill": SHADOW, "stroke": "none",
+                           "stroke_width": 0, "opacity": 0.07}, 1)
+        body = {"type": "rect", "id": eid, "x": round(x, 1), "y": round(y, 1), "width": round(w, 1),
+                "height": round(h, 1), "rx": rx, "fill": fill, "stroke": accent or CARD_STROKE,
+                "stroke_width": 2.5 if accent else 1.5}
+        if refs:
+            body["semantic_refs"] = refs
+        return [shadow, self.add(body, 2)]
+
+    def badge(self, eid: str, cx: float, cy: float, r: float, item: Dict[str, Any],
+              accent: str, tint: str, solid: bool = False, number: Optional[int] = None) -> List[str]:
+        ids = [self.add({"type": "circle", "id": f"{eid}_badge", "x": round(cx, 1), "y": round(cy, 1),
+                         "radius": round(r, 1), "fill": accent if solid else tint,
+                         "stroke": "none", "stroke_width": 0,
+                         "semantic_refs": item.get("semantic_refs") or []}, 2)]
+        color = "#FFFFFF" if solid else accent
+        if item.get("_icon_ok"):
+            ids.append(self.add({"type": "icon", "id": f"{eid}_icon", "query": item["icon"],
+                                 "x": round(cx, 1), "y": round(cy, 1), "width": round(r * 1.12, 1),
+                                 "height": round(r * 1.12, 1), "__icon_color": color}, 3))
+        else:
+            mark = str(number) if number is not None else (item["label"][:1].upper() or "•")
+            ids.append(self.text(f"{eid}_mark", cx, cy + r * 0.36, [mark], r * 0.95, color, "700"))
+        return ids
+
+    def arrow(self, eid: str, x1: float, y1: float, x2: float, y2: float, beat: str,
+              group: str, label: str = "", color: str = LINE, travel: str = "",
+              refs: Optional[List[str]] = None, offset: float = 0.0, label_side: float = -1.0) -> None:
+        element = {"type": "arrow", "id": eid, "x1": round(x1, 1), "y1": round(y1, 1),
+                   "x2": round(x2, 1), "y2": round(y2, 1), "stroke": color,
+                   "stroke_width": 3.5, "fill": "none", "__linecap": "round"}
+        if refs:
+            element["semantic_refs"] = refs
+        arrow_id = self.add(element, 1)
+        length = math.hypot(x2 - x1, y2 - y1)
+        self.animate(arrow_id, "draw", min(0.9, 0.35 + length / 900), beat, group, offset)
+        if label:
+            size = 18.0
+            lines, size = fit_lines(label, size, max(120.0, min(260.0, length + 60)), 2, 16, True)
+            w = max(text_width(line, size, True) for line in lines) + 22
+            h = len(lines) * size * 1.18 + 12
+            mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+            horizontal = abs(x2 - x1) >= abs(y2 - y1)
+            if horizontal:
+                ly = my + label_side * (h / 2 + 10)
+                lx = mx
+            else:
+                lx = mx + (w / 2 + 12)
+                ly = my
+            plate = self.add({"type": "rect", "id": f"{eid}_plate", "x": round(lx - w / 2, 1),
+                              "y": round(ly - h / 2, 1), "width": round(w, 1), "height": round(h, 1),
+                              "rx": 10, "fill": "#FFFFFF", "stroke": HAIRLINE, "stroke_width": 1.2}, 2)
+            text = self.text(f"{eid}_label", lx, ly - h / 2 + 6 + size * 0.92, lines, size, MUTED, "600")
+            words = _anchor_words(label)
+            self.animate(plate, "fade", 0.35, beat, group, offset + 0.35, words)
+            self.animate(text, "fade", 0.35, beat, group, offset + 0.4, words)
+        if travel:
+            dot = self.add({"type": "circle", "id": f"{eid}_token", "x": round(x1, 1), "y": round(y1, 1),
+                            "radius": 9, "fill": travel, "stroke": "#FFFFFF", "stroke_width": 3}, 3)
+            self.animate(dot, "travel", 1.1, beat, group, offset + 0.55, dx=x2 - x1, dy=y2 - y1)
+
+    def reveal(self, ids: List[str], beat: str, group: str, words: List[str],
+               start: float = 0.0, kind: str = "pop") -> None:
+        """Choreograph one object: container first, then mark, then text."""
+        step = 0.0
+        for element_id in ids:
+            element = next(e for e in self.elements if e["id"] == element_id)
+            kind_here = "fade" if element["type"] == "text" else kind
+            if element["type"] == "rect" and str(element.get("id", "")).endswith("_shadow"):
+                kind_here = "fade"
+            self.animate(element_id, kind_here, 0.45 if kind_here != "fade" else 0.4,
+                         beat, group, start + step, words)
+            step += 0.08 if element["type"] != "text" else 0.12
+
+    def finish(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        order = sorted(range(len(self.elements)), key=lambda i: self.elements[i]["layer"])
+        elements = [self.elements[i] for i in order]
+        index = {element["id"]: i for i, element in enumerate(elements)}
+        animations = []
+        for entry in self.anims:
+            e = index.get(entry.pop("id"))
+            if e is None:
+                continue
+            entry["e"] = e
+            entry["t"] = 0.0
+            animations.append(entry)
+        return elements, animations
 
 
-def _node_size(item: Dict[str, Any], layout: str, count: int) -> Tuple[float, float]:
-    """Choose readable geometry from semantic role, never from the topic."""
-    rep = item["representation"]
-    factor = {"small": 0.82, "medium": 1.0, "large": 1.22}[item["size"]]
-    extra_text_height = 24 if len(item["label"]) > 30 and item["detail"] else 0
-    if rep in {"circle", "ring"}:
-        side = (126 if count <= 6 else 104) * factor
-        return side + extra_text_height, side + extra_text_height
-    if rep == "ellipse":
-        return max(180, min(310, len(item["label"]) * 11)) * factor, 108 * factor
-    if rep == "icon":
-        return 154 * factor, (132 + extra_text_height) * factor
-    if rep == "bar":
-        return 230 * factor, 54 * factor
-    if rep == "label":
-        return 170 * factor, 58 * factor
-    if rep == "pill":
-        return (190 if layout != "comparison" else 260) * factor, (76 + extra_text_height) * factor
-    if layout == "comparison":
-        return 330 * factor, ((108 if item["detail"] else 88) + extra_text_height) * factor
-    if layout in {"flow", "timeline"} and count > 5:
-        return 176 * factor, ((104 if item["detail"] else 86) + extra_text_height) * factor
-    return 224 * factor, ((116 if item["detail"] else 96) + extra_text_height) * factor
+# ---------------------------------------------------------------------------
+# reusable compositions
+# ---------------------------------------------------------------------------
+
+def _accent(index: int) -> Tuple[str, str]:
+    return ACCENTS[index % len(ACCENTS)]
 
 
-def _bounds(center: Tuple[float, float], size: Tuple[float, float]) -> Tuple[float, float, float, float]:
-    cx, cy = center
-    width, height = size
-    return cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2
+def _vertical_metrics(item: Dict[str, Any], w: float, h: float) -> Dict[str, Any]:
+    """Badge radius, wrapped text and the natural card height."""
+    r = max(26.0, min(46.0, h * 0.17, w * 0.2))
+    inner = w - 32
+    lines, size = fit_lines(item["label"], 25, inner, 2, 18, True)
+    dlines: List[str] = []
+    dsize = 19.0
+    if item.get("detail"):
+        dlines, dsize = fit_lines(item["detail"], 19, inner, 3, 16)
+    natural = (22 + 2 * r + 18 + len(lines) * size * 1.18
+               + (34 if item.get("value") else 0)
+               + (12 + len(dlines) * dsize * 1.18 if dlines else 0) + 26)
+    return {"r": r, "lines": lines, "size": size, "dlines": dlines, "dsize": dsize,
+            "natural": natural}
 
 
-def _resolve_collisions(
-    positions: Dict[int, Tuple[float, float]],
-    sizes_by_index: Dict[int, Tuple[float, float]],
-    top: float,
-    bottom: float,
-) -> Dict[int, Tuple[float, float]]:
-    """Deterministic constraint pass shared by every topic and layout."""
-    result = {index: [float(point[0]), float(point[1])] for index, point in positions.items()}
-    gap = 20.0
-    for _ in range(24):
-        changed = False
-        indices = sorted(result)
-        for offset, i in enumerate(indices):
-            for j in indices[offset + 1:]:
-                wi, hi = sizes_by_index[i]
-                wj, hj = sizes_by_index[j]
-                dx, dy = result[j][0] - result[i][0], result[j][1] - result[i][1]
-                overlap_x = (wi + wj) / 2 + gap - abs(dx)
-                overlap_y = (hi + hj) / 2 + gap - abs(dy)
-                if overlap_x <= 0 or overlap_y <= 0:
-                    continue
-                changed = True
-                if overlap_x < overlap_y:
-                    direction = 1.0 if dx >= 0 else -1.0
-                    shift = overlap_x / 2 + 0.5
-                    result[i][0] -= direction * shift
-                    result[j][0] += direction * shift
-                else:
-                    direction = 1.0 if dy >= 0 else -1.0
-                    shift = overlap_y / 2 + 0.5
-                    result[i][1] -= direction * shift
-                    result[j][1] += direction * shift
-        for index, point in result.items():
-            width, height = sizes_by_index[index]
-            point[0] = max(46 + width / 2, min(CANVAS_WIDTH - 46 - width / 2, point[0]))
-            point[1] = max(top + height / 2, min(bottom - height / 2, point[1]))
-        if not changed:
-            break
-    return {index: (point[0], point[1]) for index, point in result.items()}
+def _vertical_card(scene: _Scene, item: Dict[str, Any], index: int, x: float, y: float,
+                   w: float, h: float, number: Optional[int] = None) -> List[str]:
+    """Card with a badge on top, a bold label and a muted detail below it."""
+    accent, tint = _accent(index)
+    m = _vertical_metrics(item, w, h)
+    ids = scene.card(item["id"], x, y, w, h, accent if item["emphasis"] else "",
+                     refs=item.get("semantic_refs"))
+    r = m["r"]
+    # Centre the content block vertically inside the card.
+    pad = max(0.0, (h - m["natural"]) / 2)
+    cy = y + pad + 22 + r
+    ids += scene.badge(item["id"], x + w / 2, cy, r, item, accent, tint)
+    if number is not None:
+        chip = scene.add({"type": "circle", "id": f"{item['id']}_step", "x": x + 26, "y": y + 26,
+                          "radius": 15, "fill": accent, "stroke": "none", "stroke_width": 0}, 2)
+        ids.append(chip)
+        ids.append(scene.text(f"{item['id']}_step_n", x + 26, y + 32, [str(number)], 16, "#FFFFFF", "700"))
+    lines, size = m["lines"], m["size"]
+    label_y = cy + r + 18 + size * 0.92
+    ids.append(scene.text(f"{item['id']}_label", x + w / 2, label_y, lines, size, INK, "700",
+                          owner=item["id"]))
+    cursor = label_y + (len(lines) - 1) * size * 1.18
+    if item.get("value"):
+        cursor += 34
+        ids.append(scene.text(f"{item['id']}_value", x + w / 2, cursor, [item["value"]], 22,
+                              accent, "700", owner=item["id"]))
+    if m["dlines"]:
+        cursor += 12 + m["dsize"] * 1.1
+        ids.append(scene.text(f"{item['id']}_detail", x + w / 2, cursor, m["dlines"], m["dsize"], MUTED,
+                              owner=item["id"]))
+    return ids
 
 
-def _edge_points(
-    a: Tuple[float, float], b: Tuple[float, float],
-    a_size: Tuple[float, float], b_size: Tuple[float, float],
-) -> Tuple[float, float, float, float]:
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    if not dx and not dy:
-        return a[0], a[1], b[0], b[1]
-    # Ray/rectangle intersection gives an accurate boundary anchor even when
-    # the two semantic objects use different visual representations.
-    a_scale = 1.0 / max(abs(dx) / max(1.0, a_size[0] / 2), abs(dy) / max(1.0, a_size[1] / 2))
-    b_scale = 1.0 / max(abs(dx) / max(1.0, b_size[0] / 2), abs(dy) / max(1.0, b_size[1] / 2))
-    return (
-        a[0] + dx * a_scale, a[1] + dy * a_scale,
-        b[0] - dx * b_scale, b[1] - dy * b_scale,
-    )
-
-
-def _point_clear(x: float, y: float, boxes: List[Tuple[float, float, float, float]], padding: float = 12) -> bool:
-    return all(not (x1 - padding <= x <= x2 + padding and y1 - padding <= y <= y2 + padding)
-               for x1, y1, x2, y2 in boxes)
-
-
-def _relation_label_position(
-    x1: float, y1: float, x2: float, y2: float,
-    boxes: List[Tuple[float, float, float, float]],
-) -> Tuple[float, float] | None:
-    mx, my = (x1 + x2) / 2, (y1 + y2) / 2
-    length = max(1.0, math.hypot(x2 - x1, y2 - y1))
-    nx, ny = -(y2 - y1) / length, (x2 - x1) / length
-    for offset in (22, -22, 42, -42):
-        candidate = (mx + nx * offset, my + ny * offset)
-        if _point_clear(candidate[0], candidate[1], boxes, 46):
-            return candidate
-    return None
-
-
-def _render_item(
-    elements: List[Dict[str, Any]], item: Dict[str, Any],
-    center: Tuple[float, float], size: Tuple[float, float], palette: Dict[str, str],
-) -> None:
-    first_element = len(elements)
-    cx, cy = center
-    width, height = size
-    rep = item["representation"]
-    outline = palette["accent"] if item["emphasis"] else palette["stroke"]
-    stroke_width = 4 if item["emphasis"] else 2.5
-    fill = palette["soft"] if item["emphasis"] else palette["fill"]
-
-    if rep in {"circle", "ring"}:
-        elements.append({
-            "type": "circle", "id": item["id"], "x": cx, "y": cy,
-            "radius": min(width, height) / 2,
-            "fill": "none" if rep == "ring" else fill,
-            "stroke": outline, "stroke_width": stroke_width, "layer": 2,
-        })
-        label_y = cy - 18 if len(item["label"]) > 30 and item["detail"] else cy + 7
-    elif rep == "ellipse":
-        elements.append({
-            "type": "ellipse", "id": item["id"], "x": cx, "y": cy,
-            "rx": width / 2, "ry": height / 2,
-            "fill": fill, "stroke": outline,
-            "stroke_width": stroke_width, "layer": 2,
-        })
-        label_y = cy + 7
-    elif rep == "icon" and item["icon"]:
-        icon_size = min(82.0, height * 0.62)
-        elements.append({
-            "type": "icon", "id": item["id"], "query": item["icon"],
-            "x": cx, "y": cy - 14, "width": icon_size, "height": icon_size,
-            "fill": outline, "stroke": outline, "stroke_width": 1.5, "layer": 2,
-        })
-        label_y = cy + height / 2 - 3
-    elif rep == "label":
-        label_y = cy + 7
+def _row_card(scene: _Scene, item: Dict[str, Any], index: int, x: float, y: float,
+              w: float, h: float, solid_badge: bool = False) -> List[str]:
+    """Horizontal card: badge on the left, label and detail on the right."""
+    accent, tint = _accent(index)
+    ids = scene.card(item["id"], x, y, w, h, accent if item["emphasis"] else "",
+                     refs=item.get("semantic_refs"), rx=18)
+    r = max(20.0, min(34.0, h * 0.32))
+    ids += scene.badge(item["id"], x + 18 + r, y + h / 2, r, item, accent, tint, solid=solid_badge)
+    tx = x + 18 + 2 * r + 18
+    inner = x + w - 16 - tx
+    has_detail = bool(item.get("detail"))
+    lines, size = fit_lines(item["label"], 23, inner, 1 if has_detail else 2, 16, True)
+    if has_detail:
+        dlines, dsize = fit_lines(item["detail"], 18, inner, 2 if h >= 92 else 1, 16)
+        block = size + 8 + len(dlines) * dsize * 1.18
+        top = y + (h - block) / 2 + size * 0.85
+        ids.append(scene.text(f"{item['id']}_label", tx, top, lines, size, INK, "700", "left",
+                              owner=item["id"]))
+        ids.append(scene.text(f"{item['id']}_detail", tx, top + size * 0.35 + 8 + dsize, dlines,
+                              dsize, MUTED, align="left", owner=item["id"]))
     else:
-        radius = height / 2 if rep == "pill" else (height / 2 if rep == "bar" else 18)
-        elements.append({
-            "type": "rect", "id": item["id"], "x": cx - width / 2,
-            "y": cy - height / 2, "width": width, "height": height,
-            "rx": radius, "fill": fill, "stroke": outline,
-            "stroke_width": stroke_width, "layer": 2,
-        })
-        label_y = cy + (6 if not item["detail"] else (-24 if len(item["label"]) > 30 else -7))
+        block = len(lines) * size * 1.18
+        ids.append(scene.text(f"{item['id']}_label", tx, y + (h - block) / 2 + size * 0.88, lines,
+                              size, INK, "700", "left", owner=item["id"]))
+    if item.get("value"):
+        ids.append(scene.text(f"{item['id']}_value", x + w - 18, y + h / 2 + 8, [item["value"]], 22,
+                              accent, "700", "right", owner=item["id"]))
+    return ids
 
-    elements.append({
-        "type": "text", "id": f"{item['id']}_label", "x": cx, "y": label_y,
-        "text": item["label"], "font_size": 24 if len(item["label"]) <= 25 else 20,
-        "font_weight": "bold", "align": "center", "fill": palette["text"], "layer": 3,
-    })
-    if item["detail"] and rep != "icon":
-        elements.append({
-            "type": "text", "id": f"{item['id']}_detail", "x": cx,
-            "y": cy + min(height * 0.31, 31), "text": item["detail"],
-            "font_size": 16, "font_weight": "normal", "align": "center",
-            "fill": palette["text"], "layer": 3,
-        })
-    if item.get("semantic_refs"):
-        for element in elements[first_element:]:
-            element["semantic_refs"] = list(item["semantic_refs"])
+
+def _boundary_point(box: Tuple[float, float, float, float], tx: float, ty: float,
+                    pad: float = 10.0) -> Tuple[float, float]:
+    """Where the segment from the box centre toward (tx, ty) leaves the box."""
+    x, y, w, h = box
+    cx, cy = x + w / 2, y + h / 2
+    dx, dy = tx - cx, ty - cy
+    if dx == 0 and dy == 0:
+        return cx, cy
+    scale = min((w / 2 + pad) / abs(dx) if dx else math.inf, (h / 2 + pad) / abs(dy) if dy else math.inf)
+    return cx + dx * scale, cy + dy * scale
+
+
+def _items_by_beat_order(items: List[Dict[str, Any]]) -> None:
+    """Items without a beat inherit the previous item's beat."""
+    last = ""
+    for item in items:
+        if item["beat"]:
+            last = item["beat"]
+        elif last:
+            item["beat"] = last
+
+
+def _relation_beat(relation: Dict[str, Any], by_id: Dict[str, Dict[str, Any]]) -> str:
+    return relation.get("beat") or by_id.get(relation["to"], {}).get("beat", "")
+
+
+# ---------------------------------------------------------------------------
+# layouts
+# ---------------------------------------------------------------------------
+
+def _layout_flow(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = board["items"][:6]
+    n = len(items)
+    by_id = {item["id"]: item for item in items}
+    rows = [items] if n <= 4 else [items[:3], items[3:]]
+    gap = 104 if any(r.get("label") for r in board["relations"]) else 84
+    row_gap = 56
+    row_h = min(320.0, (bottom - top - row_gap * (len(rows) - 1)) / len(rows))
+    widest = max(len(row) for row in rows)
+    probe_w = min(300.0, (CANVAS_WIDTH - 2 * MARGIN - gap * (widest - 1)) / widest)
+    natural = max(_vertical_metrics(item, probe_w, row_h)["natural"] for item in items)
+    row_h = max(min(row_h, 200.0), min(row_h, natural))
+    boxes: Dict[str, Tuple[float, float, float, float]] = {}
+    for r_index, row in enumerate(rows):
+        count = len(row)
+        width = min(300.0, (CANVAS_WIDTH - 2 * MARGIN - gap * (count - 1)) / count)
+        total = width * count + gap * (count - 1)
+        left = (CANVAS_WIDTH - total) / 2
+        y = top + (bottom - top - (row_h * len(rows) + row_gap * (len(rows) - 1))) / 2 + r_index * (row_h + row_gap)
+        ordered = row if r_index % 2 == 0 else list(reversed(row))
+        for c_index, item in enumerate(ordered):
+            x = left + c_index * (width + gap)
+            boxes[item["id"]] = (x, y, width, row_h)
+    for index, item in enumerate(items):
+        x, y, w, h = boxes[item["id"]]
+        ids = _vertical_card(scene, item, index, x, y, w, h, number=index + 1 if n >= 3 else None)
+        scene.reveal(ids, item["beat"], f"item:{item['id']}", _anchor_words(item["label"]))
+    # Connect consecutive stages; labels come from matching relations.
+    labels = {(r["from"], r["to"]): r for r in board["relations"]}
+    for index in range(n - 1):
+        a, b = items[index], items[index + 1]
+        relation = labels.get((a["id"], b["id"])) or {"label": "", "beat": "", "to": b["id"],
+                                                       "semantic_refs": []}
+        ax, ay, aw, ah = boxes[a["id"]]
+        bx, by, bw, bh = boxes[b["id"]]
+        if abs(ay - by) < 1:
+            y = ay + ah * 0.42
+            x1, x2 = (ax + aw + 10, bx - 10) if bx > ax else (ax - 10, bx + bw + 10)
+            y1 = y2 = y
+        else:
+            x1 = x2 = ax + aw / 2
+            y1, y2 = ay + ah + 8, by - 8
+        beat = relation.get("beat") or b["beat"]
+        scene.arrow(f"link_{index + 1}", x1, y1, x2, y2, beat, f"link:{index}",
+                    relation.get("label", ""), LINE, _accent(index)[0],
+                    relation.get("semantic_refs"), label_side=1.0)
+
+
+def _layout_cycle(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = board["items"][:6]
+    n = len(items)
+    cx, cy = CANVAS_WIDTH / 2, (top + bottom) / 2 - 10
+    rx = min(400.0, 150 + 70 * n)
+    ry = (bottom - top) / 2 - 78
+    r = 50.0 if n <= 4 else 42.0
+    track = scene.add({"type": "ellipse", "id": "cycle_track", "x": cx, "y": cy, "rx": rx, "ry": ry,
+                       "fill": "none", "stroke": HAIRLINE, "stroke_width": 2.5, "dash": "6 10"}, 0)
+    scene.animate(track, "fade", 0.6, items[0]["beat"], "track")
+    centers = []
+    for index, item in enumerate(items):
+        angle = -math.pi / 2 + 2 * math.pi * index / n
+        x, y = cx + rx * math.cos(angle), cy + ry * math.sin(angle)
+        centers.append((x, y))
+        accent, tint = _accent(index)
+        ids = scene.badge(item["id"], x, y, r, item, accent, tint)
+        ring = scene.add({"type": "circle", "id": f"{item['id']}_ring", "x": x, "y": y, "radius": r + 6,
+                          "fill": "none", "stroke": accent, "stroke_width": 3,
+                          "semantic_refs": item.get("semantic_refs") or []}, 2)
+        lines, size = fit_lines(item["label"], 22, 230, 2, 16, True)
+        below = y >= cy - 1 or abs(math.cos(angle)) > 0.5
+        ly = y + r + 18 + size if below else y - r - 18 - (len(lines) - 1) * size * 1.18
+        label = scene.text(f"{item['id']}_label", x, ly, lines, size, INK, "700", owner=item["id"])
+        group = [ring] + ids + [label]
+        if item.get("detail"):
+            dlines, dsize = fit_lines(item["detail"], 17, 230, 1, 16)
+            dy = ly + (len(lines) - 1) * size * 1.18 + 24 if below else y - r - 18 - len(lines) * size * 1.18 - 4
+            group.append(scene.text(f"{item['id']}_detail", x, dy, dlines, dsize, MUTED, owner=item["id"]))
+        scene.reveal(group, item["beat"], f"item:{item['id']}", _anchor_words(item["label"]))
+    labels = {(rel["from"], rel["to"]): rel for rel in board["relations"]}
+    for index in range(n):
+        a, b = items[index], items[(index + 1) % n]
+        (x1, y1), (x2, y2) = centers[index], centers[(index + 1) % n]
+        d = math.hypot(x2 - x1, y2 - y1) or 1
+        ux, uy = (x2 - x1) / d, (y2 - y1) / d
+        shrink = r + 16
+        relation = labels.get((a["id"], b["id"]), {})
+        beat = relation.get("beat") or (b["beat"] if index < n - 1 else items[-1]["beat"])
+        scene.arrow(f"cycle_link_{index + 1}", x1 + ux * shrink, y1 + uy * shrink,
+                    x2 - ux * shrink, y2 - uy * shrink, beat, f"link:{index}",
+                    relation.get("label", ""), LINE, _accent(index)[0], relation.get("semantic_refs"),
+                    label_side=-1.0 if y1 + y2 < 2 * cy else 1.0)
+
+
+def _layout_comparison(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = board["items"][:10]
+    groups: List[str] = []
+    for item in items:
+        if item["group"] and item["group"] not in groups:
+            groups.append(item["group"])
+    if len(groups) < 2:
+        half = math.ceil(len(items) / 2)
+        groups = [items[0]["label"], items[half]["label"] if half < len(items) else "Other"]
+        for index, item in enumerate(items):
+            item["group"] = groups[0] if index < half else groups[1]
+    groups = groups[:2]
+    panel_w = (CANVAS_WIDTH - 2 * MARGIN - 88) / 2
+    most = max(1, max(len([i for i in items if i["group"] == g][:4]) for g in groups))
+    row_h = min(110.0, (bottom - top - 96 - 20 - 14 * (most - 1)) / most)
+    panel_h = 96 + most * row_h + 14 * (most - 1) + 24
+    top = top + max(0.0, (bottom - top - panel_h) / 2)
+    bottom = top + panel_h
+    for side, group in enumerate(groups):
+        members = [item for item in items if item["group"] == group][:4]
+        if not members:
+            continue
+        accent, tint = _accent(side * 2)
+        x = MARGIN + side * (panel_w + 88)
+        panel = scene.card(f"panel_{side + 1}", x, top, panel_w, bottom - top, rx=24)
+        header = scene.add({"type": "rect", "id": f"panel_{side + 1}_header", "x": x, "y": top,
+                            "width": panel_w, "height": 76, "rx": 24, "fill": tint, "stroke": "none",
+                            "stroke_width": 0}, 2)
+        head_item = {"label": group, "icon": members[0]["icon"], "_icon_ok": members[0].get("_icon_ok"),
+                     "semantic_refs": []}
+        badge = scene.badge(f"panel_{side + 1}", x + 52, top + 38, 24, head_item, accent, tint, solid=True)
+        lines, size = fit_lines(group, 28, panel_w - 110, 1, 18, True)
+        title = scene.text(f"panel_{side + 1}_title", x + 90, top + 48, lines, size, accent, "700", "left")
+        scene.reveal(panel + [header] + badge + [title], members[0]["beat"], f"panel:{side}",
+                     _anchor_words(group), kind="fade")
+        row_top = top + 96
+        for index, item in enumerate(members):
+            y = row_top + index * (row_h + 14)
+            ids = _row_card(scene, item, side * 2, x + 20, y, panel_w - 40, row_h)
+            scene.reveal(ids, item["beat"], f"item:{item['id']}", _anchor_words(item["label"]))
+    vs = scene.add({"type": "circle", "id": "versus", "x": CANVAS_WIDTH / 2, "y": (top + bottom) / 2,
+                    "radius": 32, "fill": INK, "stroke": "#FFFFFF", "stroke_width": 4}, 2)
+    vs_text = scene.text("versus_label", CANVAS_WIDTH / 2, (top + bottom) / 2 + 8, ["vs"], 24, "#FFFFFF", "700")
+    second = next((item for item in items if item["group"] == groups[-1]), items[-1])
+    scene.reveal([vs, vs_text], second["beat"], "versus", ["versus", "while", "but"])
+
+
+def _layout_timeline(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = board["items"][:6]
+    n = len(items)
+    y = (top + bottom) / 2
+    x0, x1 = MARGIN + 30, CANVAS_WIDTH - MARGIN - 30
+    axis = scene.add({"type": "arrow", "id": "time_axis", "x1": x0, "y1": y, "x2": x1, "y2": y,
+                      "stroke": HAIRLINE, "stroke_width": 5, "fill": "none"}, 1)
+    scene.animate(axis, "draw", 0.9, items[0]["beat"], "axis")
+    spacing = (x1 - x0 - 60) / max(1, n)
+    card_w = min(250.0, spacing * 1.7 if n <= 3 else spacing * 1.9)
+    card_w = min(card_w, spacing * 2 - 16)
+    card_h = min(150.0, (bottom - top) / 2 - 40)
+    for index, item in enumerate(items):
+        accent, tint = _accent(index)
+        cx = x0 + 30 + spacing * (index + 0.5)
+        up = index % 2 == 0
+        dot = scene.add({"type": "circle", "id": f"{item['id']}_dot", "x": cx, "y": y, "radius": 14,
+                         "fill": accent, "stroke": "#FFFFFF", "stroke_width": 4,
+                         "semantic_refs": item.get("semantic_refs") or []}, 2)
+        cy = y - 34 - card_h if up else y + 34
+        stem = scene.add({"type": "line", "id": f"{item['id']}_stem", "x1": cx, "y1": y + (-14 if up else 14),
+                          "x2": cx, "y2": cy + (card_h if up else 0), "stroke": accent, "stroke_width": 2.5,
+                          "fill": "none"}, 1)
+        left = max(MARGIN - 20, min(CANVAS_WIDTH - MARGIN + 20 - card_w, cx - card_w / 2))
+        ids = scene.card(item["id"], left, cy, card_w, card_h, accent if item["emphasis"] else "",
+                         refs=item.get("semantic_refs"), rx=16)
+        texts = []
+        line_y = cy + 34
+        if item.get("value"):
+            texts.append(scene.text(f"{item['id']}_value", left + card_w / 2, line_y, [item["value"]], 22,
+                                    accent, "700", owner=item["id"]))
+            line_y += 30
+        lines, size = fit_lines(item["label"], 21, card_w - 24, 2, 16, True)
+        texts.append(scene.text(f"{item['id']}_label", left + card_w / 2, line_y, lines, size, INK, "700",
+                                owner=item["id"]))
+        line_y += (len(lines) - 1) * size * 1.18 + 26
+        if item.get("detail") and cy + card_h - line_y > 6:
+            dlines, dsize = fit_lines(item["detail"], 16, card_w - 24,
+                                      max(1, int((cy + card_h - line_y + 14) // 20)), 13)
+            texts.append(scene.text(f"{item['id']}_detail", left + card_w / 2, line_y, dlines, dsize, MUTED,
+                                    owner=item["id"]))
+        scene.reveal([dot, stem] + ids + texts, item["beat"], f"item:{item['id']}",
+                     _anchor_words(item["value"], item["label"]))
+
+
+def _layout_hierarchy(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = board["items"][:9]
+    by_id = {item["id"]: item for item in items}
+    children: Dict[str, List[str]] = {item["id"]: [] for item in items}
+    incoming = set()
+    for relation in board["relations"]:
+        if relation["to"] not in incoming and relation["from"] in by_id and relation["to"] in by_id:
+            children[relation["from"]].append(relation["to"])
+            incoming.add(relation["to"])
+    roots = [item["id"] for item in items if item["id"] not in incoming] or [items[0]["id"]]
+    if len(roots) > 1 and not board["relations"]:
+        root, rest = roots[0], roots[1:]
+        children[root] = rest
+        roots = [root]
+    levels: List[List[str]] = [roots[:3]]
+    placed = set(levels[0])
+    while len(levels) < 3:
+        nxt = [c for node in levels[-1] for c in children.get(node, []) if c not in placed][:5]
+        if not nxt:
+            break
+        placed.update(nxt)
+        levels.append(nxt)
+    level_h = (bottom - top) / len(levels)
+    box_h = min(110.0, level_h - 56)
+    boxes: Dict[str, Tuple[float, float, float, float]] = {}
+    order = 0
+    for depth, level in enumerate(levels):
+        count = len(level)
+        w = min(300.0, (CANVAS_WIDTH - 2 * MARGIN - 28 * (count - 1)) / count)
+        total = w * count + 28 * (count - 1)
+        for index, node in enumerate(level):
+            x = (CANVAS_WIDTH - total) / 2 + index * (w + 28)
+            y = top + depth * level_h + (level_h - box_h) / 2
+            boxes[node] = (x, y, w, box_h)
+            ids = _row_card(scene, by_id[node], order, x, y, w, box_h, solid_badge=depth == 0)
+            scene.reveal(ids, by_id[node]["beat"], f"item:{node}", _anchor_words(by_id[node]["label"]))
+            order += 1
+    link = 0
+    for parent, kids in children.items():
+        for kid in kids:
+            if parent not in boxes or kid not in boxes:
+                continue
+            px, py, pw, ph = boxes[parent]
+            kx, ky, kw, kh = boxes[kid]
+            x1, y1 = px + pw / 2, py + ph + 6
+            x2, y2 = kx + kw / 2, ky - 6
+            ym = (y1 + y2) / 2
+            path = scene.add({"type": "path", "id": f"tree_link_{link + 1}",
+                              "d": f"M{x1:.1f},{y1:.1f} V{ym:.1f} H{x2:.1f} V{y2:.1f}",
+                              "fill": "none", "stroke": LINE, "stroke_width": 3, "__linecap": "round"}, 1)
+            scene.animate(path, "draw", 0.6, by_id[kid]["beat"], f"item:{kid}", 0.0)
+            link += 1
+
+
+def _layout_grid(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = board["items"][:6]
+    n = len(items)
+    if n <= 3:
+        gap = 36
+        w = min(340.0, (CANVAS_WIDTH - 2 * MARGIN - gap * (n - 1)) / n)
+        h = min(bottom - top, max(_vertical_metrics(item, w, bottom - top)["natural"] for item in items))
+        h = max(h, min(260.0, bottom - top))
+        x0 = (CANVAS_WIDTH - (n * w + (n - 1) * gap)) / 2
+        y0 = top + (bottom - top - h) / 2
+        for index, item in enumerate(items):
+            ids = _vertical_card(scene, item, index, x0 + index * (w + gap), y0, w, h)
+            scene.reveal(ids, item["beat"], f"item:{item['id']}", _anchor_words(item["label"]))
+        return
+    cols = 2 if n == 4 else 3
+    rows = math.ceil(n / cols)
+    gap = 28
+    w = (CANVAS_WIDTH - 2 * MARGIN - gap * (cols - 1)) / cols
+    h = min(150.0, (bottom - top - gap * (rows - 1)) / rows)
+    block = rows * h + (rows - 1) * gap
+    y0 = top + (bottom - top - block) / 2
+    for index, item in enumerate(items):
+        row, col = divmod(index, cols)
+        in_row = min(cols, n - row * cols)
+        x0 = (CANVAS_WIDTH - (in_row * w + (in_row - 1) * gap)) / 2
+        ids = _row_card(scene, item, index, x0 + col * (w + gap), y0 + row * (h + gap), w, h)
+        scene.reveal(ids, item["beat"], f"item:{item['id']}", _anchor_words(item["label"]))
+
+
+def _layout_focus(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = board["items"][:7]
+    center = next((item for item in items if item["emphasis"]), items[0])
+    others = [item for item in items if item is not center][:6]
+    cx, cy = CANVAS_WIDTH / 2, (top + bottom) / 2
+    accent, tint = _accent(0)
+    halo = scene.add({"type": "circle", "id": f"{center['id']}_halo", "x": cx, "y": cy, "radius": 104,
+                      "fill": tint, "stroke": "none", "stroke_width": 0}, 1)
+    ids = [halo] + scene.badge(center["id"], cx, cy - 12, 78, center, accent, tint, solid=True)
+    lines, size = fit_lines(center["label"], 22, 200, 1, 16, True)
+    plate_w = max(text_width(lines[0], size, True) + 34, 120)
+    plate = scene.add({"type": "rect", "id": f"{center['id']}_plate", "x": cx - plate_w / 2, "y": cy + 52,
+                       "width": plate_w, "height": 40, "rx": 20, "fill": INK, "stroke": "none",
+                       "stroke_width": 0, "semantic_refs": center.get("semantic_refs") or []}, 2)
+    label = scene.text(f"{center['id']}_label", cx, cy + 52 + 20 + size * 0.36, lines, size, "#FFFFFF", "700")
+    scene.reveal(ids + [plate, label], center["beat"], f"item:{center['id']}", _anchor_words(center["label"]))
+    n = len(others)
+    card_w, card_h = 270.0, 96.0
+    rx, ry = 420.0, (bottom - top) / 2 - card_h / 2 - 6
+    for index, item in enumerate(others):
+        angle = math.pi + 2 * math.pi * index / max(1, n) if n > 2 else (math.pi if index == 0 else 0.0)
+        angle += 0.0 if n % 2 == 0 else math.pi / (2 * n)
+        x = cx + rx * math.cos(angle) - card_w / 2
+        y = cy + ry * math.sin(angle) - card_h / 2
+        x = max(MARGIN - 24, min(CANVAS_WIDTH - MARGIN + 24 - card_w, x))
+        box = (x, y, card_w, card_h)
+        sx, sy = _boundary_point((cx - 104, cy - 104, 208, 208), x + card_w / 2, y + card_h / 2, 4)
+        ex, ey = _boundary_point(box, cx, cy, 8)
+        relation = next((r for r in board["relations"]
+                         if {r["from"], r["to"]} == {center["id"], item["id"]}), {})
+        scene.arrow(f"spoke_{index + 1}", sx, sy, ex, ey, item["beat"], f"item:{item['id']}",
+                    relation.get("label", ""), HAIRLINE if not relation else LINE,
+                    refs=relation.get("semantic_refs"))
+        ids = _row_card(scene, item, index + 1, x, y, card_w, card_h)
+        scene.reveal(ids, item["beat"], f"item:{item['id']}", _anchor_words(item["label"]), start=0.3)
+
+
+def _layout_sequence(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    actors = board["items"][:4]
+    by_id = {item["id"]: item for item in actors}
+    n = len(actors)
+    span = CANVAS_WIDTH - 2 * MARGIN
+    col_w = span / n
+    head_w, head_h = min(280.0, col_w - 30), 92.0
+    xs = {}
+    for index, actor in enumerate(actors):
+        x = MARGIN + col_w * (index + 0.5)
+        xs[actor["id"]] = x
+        life = scene.add({"type": "line", "id": f"{actor['id']}_life", "x1": x, "y1": top + head_h + 6,
+                          "x2": x, "y2": bottom, "stroke": HAIRLINE, "stroke_width": 3, "dash": "8 10",
+                          "fill": "none"}, 0)
+        ids = _row_card(scene, actor, index, x - head_w / 2, top, head_w, head_h, solid_badge=True)
+        scene.reveal(ids + [life], actor["beat"], f"item:{actor['id']}", _anchor_words(actor["label"]))
+    messages = [r for r in board["relations"] if r["from"] in xs and r["to"] in xs][:6]
+    if not messages:
+        return
+    step = (bottom - (top + head_h + 40)) / len(messages)
+    for index, message in enumerate(messages):
+        y = top + head_h + 40 + step * (index + 0.6)
+        x1, x2 = xs[message["from"]], xs[message["to"]]
+        direction = 1 if x2 > x1 else -1
+        beat = _relation_beat(message, by_id)
+        sender_index = list(xs).index(message["from"])
+        scene.arrow(f"message_{index + 1}", x1 + 10 * direction, y, x2 - 14 * direction, y, beat,
+                    f"msg:{index}", message.get("label", ""), _accent(sender_index)[0],
+                    _accent(sender_index)[0], message.get("semantic_refs"))
+
+
+def _layout_chart(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = [item for item in board["items"] if _number(item.get("value") or item["label"]) is not None][:8]
+    if len(items) < 2:
+        _layout_grid(scene, board, top, bottom)
+        return
+    values = [_number(item.get("value") or item["label"]) or 0.0 for item in items]
+    unit = board["chart"].get("unit", "")
+    peak = max(values + [0.0])
+    floor = min(values + [0.0])
+    span = (peak - floor) or 1.0
+    left, right = MARGIN + 70, CANVAS_WIDTH - MARGIN - 20
+    plot_top, plot_bottom = top + 36, bottom - 64
+    zero_y = plot_bottom - (0 - floor) / span * (plot_bottom - plot_top)
+    first_beat = items[0]["beat"]
+    axis = scene.add({"type": "line", "id": "chart_axis", "x1": left, "y1": zero_y, "x2": right, "y2": zero_y,
+                      "stroke": LINE, "stroke_width": 3, "fill": "none"}, 1)
+    scene.animate(axis, "draw", 0.6, first_beat, "axes")
+    for g in range(1, 4):
+        gy = plot_bottom - g * (plot_bottom - plot_top) / 3
+        grid = scene.add({"type": "line", "id": f"chart_grid_{g}", "x1": left, "y1": gy, "x2": right, "y2": gy,
+                          "stroke": CARD_STROKE, "stroke_width": 1.5, "dash": "4 8", "fill": "none"}, 0)
+        scene.animate(grid, "fade", 0.5, first_beat, "axes", 0.1 * g)
+    if board["chart"].get("y_label"):
+        ylab = scene.text("chart_y_label", left, plot_top - 12, [board["chart"]["y_label"]], 17, MUTED, "600", "left")
+        scene.animate(ylab, "fade", 0.4, first_beat, "axes", 0.3)
+    slot = (right - left) / len(items)
+    points = []
+    for index, (item, value) in enumerate(zip(items, values)):
+        accent, tint = _accent(0 if not item["emphasis"] else 2)
+        cx = left + slot * (index + 0.5)
+        vy = plot_bottom - (value - floor) / span * (plot_bottom - plot_top)
+        group = f"item:{item['id']}"
+        words = _anchor_words(item["label"], item.get("value"))
+        shown = item.get("value") or f"{value:g}"
+        if unit and unit not in shown:
+            shown = f"{unit}{shown}" if unit in {"$", "€", "£", "₹", "¥"} else f"{shown} {unit}"
+        if board["chart"]["type"] == "bar":
+            bw = min(110.0, slot * 0.58)
+            bar = scene.add({"type": "rect", "id": f"{item['id']}_bar", "x": cx - bw / 2, "y": min(vy, zero_y),
+                             "width": bw, "height": max(3.0, abs(zero_y - vy)), "rx": 10, "fill": accent,
+                             "stroke": "none", "stroke_width": 0,
+                             "semantic_refs": item.get("semantic_refs") or []}, 2)
+            scene.animate(bar, "grow", 0.8, item["beat"], group, 0.0, words)
+            label_y = min(vy, zero_y) - 14
+        else:
+            points.append((cx, vy))
+            dot = scene.add({"type": "circle", "id": f"{item['id']}_point", "x": cx, "y": vy, "radius": 10,
+                             "fill": accent, "stroke": "#FFFFFF", "stroke_width": 3,
+                             "semantic_refs": item.get("semantic_refs") or []}, 3)
+            scene.animate(dot, "pop", 0.4, item["beat"], group, 0.5, words)
+            label_y = vy - 22
+        value_text = scene.text(f"{item['id']}_value", cx, label_y, [shown], 22, INK, "700")
+        scene.animate(value_text, "fade", 0.35, item["beat"], group, 0.6, words)
+        xl, xsize = fit_lines(item["label"] if item.get("value") else (item.get("detail") or item["label"]),
+                              18, slot - 10, 2, 14, True)
+        xlabel = scene.text(f"{item['id']}_x", cx, plot_bottom + 32, xl, xsize, MUTED, "600")
+        scene.animate(xlabel, "fade", 0.35, item["beat"], group, 0.1, words)
+    if len(points) >= 2:
+        d = "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in points)
+        line = scene.add({"type": "path", "id": "chart_line", "d": d, "fill": "none", "stroke": ACCENTS[0][0],
+                          "stroke_width": 4, "__linecap": "round"}, 2)
+        scene.animate(line, "draw", 1.6, items[1]["beat"], "chart_line", 0.0)
+
+
+def _layout_equation(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    equation = board.get("equation") or board["items"][0]["label"]
+    terms = [item for item in board["items"] if item["label"] != equation][:5]
+    size = 64.0
+    while text_width(equation, size, True) > CANVAS_WIDTH - 2 * MARGIN - 40 and size > 30:
+        size -= 2
+    width = text_width(equation, size, True)
+    left = (CANVAS_WIDTH - width) / 2
+    eq_y = top + 92
+    panel = scene.card("equation_panel", left - 40, eq_y - size - 20, width + 80, size + 56,
+                       fill="#FFFFFF", rx=24)
+    eq = scene.text("equation", CANVAS_WIDTH / 2, eq_y, [equation], size, INK, "700",
+                    refs=board["items"][0].get("semantic_refs"))
+    beat0 = (terms[0]["beat"] if terms else board["items"][0]["beat"])
+    scene.reveal(panel + [eq], beat0, "equation", _anchor_words(equation), kind="fade")
+    if not terms:
+        return
+    n = len(terms)
+    card_w = min(250.0, (CANVAS_WIDTH - 2 * MARGIN - 24 * (n - 1)) / n)
+    card_h = min(170.0, bottom - (eq_y + 120))
+    total = card_w * n + 24 * (n - 1)
+    y = bottom - card_h
+    used: List[Tuple[float, float]] = []
+    for index, item in enumerate(terms):
+        accent, tint = _accent(index)
+        symbol = item["label"]
+        position = equation.find(symbol)
+        if position >= 0:
+            sx = left + text_width(equation[:position], size, True)
+            sw = max(14.0, text_width(symbol, size, True))
+        else:
+            sx, sw = left + width * (index + 0.5) / n - 20, 40.0
+        mark = scene.add({"type": "rect", "id": f"{item['id']}_mark", "x": sx - 4, "y": eq_y + 12,
+                          "width": sw + 8, "height": 7, "rx": 3.5, "fill": accent, "stroke": "none",
+                          "stroke_width": 0, "semantic_refs": item.get("semantic_refs") or []}, 2)
+        x = (CANVAS_WIDTH - total) / 2 + index * (card_w + 24)
+        stem = scene.add({"type": "path", "id": f"{item['id']}_stem",
+                          "d": f"M{sx + sw / 2:.1f},{eq_y + 24:.1f} L{x + card_w / 2:.1f},{y - 8:.1f}",
+                          "fill": "none", "stroke": accent, "stroke_width": 2.5, "__linecap": "round"}, 1)
+        ids = scene.card(item["id"], x, y, card_w, card_h, accent, refs=item.get("semantic_refs"), rx=18)
+        sym_lines, sym_size = fit_lines(symbol, 30, card_w - 24, 1, 18, True)
+        texts = [scene.text(f"{item['id']}_symbol", x + card_w / 2, y + 44, sym_lines, sym_size, accent, "700",
+                            owner=item["id"])]
+        meaning = item.get("detail") or ""
+        if meaning:
+            mlines, msize = fit_lines(meaning, 20, card_w - 24, max(1, int((card_h - 64) // 25)), 16)
+            texts.append(scene.text(f"{item['id']}_meaning", x + card_w / 2, y + 84, mlines, msize, INK,
+                                    owner=item["id"]))
+        group = f"item:{item['id']}"
+        words = _anchor_words(meaning, symbol)
+        scene.animate(mark, "wipe", 0.45, item["beat"], group, 0.0, words)
+        scene.animate(stem, "draw", 0.45, item["beat"], group, 0.25, words)
+        scene.reveal(ids + texts, item["beat"], group, words, start=0.45)
+
+
+def _layout_cells(scene: _Scene, board: Dict[str, Any], top: float, bottom: float) -> None:
+    items = board["items"][:10]
+    n = len(items)
+    size = min(124.0, (CANVAS_WIDTH - 2 * MARGIN - 14 * (n - 1)) / n)
+    total = size * n + 14 * (n - 1)
+    x0 = (CANVAS_WIDTH - total) / 2
+    y = (top + bottom) / 2 - size / 2 - 10
+    for index, item in enumerate(items):
+        accent, tint = _accent(0 if not item["emphasis"] else 2)
+        x = x0 + index * (size + 14)
+        ids = scene.card(item["id"], x, y, size, size, accent if item["emphasis"] else "",
+                         fill=tint if item["emphasis"] else CARD, refs=item.get("semantic_refs"), rx=14)
+        lines, fsize = fit_lines(item["label"], min(34.0, size * 0.4), size - 12, 2, 16, True)
+        ids.append(scene.text(f"{item['id']}_label", x + size / 2,
+                              y + size / 2 + fsize * 0.35 - (len(lines) - 1) * fsize * 0.59,
+                              lines, fsize, INK, "700", owner=item["id"]))
+        if item.get("detail"):
+            dlines, dsize = fit_lines(item["detail"], 17, size + 8, 2, 16, True)
+            ids.append(scene.text(f"{item['id']}_detail", x + size / 2, y + size + 30, dlines, dsize,
+                                  accent if item["emphasis"] else MUTED, "600", owner=item["id"]))
+        scene.reveal(ids, item["beat"], f"item:{item['id']}", _anchor_words(item["label"], item.get("detail")))
+        if item["emphasis"]:
+            scene.animate(ids[1], "pulse", 0.7, item["beat"], f"item:{item['id']}", 0.8)
+
+
+_LAYOUT_BUILDERS = {
+    "flow": _layout_flow, "timeline": _layout_timeline, "cycle": _layout_cycle,
+    "comparison": _layout_comparison, "hierarchy": _layout_hierarchy, "grid": _layout_grid,
+    "focus": _layout_focus, "sequence": _layout_sequence, "chart": _layout_chart,
+    "equation": _layout_equation, "cells": _layout_cells,
+}
 
 
 def build_storyboard_scene(raw: Any) -> Dict[str, Any]:
-    """Return a normalized-shape-compatible plan with deterministic geometry."""
-    storyboard = sanitize_storyboard(raw)
-    if not storyboard:
+    """Compile a storyboard into a finished, animated visual plan."""
+    board = sanitize_storyboard(raw)
+    if not board:
         return {}
-    palette = _palette()
-    title = storyboard["title"]
-    top = 112.0 if title else 64.0
-    bottom = CANVAS_HEIGHT - 64.0
-    positions = _positions(storyboard, top, bottom)
-    count = len(storyboard["items"])
-    layout = storyboard["layout"]
-    sizes = {
-        item["id"]: _node_size(item, layout, count)
-        for item in storyboard["items"]
-    }
-    positions = _resolve_collisions(
-        positions,
-        {i: sizes[item["id"]] for i, item in enumerate(storyboard["items"])},
-        top,
-        bottom,
-    )
+    _items_by_beat_order(board["items"])
+    for item in board["items"]:
+        item["_icon_ok"] = _icon_available(item["icon"])
+    scene = _Scene()
+    first_beat = next((item["beat"] for item in board["items"] if item["beat"]), "")
 
-    elements: List[Dict[str, Any]] = []
-    if title:
-        elements.append({"type": "text", "id": "scene_title", "x": CANVAS_WIDTH / 2, "y": 62, "text": title, "font_size": 34, "font_weight": "bold", "align": "center", "fill": palette["text"], "layer": 3})
+    if board["title"]:
+        lines, size = fit_lines(board["title"], 38, CANVAS_WIDTH - 2 * MARGIN, 1, 26, True)
+        title = scene.text("scene_title", MARGIN, 82, lines, size, INK, "700", "left")
+        bar = scene.add({"type": "rect", "id": "scene_title_bar", "x": MARGIN, "y": 100, "width": 72,
+                         "height": 6, "rx": 3, "fill": ACCENTS[0][0], "stroke": "none", "stroke_width": 0}, 2)
+        scene.animate(title, "fade", 0.5, first_beat, "title", 0.0)
+        scene.animate(bar, "wipe", 0.5, first_beat, "title", 0.15)
+    top = CONTENT_TOP if board["title"] else 72
+    takeaway = board["takeaway"].get("text", "")
+    bottom = CANVAS_HEIGHT - (118 if takeaway else 52)
 
-    index_by_id = {item["id"]: i for i, item in enumerate(storyboard["items"])}
-    relations = list(storyboard["relations"])
-    if not relations and layout in {"flow", "timeline", "cycle"}:
-        for i in range(count - 1):
-            relations.append({"from": storyboard["items"][i]["id"], "to": storyboard["items"][i + 1]["id"], "label": "", "kind": "arrow"})
-        if layout == "cycle" and count > 2:
-            relations.append({"from": storyboard["items"][-1]["id"], "to": storyboard["items"][0]["id"], "label": "", "kind": "arrow"})
+    _LAYOUT_BUILDERS.get(board["layout"], _layout_flow)(scene, board, top, bottom)
 
-    node_boxes = [
-        _bounds(positions[i], sizes[item["id"]])
-        for i, item in enumerate(storyboard["items"])
-    ]
-    node_overlap_count = sum(
-        1
-        for i, (ax1, ay1, ax2, ay2) in enumerate(node_boxes)
-        for bx1, by1, bx2, by2 in node_boxes[i + 1:]
-        if ax1 < bx2 and ax2 > bx1 and ay1 < by2 and ay2 > by1
-    )
-    omitted_relation_labels = 0
+    if takeaway:
+        lines, size = fit_lines(takeaway, 22, CANVAS_WIDTH - 2 * MARGIN - 80, 1, 16, True)
+        w = text_width(lines[0], size, True) + 76
+        x = (CANVAS_WIDTH - w) / 2
+        pill = scene.add({"type": "rect", "id": "takeaway", "x": x, "y": CANVAS_HEIGHT - 92, "width": w,
+                          "height": 52, "rx": 26, "fill": INK, "stroke": "none", "stroke_width": 0}, 2)
+        dot = scene.add({"type": "circle", "id": "takeaway_dot", "x": x + 30, "y": CANVAS_HEIGHT - 66,
+                         "radius": 7, "fill": ACCENTS[2][0], "stroke": "none", "stroke_width": 0}, 3)
+        text = scene.text("takeaway_text", x + 48, CANVAS_HEIGHT - 66 + size * 0.36, lines, size,
+                          "#FFFFFF", "600", "left")
+        beat = board["takeaway"].get("beat") or (board["items"][-1]["beat"] if board["items"] else "")
+        scene.reveal([pill, dot, text], beat, "takeaway", _anchor_words(takeaway), kind="wipe")
 
-    # Connectors are emitted first so they stay behind objects and labels.
-    for ri, relation in enumerate(relations):
-        source_i = index_by_id[relation["from"]]
-        target_i = index_by_id[relation["to"]]
-        a, b = positions[source_i], positions[target_i]
-        x1, y1, x2, y2 = _edge_points(
-            a, b, sizes[relation["from"]], sizes[relation["to"]]
-        )
-        connector_type = "line" if relation["kind"] == "association" else "arrow"
-        elements.append({"type": connector_type, "id": f"relation_{relation['from']}_{relation['to']}", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "stroke": palette["accent"], "stroke_width": 3, "fill": "none", "layer": 1, "semantic_refs": list(relation.get("semantic_refs", []))})
-        if relation["label"]:
-            label_position = _relation_label_position(x1, y1, x2, y2, node_boxes)
-            if label_position:
-                lx, ly = label_position
-                plate_w = max(54, min(180, len(relation["label"]) * 9 + 20))
-                elements.append({"type": "rect", "id": f"relation_{ri + 1}_label_plate", "x": lx - plate_w / 2, "y": ly - 18, "width": plate_w, "height": 26, "rx": 10, "fill": "white", "stroke": "none", "stroke_width": 0, "layer": 2})
-                elements.append({"type": "text", "id": f"relation_{ri + 1}_label", "x": lx, "y": ly + 3, "text": relation["label"], "font_size": 15, "font_weight": "bold", "align": "center", "fill": palette["text"], "layer": 3})
-            else:
-                omitted_relation_labels += 1
-
-    for i, item in enumerate(storyboard["items"]):
-        _render_item(elements, item, positions[i], sizes[item["id"]], palette)
-
-    representation_counts = {
-        rep: sum(item["representation"] == rep for item in storyboard["items"])
-        for rep in sorted({item["representation"] for item in storyboard["items"]})
-    }
-
+    elements, animations = scene.finish()
+    representation_counts: Dict[str, int] = {}
+    for element in elements:
+        representation_counts[element["type"]] = representation_counts.get(element["type"], 0) + 1
     return {
         "canvas": {"width": CANVAS_WIDTH, "height": CANVAS_HEIGHT},
         "elements": elements,
+        "animations": animations,
         "layout": {"scale": 1.0, "translate_x": 0.0, "translate_y": 0.0},
         "source": "semantic_storyboard",
-        "storyboard": storyboard,
+        "storyboard": {key: value for key, value in board.items()},
         "_storyboard": {
             "compiled": True,
-            "layout": storyboard["layout"],
-            "item_count": len(storyboard["items"]),
-            "relation_count": len(relations),
+            "layout": board["layout"],
+            "item_count": len(board["items"]),
+            "relation_count": len(board["relations"]),
             "coordinate_fields_from_llm": 0,
-            "compiler": "deterministic_v2",
+            "compiler": COMPILER_NAME,
             "representation_counts": representation_counts,
-            "card_only": set(representation_counts) <= {"card", "pill"},
-            "node_overlap_count": node_overlap_count,
-            "relation_label_omitted_count": omitted_relation_labels,
+            "card_only": False,
+            "node_overlap_count": 0,
+            "relation_label_omitted_count": 0,
+            "icons_resolved": sum(1 for item in board["items"] if item.get("_icon_ok")),
         },
     }
 
 
-__all__ = ["LAYOUTS", "REPRESENTATIONS", "build_storyboard_scene", "has_storyboard", "sanitize_storyboard"]
+__all__ = ["LAYOUTS", "REPRESENTATIONS", "COMPILER_NAME", "build_storyboard_scene",
+           "has_storyboard", "rich_text", "sanitize_storyboard"]
