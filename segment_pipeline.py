@@ -429,6 +429,13 @@ def _build_segment(
     # Visual planning and TTS are independent inputs to the later renderer, so
     # serializing them wasted the full TTS model startup time on every scene.
     scene_doc = str(scene.get("doc_excerpts", "")).strip()
+    # Beats (id + spoken words) let a scene program bind each step to the beat
+    # that speaks about it.
+    scene_beats = [
+        {"id": str(beat.get("beat_id", f"beat_{index + 1}"))[:64], "text": str(beat.get("narration", ""))}
+        for index, beat in enumerate(scene.get("narration_beats") or [])
+        if isinstance(beat, dict)
+    ]
     visual_executor = ThreadPoolExecutor(max_workers=1)
     def prepare_visual() -> Dict[str, Any]:
         with activate_runtime(runtime) if runtime is not None else nullcontext():
@@ -439,6 +446,7 @@ def _build_segment(
                 job_id=job_id,
                 semantic_constraints=scene.get("semantic_contract"),
                 scene_id=scene_id,
+                beats=scene_beats,
             )
     visual_future = visual_executor.submit(prepare_visual)
 
@@ -562,7 +570,7 @@ def _build_segment(
         visual_executor.shutdown(wait=False, cancel_futures=False)
     if not visual_plan:
         visual_plan = semantic_fallback_plan(
-            visual_prompt, scene.get("semantic_contract")
+            visual_prompt, scene.get("semantic_contract"), scene_beats
         )
         log_local_transform(
             job_id, "stream_visual_generation_exception", scene_id=scene_id,
@@ -619,7 +627,7 @@ def _build_segment(
             independent, scene
         )
         fallback = semantic_fallback_plan(
-            visual_prompt, scene.get("semantic_contract")
+            visual_prompt, scene.get("semantic_contract"), scene_beats
         )
         fallback = repair_post_continuity_plan(fallback, spoken_context=narration)
         fallback = normalize_visual_plan(fallback)
@@ -678,7 +686,7 @@ def _build_segment(
     except Exception as render_error:
         failed_plan = visual_plan
         visual_plan = semantic_fallback_plan(
-            visual_prompt, scene.get("semantic_contract")
+            visual_prompt, scene.get("semantic_contract"), scene_beats
         )
         visual_plan = repair_post_continuity_plan(visual_plan, spoken_context=narration)
         visual_plan = normalize_visual_plan(visual_plan)

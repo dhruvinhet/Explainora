@@ -4,7 +4,7 @@ import random
 import unittest
 
 from scene_program import (CANVAS_SAFE, COMPILER_NAME, ELEMENT_BUDGET, PROGRAM_EXAMPLE, SCENE_PROGRAM_PROMPT,
-                           _solve, compile_scene_program, fallback_program, has_scene_program, sanitize_program)
+                           _solve, compile_scene_program, has_scene_program, sanitize_program)
 
 WORDS = ("data model token server user cache queue market price energy cell protein river empire tax vote "
          "signal packet neuron weight layer gradient loss review policy contract engine battery orbit planet").split()
@@ -151,14 +151,16 @@ class SceneProgramTests(unittest.TestCase):
         sugar_words = [a.get("w") for a in plan["animations"] if plan["elements"][a["e"]].get("owner_id") == "sugar"]
         self.assertIn(["sugar"], sugar_words)
 
-    def test_fallback_program_from_contract(self):
-        scene = {"title": "Why rates slow the economy", "required_entities": [{"id": "rate", "label": "Interest rate"},
-                 {"id": "loans", "label": "Loans"}, {"id": "spend", "label": "Spending"}],
-                 "narration_beats": [{"id": "b1", "text": "x"}, {"id": "b2", "text": "y"}]}
-        plan = compile_scene_program(fallback_program(scene), scene["narration_beats"])
-        self.assertTrue(plan)
+    def test_fallback_plan_from_contract(self):
+        from visual_quality import semantic_fallback_plan
+        contract = {"claim": "Rate hikes slow spending", "required_entities": ["Interest rate", "Loans", "Spending"],
+                    "state_facts": ["borrowing costs more"]}
+        beats = [{"id": "b1", "text": "x"}, {"id": "b2", "text": "y"}]
+        plan = semantic_fallback_plan("", contract, beats)
+        self.assertEqual(plan["source"], "semantic_fallback")
+        self.assertTrue(plan["_storyboard"]["compiler"].startswith("scene_kit"))
         self.assertEqual(plan["_storyboard"]["alignment"]["overlaps"], 0)
-        self.assertTrue(compile_scene_program(fallback_program({"narration": "Plants make food from light"})))
+        self.assertTrue(semantic_fallback_plan("Plants make food from light. Then they grow.")["elements"])
 
     def test_dense_scene_shrinks_then_falls_back_to_other_layouts(self):
         parts = [{"id": f"p{i}", "label": "A rather long label that keeps going", "note": "with an extra note line"}

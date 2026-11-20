@@ -196,9 +196,10 @@ def test_illustrated_rescue_handles_unrelated_open_world_contracts():
     ]
     for contract in contracts:
         plan = visual_quality.semantic_fallback_plan("unused instruction", contract)
-        assert plan["_storyboard"]["card_only"] is False
-        assert plan["_storyboard"]["action_kinds"]
-        assert any(e.get("type") == "icon" and e.get("__asset") for e in plan["elements"])
+        assert plan["_storyboard"]["compiler"].startswith("scene_kit_program")
+        assert plan["_storyboard"]["alignment"]["overlaps"] == 0
+        assert plan["_storyboard"]["alignment"]["out_of_bounds"] == 0
+        assert any(a["a"] in {"draw", "flow"} for a in plan["animations"])
         svg, _ = visual_engine.render_visual_plan(plan, sketch=False)
         assert svg.startswith("<svg") and "semantic_fallback" not in svg
 
@@ -208,9 +209,9 @@ def test_storyboard_titles_end_at_word_boundaries():
         "claim": "The Gulf Stream carries warm water to Western Europe, influencing winter climate conditions.",
         "required_entities": ["Gulf Stream", "Western Europe"],
     })
-    assert "influencin" not in plan["storyboard"]["title"]
-    assert plan["storyboard"]["title"].endswith("Europe")
-    assert not plan["storyboard"]["title"].endswith(" and")
+    assert "influencin" not in plan["scene_program"]["title"]
+    assert plan["scene_program"]["title"].endswith("Europe")
+    assert not plan["scene_program"]["title"].endswith(" and")
 
 
 def test_rescue_extra_facts_do_not_create_reverse_overlapping_arrows():
@@ -219,12 +220,12 @@ def test_rescue_extra_facts_do_not_create_reverse_overlapping_arrows():
         "required_entities": ["current", "region", "temperature"],
         "state_facts": ["water moves", "heat transfers", "winter becomes milder"],
     })
-    relations = plan["storyboard"]["relations"]
+    relations = plan["scene_program"]["links"]
     directed_pairs = {(relation["from"], relation["to"]) for relation in relations}
     assert len(relations) == 2
     assert not any((target, source) in directed_pairs for source, target in directed_pairs)
     assert {"F1", "F2", "F3"}.issubset({
-        ref for relation in relations for ref in relation.get("semantic_refs", [])
+        ref for relation in relations for ref in relation.get("refs", [])
     })
 
 

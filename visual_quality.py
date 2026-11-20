@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from storyboard_engine import build_storyboard_scene
+from scene_program import compile_scene_program
 from explanation_quality import assess_visual_anchor_coverage
 
 
@@ -200,7 +200,8 @@ def canonicalize_visual_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def semantic_fallback_plan(text: str, constraints: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def semantic_fallback_plan(text: str, constraints: Optional[Dict[str, Any]] = None,
+                           beats: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Compile a provider-independent evidence diagram.
 
     This is the final availability safety net.  It deliberately uses pictured
@@ -232,58 +233,44 @@ def semantic_fallback_plan(text: str, constraints: Optional[Dict[str, Any]] = No
     if len(entities) < 2 and facts:
         entities.append(facts[0])
 
-    items = []
+    parts = []
     for index, entity in enumerate(entities):
-        label = re.sub(r"[_-]+", " ", entity).strip().title()
-        item = {
-            "id": _slug(entity, f"entity_{index + 1}"), "label": _truncate_words(label, 42),
-            "kind": "object", "representation": "ellipse",
-            "emphasis": index == 0,
-        }
+        label = re.sub(r"[_-]+", " ", entity).strip()
+        label = label[:1].upper() + label[1:]
         ref = reverse_refs.get(entity) or f"E{index + 1}"
-        item["semantic_refs"] = [ref] if ref else []
-        items.append(item)
-    visible_labels = " ".join(str(item.get("label", "")) for item in items).casefold()
+        parts.append({"id": _slug(entity, f"entity_{index + 1}"), "kind": "box",
+                      "label": _truncate_words(label, 40), "refs": [ref] if ref else [],
+                      "shape": "card" if index else "pill"})
+    visible_labels = " ".join(str(part.get("label", "")) for part in parts).casefold()
     for index, anchor in enumerate(anchors):
-        if anchor.casefold() in visible_labels or len(items) >= 10:
+        if anchor.casefold() in visible_labels or len(parts) >= 6:
             continue
-        items.append({
-            "id": f"anchor_{index + 1}", "label": _truncate_words(anchor, 42),
-            "kind": "evidence", "representation": "pill",
-            "semantic_refs": [], "emphasis": False,
-        })
+        parts.append({"id": f"anchor_{index + 1}", "kind": "box", "label": _truncate_words(anchor, 40),
+                      "shape": "pill"})
     claim = str(contract.get("claim", "")).strip()
     evidence = " ".join(str(contract.get(key, "")) for key in (
         "visual_evidence", "before_state", "after_state"
     )).casefold()
     if any(word in evidence for word in ("before", "after", "versus", "compare", "split")):
-        layout = "comparison"
-    elif any(word in evidence for word in ("cycle", "loop", "circulat", "repeat")) and len(items) > 2:
+        layout = "compare"
+    elif any(word in evidence for word in ("cycle", "loop", "circulat", "repeat")) and len(parts) > 2:
         layout = "cycle"
     else:
-        layout = "flow" if len(items) > 1 else "focus"
+        layout = "flow"
 
-    relations = []
-    if len(items) > 1:
+    links = []
+    if len(parts) > 1 and layout != "compare":
         # visual_action is an instruction to the renderer, never viewer-facing
-        # copy.  Showing it produces labels such as "Overlay equation...".
-        relation_facts = facts or [claim or "relates to"]
-        edge_count = len(items) if layout == "cycle" and len(items) > 2 else len(items) - 1
+        # copy, so only state facts may label a link.
+        edge_count = len(parts) if layout == "cycle" else len(parts) - 1
         for index in range(edge_count):
-            fact = relation_facts[index] if index < len(relation_facts) else ""
-            relations.append({
-                "from": items[index]["id"],
-                "to": items[(index + 1) % len(items)]["id"],
-                "label": _truncate_words(fact, 30),
-                "do": "flow",
-                "semantic_refs": [f"F{index + 1}"] if index < len(facts) else [],
-            })
-        # Preserve every state-fact reference without drawing duplicate or reverse
-        # connectors on top of the small deterministic rescue diagram.
+            fact = facts[index] if index < len(facts) else ""
+            links.append({"from": parts[index]["id"], "to": parts[(index + 1) % len(parts)]["id"],
+                          "label": _truncate_words(fact, 24), "kind": "flow" if index == 0 else "arrow",
+                          "refs": [f"F{index + 1}"] if index < len(facts) else []})
         for index in range(edge_count, len(facts)):
-            relation = relations[index % len(relations)]
-            relation.setdefault("semantic_refs", []).append(f"F{index + 1}")
-    if claim and len(claim) <= 72:
+            links[index % len(links)].setdefault("refs", []).append(f"F{index + 1}")
+    if claim and len(claim) <= 64:
         fallback_title = claim
     elif len(entities) >= 2:
         fallback_title = f"{_truncate_words(entities[0], 28)} and {_truncate_words(entities[1], 28)}"
@@ -291,13 +278,20 @@ def semantic_fallback_plan(text: str, constraints: Optional[Dict[str, Any]] = No
         fallback_title = _truncate_words(entities[0], 60)
     else:
         fallback_title = "Visual explanation"
-    storyboard = {
-        "title": fallback_title,
-        "layout": layout,
-        "items": items,
-        "relations": relations,
-    }
-    result = build_storyboard_scene(storyboard)
+    beat_rows = [b for b in (beats or []) if isinstance(b, dict) and b.get("id")]
+    steps = [{"do": "show", "on": part["id"],
+              "beat": beat_rows[min(len(beat_rows) - 1, index * len(beat_rows) // max(1, len(parts)))]["id"]
+              if beat_rows else ""} for index, part in enumerate(parts)]
+    if links:
+        # the first relationship moves, so the rescue scene still shows change
+        steps.insert(min(2, len(steps)), {"do": "flow", "on": f"{links[0]['from']}>{links[0]['to']}",
+                                          "beat": steps[min(1, len(steps) - 1)]["beat"]})
+    program = {"title": fallback_title, "layout": layout, "parts": parts, "links": links, "steps": steps}
+    result = compile_scene_program(program, beat_rows)
+    if not result:
+        # Even a long contract fits once reduced to its first two ideas.
+        program = {**program, "parts": parts[:2], "links": links[:1], "steps": steps[:2], "layout": "row"}
+        result = compile_scene_program(program, beat_rows)
     result["source"] = "semantic_fallback"
     result["_semantic_constraints"] = copy.deepcopy(contract)
     result["_fallback"] = {

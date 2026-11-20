@@ -348,7 +348,11 @@ def test_visible_worked_numbers_must_come_from_scene_contract():
     assert any("0.42" in issue for issue in gate["blocking_issues"])
 
 
-def test_beat_timeline_scales_with_arbitrary_beat_count():
+def test_beat_timeline_scales_with_arbitrary_beat_count(monkeypatch):
+    # Element-planner timeline (with fractions); the semantic program timeline
+    # is covered separately and does not carry fractions.
+    import visual_engine
+    monkeypatch.setattr(visual_engine, "VISUAL_PLANNING_MODE", "elements")
     scene = {
         "narration_beats": [
             _beat("First idea.", "Show the first state"),

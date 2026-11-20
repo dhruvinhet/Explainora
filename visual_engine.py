@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from freeform_repair import repair_freeform_plan
-from storyboard_engine import build_storyboard_scene, has_storyboard
+from scene_program import PROGRAM_EXAMPLE, SCENE_PROGRAM_PROMPT, compile_scene_program, has_scene_program
 from llm_provider import (
     create_llm_client,
     fit_completion_token_budget,
@@ -327,14 +327,9 @@ COMPACT_ELEMENT_LIMIT = max(
     min(32, int(os.environ.get("COMPACT_ELEMENT_LIMIT", "24")))
 )
 
-SEMANTIC_STORYBOARD_ENABLED = os.environ.get(
-    "SEMANTIC_STORYBOARD_ENABLED", "1"
-).strip().lower() in {"1", "true", "yes", "on"}
-
-# hybrid (default): restore the expressive free-form element planner and use
-# semantic storyboards only when the model explicitly chooses a structured
-# diagram. semantic remains available for controlled experiments; elements is
-# the exact pre-issue-3 behavior.
+# semantic (default): the planner writes a scene program (scene_program.py)
+# that is laid out, animated and validated locally. elements/hybrid keep the
+# older free-form element planner for controlled experiments.
 VISUAL_PLANNING_MODE = os.environ.get("VISUAL_PLANNING_MODE", "semantic").strip().lower()
 if VISUAL_PLANNING_MODE not in {"hybrid", "elements", "semantic"}:
     VISUAL_PLANNING_MODE = "semantic"
@@ -516,12 +511,6 @@ LAYERS: 0 supporting geometry, 1 environment/connectors, 2 main objects,
 3 labels/highlights. Use skin {SKIN_NAME}: accent {SKIN_ACCENT}, text
 {SKIN_TEXT}, stroke {SKIN_STROKE}; keep strong contrast.
 
-HYBRID STRUCTURED SHORTCUT
-Only when the scene is genuinely best explained as an abstract flow, cycle,
-comparison, timeline, hierarchy or concept map, you MAY return a compact
-`storyboard` instead of `elements`. Never choose it for a physical scene,
-spatial rule, geometry demonstration, object interaction or illustration.
-
 Return valid JSON only. Default schema:
 {{
   "canvas": {{"width": {CANVAS_WIDTH}, "height": {CANVAS_HEIGHT}}},
@@ -532,69 +521,13 @@ Return valid JSON only. Default schema:
 """.strip()
 
 
-SEMANTIC_STORYBOARD_PROMPT = """
-You direct ONE scene of an animated explainer video. Decide what is HAPPENING
-on screen while the narration plays: which illustrated ACTORS are on stage and
-what ACTIONS they perform, beat by beat. A local renderer draws illustrations,
-places everything, and animates it in sync with the voice. You never give
-coordinates, colours or fonts.
-
-VIEW (pick by what the viewer must see, never by subject name):
-- stage: illustrated actors that act on each other (default; most scenes)
-- chart: stated numbers compared (actors carry numeric value; chart.type bar|line|pie)
-- timeline: dated events in order (actor.when = the date or era)
-- map: history or geography where WHERE matters (empires, conquest, trade
-  routes, migration, climate zones). Every actor located somewhere gets
-  place = a real modern country or region ("Mongolia", "Egypt", "Western Europe")
-- sequence: messages between 2-4 parties over time (actors = the parties only;
-  actions = the messages in order, do "send", each labelled)
-- equation: a formula built term by term (equation = the formula; actor.label =
-  a term exactly as written; detail = its meaning)
-- code: a short program (code.lines <= 8 lines; actor.line = the line it explains)
-setting (stage background): sky|land|water|space|cell|city|room|tech|plain
-arrange (stage only, optional): chain|ring|split|tree|row|hub
-
-ACTORS (2-6): things, people, places or states being explained.
-- label 1-4 words (<= 28 chars); detail optional (<= 48 chars).
-- obj: the concrete thing to DRAW, as a common noun ("sun", "leaf", "water
-  drop", "factory", "coin", "laptop", "soldier", "castle", "virus"). Choose
-  the nearest everyday object for abstract ideas ("price tag" for prices);
-  never a shape word (line, arrow, box, block, strip, diagram).
-- cat: one broad category word (person, animal, plant, building, machine,
-  money, food, place, body, nature, tech, document, idea).
-- size "l" for the one hero actor; optional at: left|right|top|bottom|center|
-  top_left|top_right|bottom_left|bottom_right; group: side name for split.
-ACTIONS: {"do", "from", "to", "label", "obj", "beat"}. do is one of:
-flow (stream of particles, obj = what flows), send (one token travels),
-move (from goes to to), become (from turns into to), split (from -> several to),
-merge (several from -> one to), grow, shrink, orbit (from circles to), spin,
-pulse, highlight, shake, count (value = number shown), block (to stops from),
-connect (plain link), vanish, zoom. label = the verb (<= 3 words).
-
-RULES
-1. title: the scene's one-line claim (<= 48 chars), not a topic name.
-2. beat: the beat_id from the NARRATION-LOCKED VISUAL TIMELINE in which the
-   narration first mentions the actor or action. Every beat introduces at
-   least one actor or action, so the picture moves as the voice explains.
-3. Prefer actions that SHOW the process (flow, move, become, grow) over plain
-   connect. Every stage scene with 2+ actors has at least one action.
-4. Notation: H_2O, CO_2, x^2. Numbers only if stated in the scene text or the
-   INTERNAL SEMANTIC CONSTRAINTS; never invent statistics.
-5. Every required entity and fact in INTERNAL SEMANTIC CONSTRAINTS must be
-   visible as an actor label, detail, value or action label, carrying its
-   E#/F# in refs. Never display the refs.
-6. Write meanings, not drawing parts: never "arrow", "axis", "curve", colours.
-7. takeaway: optional conclusion (<= 60 chars) with the beat where it is said.
-
-Return VALID JSON only, omitting empty fields:
-{"storyboard": {"title": "", "view": "stage", "setting": "land",
- "actors": [{"id": "sun", "label": "Sunlight", "obj": "sun", "cat": "nature",
-   "at": "top_left", "beat": "beat_1", "refs": ["E1"]}],
- "actions": [{"do": "flow", "from": "sun", "to": "leaf", "obj": "light",
-   "label": "powers", "beat": "beat_2"}],
- "chart": {"type": "bar", "unit": ""}, "equation": "", "code": {"lines": []},
- "takeaway": {"text": "", "beat": ""}}}
-""".strip()
+# The semantic planner writes a scene program; one worked example keeps the
+# format right on the first call.
+SEMANTIC_PROGRAM_PROMPT = (
+    SCENE_PROGRAM_PROMPT
+    + "\n\nEXAMPLE (a different topic; copy the format, never the content):\n"
+    + json.dumps(PROGRAM_EXAMPLE, ensure_ascii=False, separators=(",", ":"))
+)
 
 
 PLAN_REVIEW_PROMPT = f"""
@@ -1412,8 +1345,29 @@ def _evaluate_pre_render_quality_gate(
         # Layout repair still attempts to fix it, but this coarse aggregate
         # bound must not discard an otherwise usable composition.
     )
-    blocking = [issue for issue in issues if issue.startswith(blocking_prefixes)]
     prior = plan.get("_quality_gate") if isinstance(plan.get("_quality_gate"), dict) else {}
+    storyboard = plan.get("_storyboard") if isinstance(plan.get("_storyboard"), dict) else {}
+    if str(storyboard.get("compiler", "")).startswith("scene_kit_program"):
+        # Scene programs: the frame is blocked only by what makes it wrong to
+        # look at (collisions, overflow, unreadable text); semantic coverage is
+        # an advisory measurement. There is no "fails but renders" state.
+        align = storyboard.get("alignment") if isinstance(storyboard.get("alignment"), dict) else {}
+        if align.get("overlaps") or align.get("out_of_bounds"):
+            issues.append(f"alignment_violations:overlaps={align.get('overlaps')},"
+                          f"out_of_bounds={align.get('out_of_bounds')}")
+        blocking = [issue for issue in issues if issue.startswith(("alignment_violations:", "text_below_minimum:"))]
+        advisories = [issue for issue in issues if issue not in blocking]
+        return {
+            **prior,
+            "version": 2,
+            "stage": "post_continuity_pre_render",
+            "status": "fail" if blocking else ("advisory" if advisories else "pass"),
+            "issues": issues,
+            "blocking_issues": blocking,
+            "advisories": advisories,
+            "alignment": align,
+        }
+    blocking = [issue for issue in issues if issue.startswith(blocking_prefixes)]
     return {
         **prior,
         "version": 1,
@@ -1882,9 +1836,9 @@ def beat_visual_timeline_instruction(scene: Dict[str, Any]) -> str:
     if VISUAL_PLANNING_MODE == "semantic":
         return (
             "NARRATION-LOCKED VISUAL TIMELINE. The scene's spoken beats, in order. "
-            "Give every actor and action the beat_id in which the narration first "
-            "speaks about it; every beat must introduce at least one actor or "
-            "action that shows what that beat says.\n"
+            "Give every step the beat_id in which the narration speaks about it and "
+            "an \"at\" word that is actually spoken there; every beat needs at least "
+            "one step that shows what that beat says.\n"
             + json.dumps(
                 [{"beat_id": row["beat_id"], "spoken_narration": row["spoken_narration"],
                   "visual_action": row["visual_action"]} for row in timeline],
@@ -1918,6 +1872,7 @@ def create_visual_plan(
     doc_excerpts: Optional[str] = None,
     semantic_constraints: Optional[Dict[str, Any]] = None,
     scene_id: Optional[int] = None,
+    beats: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Robust visual generation.
@@ -1935,7 +1890,7 @@ def create_visual_plan(
     original_text = str(text or "").strip()
 
     if not original_text:
-        return semantic_fallback_plan("Main idea", semantic_constraints)
+        return semantic_fallback_plan("Main idea", semantic_constraints, beats)
 
     failures: List[str] = []
     constraints_block = _semantic_constraints_block(semantic_constraints)
@@ -1988,12 +1943,10 @@ def create_visual_plan(
 
     semantic_required = VISUAL_PLANNING_MODE == "semantic"
     if semantic_required:
-        hard_limits = """
-ADDITIONAL HARD LIMITS FOR THIS VIDEO SCENE:
-- Use 2-6 actors (max 10) and no more than 10 actions.
-- Keep labels short and do not output drawing coordinates or elements.
-- This is ONE video scene, not an entire lesson poster.
-""".strip()
+        # A scene program is short and is laid out locally, so one call is the
+        # norm; a second call happens only when the first was unusable.
+        attempt_limit = max(1, min(attempt_limit, 2))
+        hard_limits = "This is ONE video scene, not an entire lesson poster."
     else:
         hard_limits = f"""
 ADDITIONAL HARD LIMITS FOR THIS VIDEO SCENE:
@@ -2014,6 +1967,8 @@ ADDITIONAL HARD LIMITS FOR THIS VIDEO SCENE:
         # and often failed at the same output boundary.
         compact_mode = attempt > 1
 
+        if semantic_required:
+            compact_mode = False   # the program format is already compact
         if compact_mode and not semantic_required:
             system_prompt = _compact_visual_system_prompt(
                 element_limit=scene_element_limit,
@@ -2060,7 +2015,7 @@ Only visualize the main idea of THIS scene.
                 _resolve_skin()
             )
             prompt_template = (
-                SEMANTIC_STORYBOARD_PROMPT
+                SEMANTIC_PROGRAM_PROMPT
                 if semantic_required
                 else RICH_VISUAL_PLANNER_PROMPT
             )
@@ -2076,13 +2031,20 @@ Only visualize the main idea of THIS scene.
                 + "\n\n"
                 + hard_limits
             )
-            if visual_direction:
+            if visual_direction and not semantic_required:
                 system_prompt = system_prompt + "\n\n" + visual_direction
+            elif runtime is not None:
+                system_prompt += f"\n\nAudience: {runtime.audience}. Keep every label readable at that level."
             if anim_prompt:
                 system_prompt = system_prompt + "\n\n" + str(anim_prompt).strip()
             if constraints_block:
                 system_prompt = system_prompt + "\n\n" + constraints_block
-            if semantic_retry and failures:
+            if semantic_required and failures:
+                system_prompt += (
+                    "\n\nTHE PREVIOUS PROGRAM WAS UNUSABLE: " + failures[-1][:400]
+                    + "\nReturn a smaller valid program (2-4 parts, short labels)."
+                )
+            elif semantic_retry and failures:
                 system_prompt += (
                     "\n\nTHE PREVIOUS PLAN WAS REJECTED LOCALLY. Correct these "
                     "specific omissions in this new rich plan without adding "
@@ -2090,19 +2052,16 @@ Only visualize the main idea of THIS scene.
                     + failures[-1][:1200]
                 )
             doc_block = _doc_excerpts_block(doc_excerpts)
-            if compact_mode and semantic_required:
-                user_prompt = (
-                    "Create a small semantic storyboard for only the main idea "
-                    "of this scene:\n\n" + original_text
-                    + ("\n\n" + doc_block if doc_block else "")
-                )
+            user_prompt = original_text + ("\n\n" + doc_block if doc_block else "")
+            if semantic_required:
+                # A program is ~400-900 output tokens plus brief hidden
+                # reasoning. Groq debits max_tokens from the per-minute budget up
+                # front, so a tight cap keeps parallel scenes out of its queue.
+                max_tokens = int(os.environ.get("VISUAL_PROGRAM_MAX_TOKENS", "2000"))
+            elif constrained_output_model:
+                max_tokens = int(os.environ.get("VISUAL_CONSTRAINED_MAX_TOKENS", "2600"))
             else:
-                user_prompt = original_text + ("\n\n" + doc_block if doc_block else "")
-            max_tokens = int(os.environ.get(
-                "VISUAL_CONSTRAINED_MAX_TOKENS", "2600"
-            )) if constrained_output_model else int(
-                os.environ.get("VISUAL_MAX_TOKENS", "4500")
-            )
+                max_tokens = int(os.environ.get("VISUAL_MAX_TOKENS", "4500"))
 
         try:
             print(
@@ -2226,20 +2185,20 @@ Only visualize the main idea of THIS scene.
             # Hybrid issue 3: rich free-form plans are the quality-first
             # default. A semantic storyboard is compiled only when explicitly
             # returned for a genuinely structured scene.
-            if has_storyboard(raw_plan):
-                compiled_plan = build_storyboard_scene(raw_plan.get("storyboard"))
+            if has_scene_program(raw_plan):
+                compiled_plan = compile_scene_program(raw_plan.get("scene"), beats)
                 if not compiled_plan:
                     failures.append(
-                        f"attempt {attempt}: semantic storyboard was invalid"
+                        f"attempt {attempt}: scene program had no valid parts or "
+                        "could not be laid out without overlaps"
                     )
                     continue
                 raw_plan = compiled_plan
             elif semantic_required:
-                if not has_storyboard(raw_plan):
-                    failures.append(
-                        f"attempt {attempt}: missing semantic storyboard"
-                    )
-                    continue
+                failures.append(
+                    f"attempt {attempt}: missing scene program (top-level key \"scene\")"
+                )
+                continue
 
             elements = raw_plan.get("elements")
 
@@ -2387,12 +2346,26 @@ Only visualize the main idea of THIS scene.
                         "generic_concept_cards:",
                     ))
                 ]
+                compiled_program = str(
+                    (normalized.get("_storyboard") or {}).get("compiler", "")
+                ).startswith("scene_kit_program")
+                if compiled_program:
+                    # The program's drawing is owned by the layout engine, so
+                    # only what would make a frame wrong blocks it. Semantic
+                    # coverage is measured and reported, never a reason to
+                    # spend another planner call.
+                    align = normalized["_storyboard"].get("alignment", {})
+                    blocking_gate_issues = [
+                        f"alignment_violations: overlaps={align.get('overlaps')} "
+                        f"out_of_bounds={align.get('out_of_bounds')}"
+                    ] if align.get("overlaps") or align.get("out_of_bounds") else []
                 normalized["_quality_gate"] = {
-                    "version": 1,
+                    "version": 2 if compiled_program else 1,
                     "stage": "pre_render",
-                    "status": "pass" if not final_gate_issues else (
-                        "fail" if blocking_gate_issues else "partial"
+                    "status": "pass" if not final_gate_issues and not blocking_gate_issues else (
+                        "fail" if blocking_gate_issues else ("advisory" if compiled_program else "partial")
                     ),
+                    "advisories": final_gate_issues if compiled_program else [],
                     "issues": final_gate_issues,
                     "blocking_issues": blocking_gate_issues,
                     "repair_attempted": bool(should_review),
@@ -2486,7 +2459,23 @@ Only visualize the main idea of THIS scene.
 
     print("=====================================\n")
 
-    fallback = semantic_fallback_plan(original_text, semantic_constraints)
+    fallback = semantic_fallback_plan(original_text, semantic_constraints, beats)
+    if semantic_required:
+        # No usable program: the deterministic contract diagram is the answer
+        # (a failed candidate is never rendered "anyway").
+        fallback["_quality_gate"] = {
+            "version": 2, "stage": "pre_render", "status": "fallback",
+            "issues": [], "blocking_issues": [], "advisories": failures[-3:],
+        }
+        if job_id:
+            from run_log import log_local_transform
+            log_local_transform(
+                job_id, "visual_candidate_selection", scene_id=scene_id,
+                candidate_id="semantic_fallback", after=fallback,
+                details={"reason": "no_usable_scene_program", "failures": failures},
+                status="selected",
+            )
+        return fallback
     candidate_registry.add("semantic_fallback", "deterministic_fallback", fallback)
     best = candidate_registry.best()
     if best:
