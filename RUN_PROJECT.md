@@ -10,7 +10,7 @@ Install:
 - Python 3.10 or newer
 - Node.js 18 or newer with npm
 - FFmpeg and FFprobe, available on `PATH`
-- Piper TTS with a voice model, or eSpeak
+- Kokoro TTS model files (`scripts/download_kokoro.sh`), or eSpeak
 - A supported LLM provider API key (Groq, NVIDIA, OpenRouter, or Cerebras)
 - A Supabase project
 
@@ -115,12 +115,11 @@ APP_ENV=development
 JOB_EXECUTION_MODE=inline
 ```
 
-For Piper narration, also configure:
+For Kokoro narration, download the model (`bash scripts/download_kokoro.sh models/kokoro`) and configure:
 
 ```env
-TTS_BACKEND=piper
-PIPER_BIN=piper
-PIPER_MODEL=C:/absolute/path/to/en_US-lessac-medium.onnx
+TTS_BACKEND=kokoro
+KOKORO_DIR=C:/absolute/path/to/models/kokoro
 ```
 
 Alternatively, install eSpeak and use `TTS_BACKEND=espeak`.
@@ -274,8 +273,8 @@ paths in `FFMPEG_BIN` and `FFPROBE_BIN`.
 
 ### No TTS backend is available
 
-Install/configure Piper or eSpeak. With `TTS_BACKEND=auto`, the backend uses
-Piper when both its executable and model exist, otherwise it checks eSpeak.
+Download the Kokoro model or install eSpeak. With `TTS_BACKEND=auto`, the backend uses
+Kokoro when its model and voices files exist, otherwise it checks eSpeak.
 
 ### Port already in use
 

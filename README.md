@@ -19,7 +19,7 @@
 - `llm_provider.py` — shared NVIDIA, Groq, and OpenRouter configuration/client factory.
 - `director.py` — duration-aware scope/script planner + duration revision.
 - `visual_engine.py` — your existing generic visual planner/normalizer/SVG renderer, extracted from `test.py`.
-- `tts_engine.py` — fully local TTS abstraction: Piper preferred, eSpeak fallback.
+- `tts_engine.py` — fully local narration: Kokoro-82M (ONNX) with sentence-level prosody; eSpeak for development only.
 - `video_engine.py` — SVG rasterization and FFmpeg scene/final MP4 rendering.
 - `templates/index.html` — UI for prompt, duration, audience, progress, and final MP4.
 
@@ -36,14 +36,15 @@ ffprobe -version
 
 For local narration, use either:
 
-### Option A: Piper (recommended)
+### Option A: Kokoro (recommended, the production voice)
 
-Install Piper and download a local voice model. Then set:
+`pip install -r requirements.txt` installs `kokoro-onnx`; download the model once
+(checksum-verified) and set:
 
 ```bash
-TTS_BACKEND=piper
-PIPER_BIN=piper
-PIPER_MODEL=/absolute/path/to/voice.onnx
+bash scripts/download_kokoro.sh models/kokoro
+TTS_BACKEND=kokoro
+KOKORO_DIR=/absolute/path/to/models/kokoro
 ```
 
 ### Option B: eSpeak (works immediately on many Linux systems)
@@ -54,7 +55,7 @@ TTS_VOICE=en-us
 TTS_SPEED_WPM=145
 ```
 
-eSpeak is useful for engineering/testing; Piper sounds much better for the actual product.
+eSpeak is useful for engineering/testing; Kokoro sounds far more natural for the actual product.
 
 ## Setup
 
@@ -172,12 +173,12 @@ http://127.0.0.1:5000
   failed jobs, so planner output can be compared with normalized scene plans.
 - **Speed**: WPS duration calibrator, streaming LLM calls, veryfast/ultrafast encoding at 15fps, overlapped per-scene pipeline, WPS-based scene scheduling, and optional gentle tempo correction.
 
-### Piper voice model (not included in the zip)
+### Kokoro voice model (not included in the zip)
 
-Download once and point `PIPER_MODEL` at it:
+Download once (about 350 MB, SHA-256 verified) and point `KOKORO_DIR` at it:
 
 ```bash
-wget -qO en_US-lessac-medium.onnx https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+bash scripts/download_kokoro.sh models/kokoro
 ```
 
 ## API

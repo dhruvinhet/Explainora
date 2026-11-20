@@ -8,8 +8,8 @@ import tts_engine
 
 
 @pytest.fixture
-def fake_piper(monkeypatch):
-    """Speech whose length responds to rate like Piper (elasticity ~0.7)."""
+def fake_voice(monkeypatch):
+    """Speech whose length responds to rate like a neural voice (elasticity ~0.7)."""
     calls = []
 
     def synthesize(text, path, voice=None, job_id=None, rate_scale=1.0):
@@ -22,12 +22,12 @@ def fake_piper(monkeypatch):
     return calls
 
 
-def test_take_inside_budget_is_kept_with_one_pass(fake_piper, tmp_path):
+def test_take_inside_budget_is_kept_with_one_pass(fake_voice, tmp_path):
     fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 10.1)
-    assert fit["passes"] == 1 and fake_piper == [1.0]
+    assert fit["passes"] == 1 and fake_voice == [1.0]
 
 
-def test_long_take_is_revoiced_faster_to_fit(fake_piper, tmp_path):
+def test_long_take_is_revoiced_faster_to_fit(fake_voice, tmp_path):
     out = tmp_path / "a.wav"
     fit = tts_engine.synthesize_to_duration("x", out, 9.3)
     assert fit["base_seconds"] == pytest.approx(10.0)
@@ -37,13 +37,13 @@ def test_long_take_is_revoiced_faster_to_fit(fake_piper, tmp_path):
     assert not (tmp_path / "a.fit.wav").exists()
 
 
-def test_rate_change_is_bounded_to_natural_speech(fake_piper, tmp_path):
+def test_rate_change_is_bounded_to_natural_speech(fake_voice, tmp_path):
     fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 5.0)
-    assert min(fake_piper) >= tts_engine.TTS_FIT_MIN_RATE
+    assert min(fake_voice) >= tts_engine.TTS_FIT_MIN_RATE
     assert fit["duration_seconds"] > 5.0  # does not destroy speech to hit a bad budget
 
 
-def test_short_take_covered_by_boundary_pause_is_accepted(fake_piper, tmp_path):
+def test_short_take_covered_by_boundary_pause_is_accepted(fake_voice, tmp_path):
     fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 10.5, accept_under_seconds=0.6)
     assert fit["passes"] == 1
 

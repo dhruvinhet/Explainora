@@ -12,7 +12,7 @@ This is the full project zip (nothing removed). It converts text prompts into na
 | Python | 3.10+ |
 | ffmpeg | with **librsvg** support (`ffmpeg -version` should list librsvg) |
 | rsvg-convert | used as SVG rasterizer (`sudo apt install librsvg2-bin`) |
-| Piper TTS | binary at `/usr/local/bin/piper` + model file |
+| Kokoro TTS | `kokoro-onnx` (in requirements) + model files from `scripts/download_kokoro.sh` |
 | Groq API keys | 1 primary + 7 backup keys (you already have 8) |
 
 ## 2. Quick setup (Linux/WSL)
@@ -26,14 +26,8 @@ cd simi_realtime
 sudo apt update
 sudo apt install -y ffmpeg librsvg2-bin
 
-# 3. Piper TTS
-mkdir -p piper && cd piper
-wget -q https://github.com/rhasspy/piper/releases/download/v0.0.1/piper_linux_x86_64.tar.gz
-tar -xzf piper_linux_x86_64.tar.gz
-cd ..
-# The zip already contains the model file (en_US-lessac-medium.onnx)
-# If missing, download:
-# wget -q https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+# 3. Kokoro TTS model (about 350 MB, checksum-verified); then set KOKORO_DIR=$PWD/models/kokoro
+bash scripts/download_kokoro.sh models/kokoro
 
 # 4. Python deps
 pip3 install -r requirements.txt
@@ -78,7 +72,7 @@ For debug logs: `FLASK_DEBUG=1 python3 app.py` (auto-reloads code on change).
 
 - **403 Forbidden from Groq**: the dev plan keys occasionally get temporarily blocked (this happened today from a specific network). Retry later; the pool automatically quarantine-blocks bad keys and fails over to the remaining 7.
 - **"librsvg not found"**: install `librsvg2-bin` (rsvg-convert).
-- **No audio**: check piper binary is at `/usr/local/bin/piper` or symlink it.
+- **No audio**: check `KOKORO_DIR` points at the folder holding `kokoro-v1.0.onnx` and `voices-v1.0.bin`.
 - **Slow scenes**: animated scenes render ~1 frame at 4fps; static scenes are instant. The 8-key pool parallelizes LLM planning across scenes.
 - **Captions cut off**: automatic fix applied (max 11 words per phrase + wrapping).
 
