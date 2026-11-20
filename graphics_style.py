@@ -320,6 +320,10 @@ def apply_graphic_style(plan: Dict[str, Any]) -> Dict[str, Any]:
     for element in elements:
         kind = str(element.get("type", "")).lower()
         bounds = _bounds(element)
+        if bounds is None and kind in {"line", "arrow"}:
+            xs = (_num(element.get("x1")), _num(element.get("x2")))
+            ys = (_num(element.get("y1")), _num(element.get("y2")))
+            bounds = (min(xs), min(ys), max(xs), max(ys))
         if not bounds:
             continue
         center = ((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2)
@@ -342,6 +346,13 @@ def apply_graphic_style(plan: Dict[str, Any]) -> Dict[str, Any]:
             if (_contrast(element.get("fill"), local_background) or 99) < 1.25 and (
                 _contrast(element.get("stroke"), local_background) or 99
             ) < 1.6:
+                element["stroke"] = theme["muted_ink"]
+                element["stroke_width"] = max(2.25, _num(element.get("stroke_width"), 2.25))
+                diagnostics["final_contrast_repairs"] += 1
+        elif kind in {"line", "arrow", "polyline"}:
+            # A connector is drawn only by its stroke; a white line on the
+            # light canvas (seen in baseline renders) is simply invisible.
+            if (_contrast(element.get("stroke"), local_background) or 99) < 1.6:
                 element["stroke"] = theme["muted_ink"]
                 element["stroke_width"] = max(2.25, _num(element.get("stroke_width"), 2.25))
                 diagnostics["final_contrast_repairs"] += 1

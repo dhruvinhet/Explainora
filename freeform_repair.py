@@ -975,10 +975,23 @@ def _repair_detached_semantic_labels(
     diagnostics["unresolved_detached_label_count"] = len(unresolved)
 
 
+def _area(bounds: Tuple[float, float, float, float]) -> float:
+    return max(0.0, bounds[2] - bounds[0]) * max(0.0, bounds[3] - bounds[1])
+
+
 def _lower_occluding_shape_layers(
     elements: List[Dict[str, Any]], diagnostics: Dict[str, Any]
 ) -> None:
-    """Put opaque support shapes behind subjects they would otherwise hide."""
+    """One paint-order rule: an opaque shape never hides smaller content.
+
+    The renderer paints by ``layer`` only, so a planner that puts a large
+    filled shape (a sky, a panel, a bubble) on the same or a higher layer
+    than the arrows, icons or shapes it encloses makes them invisible. That
+    is never the intended picture: content that is drawn should be seen.
+    An opaque shape that covers most of a clearly smaller element painted
+    before it is moved underneath that element (one layer lower, or earlier
+    within layer 0). Text is excluded as an occluder and always stays on top.
+    """
     lowered = []
     for index, element in enumerate(elements):
         kind = str(element.get("type", "")).lower()
@@ -991,24 +1004,48 @@ def _lower_occluding_shape_layers(
         if not bounds:
             continue
         current_layer = int(_num(element.get("layer"), 2))
-        for previous in elements[:index]:
-            # Icon silhouettes are indivisible subjects. Opaque shapes painted
-            # over most of an icon are almost always a layering error. Other
-            # shape-on-shape overlaps can be legitimate illustrations and are
-            # reported by QA instead of being redesigned here.
-            if str(previous.get("type", "")).lower() != "icon":
+        covered = []
+        for previous_index, previous in enumerate(elements):
+            if previous is element:
                 continue
-            previous_bounds = _text_bounds(previous) or _bounds(previous)
             previous_layer = int(_num(previous.get("layer"), 2))
-            if not previous_bounds or current_layer < previous_layer:
+            painted_before = previous_layer < current_layer or (
+                previous_layer == current_layer and previous_index < index
+            )
+            if not painted_before:
                 continue
-            if _semantic_root(element) & _semantic_root(previous):
+            previous_kind = str(previous.get("type", "")).lower()
+            if previous_kind == "text":
+                continue  # text is raised separately and never sorted under
+            previous_bounds = _text_bounds(previous) or _bounds(previous)
+            if not previous_bounds or _is_background(previous):
                 continue
-            if _intersection_ratio(bounds, previous_bounds) >= 0.60:
-                element["layer"] = max(0, previous_layer - 1)
-                element["__occlusion_layer_repaired"] = True
-                lowered.append(str(element.get("id") or index)[:80])
-                break
+            if previous_kind in {"line", "arrow"}:
+                # A connector's bbox is thin; measure how much of its span is
+                # under the shape instead of requiring a large area.
+                inside = _intersection_ratio(bounds, previous_bounds) >= 0.60 or (
+                    bounds[0] <= min(_num(previous.get("x1")), _num(previous.get("x2")))
+                    and max(_num(previous.get("x1")), _num(previous.get("x2"))) <= bounds[2]
+                    and bounds[1] <= min(_num(previous.get("y1")), _num(previous.get("y2")))
+                    and max(_num(previous.get("y1")), _num(previous.get("y2"))) <= bounds[3]
+                )
+            else:
+                inside = (
+                    _intersection_ratio(bounds, previous_bounds) >= 0.60
+                    and _area(bounds) >= 1.5 * max(1.0, _area(previous_bounds))
+                )
+            if inside:
+                covered.append((previous_layer, previous_index))
+        if not covered:
+            continue
+        lowest_layer, first_index = min(covered)
+        if lowest_layer >= 1:
+            element["layer"] = lowest_layer - 1
+        else:
+            element["layer"] = 0
+            element["__paint_index"] = first_index - 0.5
+        element["__occlusion_layer_repaired"] = True
+        lowered.append(str(element.get("id") or index)[:80])
     diagnostics["occluding_layers_lowered"] = len(set(lowered))
     diagnostics["occluding_layer_repaired_ids"] = sorted(set(lowered))
 
@@ -1017,7 +1054,9 @@ def _resort_layers(
     elements: List[Dict[str, Any]], plan: Dict[str, Any], diagnostics: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
     indexed = list(enumerate(elements))
-    ordered = sorted(indexed, key=lambda item: (int(_num(item[1].get("layer"), 2)), item[0]))
+    ordered = sorted(indexed, key=lambda item: (
+        int(_num(item[1].get("layer"), 2)), float(item[1].pop("__paint_index", item[0]))
+    ))
     old_to_new = {old: new for new, (old, _) in enumerate(ordered)}
     reordered = sum(1 for new, (old, _) in enumerate(ordered) if new != old)
     animations = plan.get("animations")

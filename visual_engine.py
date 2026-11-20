@@ -455,6 +455,8 @@ INFORMATION DESIGN
    must reuse the requested semantic id prefixes.
 9. Prefer 8-24 useful elements. Never add decoration merely to fill space.
 10. The renderer adds the white background; do not add a canvas-sized rect.
+    Text is plain words and notation only: never emoji or pictographic
+    symbols (they render as empty boxes); use an icon element instead.
 11. The meaningful foreground should normally occupy 35-80% of the frame and
     should not be stranded in a corner. A contextual field/background does not
     count as foreground. Make the action readable at video scale.
@@ -2622,7 +2624,7 @@ def _sanitize_elements(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
         size_max = 4096.0
 
         if kind == "text":
-            text = str(raw.get("text", "")).strip()
+            text = _strip_pictographs(str(raw.get("text", ""))).strip()
             if not text:
                 continue
             e.update(
@@ -3330,6 +3332,26 @@ def render_icon(
 # =========================================================
 # GENERIC SVG RENDERER
 # =========================================================
+
+_PICTOGRAPH_RE = re.compile(
+    "["
+    "\U0001F000-\U0001FAFF"  # emoji, pictographs, flags, symbols & pictographs ext.
+    "\U00002600-\U000026FF"  # miscellaneous symbols (sun, cloud, warning ...)
+    "\U00002700-\U00002711\U00002714-\U00002716\U00002718-\U000027BF"  # dingbats except check/cross marks
+    "\U0000FE0E\U0000FE0F\U0000200D\U000020E3"  # variation selectors, ZWJ, keycap
+    "]+"
+)
+
+
+def _strip_pictographs(text: str) -> str:
+    """Remove emoji: the render fonts have no glyphs, so they become boxes.
+
+    Baseline frames showed "Light", "Water" and "O2 Release" each followed by
+    an empty box. Icons are the supported way to draw a recognizable object.
+    """
+    cleaned = _PICTOGRAPH_RE.sub("", str(text))
+    return "\n".join(re.sub(r"[ \t]{2,}", " ", line).strip() for line in cleaned.splitlines())
+
 
 def _sanitize_text_content(value: Any) -> str:
     """Clean a text element's CONTENT before it is rendered.
