@@ -172,8 +172,11 @@ def compile_duration_first_plan(plan: Dict[str, Any], target_seconds: float) -> 
         **budget, "scenes": metadata,
     }
     words = sum(len(str(scene.get("narration", "")).split()) for scene in scenes)
-    minimum_ratio = float(os.environ.get("NARRATION_MIN_WORD_RATIO", "0.88"))
-    maximum_ratio = float(os.environ.get("NARRATION_MAX_WORD_RATIO", "1.15"))
+    # The script's word ratio must stay inside what TTS re-voicing can absorb
+    # (measured: the 0.85-1.15 rate range moves duration only about +/-8%).
+    # 0.88/1.15 let a 120 s video end at 112 s even with every scene re-voiced.
+    minimum_ratio = float(os.environ.get("NARRATION_MIN_WORD_RATIO", "0.93"))
+    maximum_ratio = float(os.environ.get("NARRATION_MAX_WORD_RATIO", "1.10"))
     word_ratio = words / max(1, int(budget["target_words"]))
     plan["duration_preflight"] = {
         "status": "pass" if minimum_ratio <= word_ratio <= maximum_ratio else "fail",
