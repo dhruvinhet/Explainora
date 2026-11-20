@@ -117,3 +117,20 @@ def test_inline_mode_renders_a_job_it_claimed(monkeypatch):
             break
         import time; time.sleep(0.01)
     assert started and started[0][2] == app_module.INLINE_WORKER_ID
+
+
+def test_password_reset_request_works_in_inline_mode(monkeypatch):
+    # Regression: the handler referenced an undefined `job` variable, so with
+    # Supabase enabled and JOB_EXECUTION_MODE=inline (the default) every
+    # "forgot password" request returned HTTP 500.
+    store = app_module.supabase_store
+    monkeypatch.setattr(store, "enabled", True)
+    monkeypatch.setattr(app_module, "JOB_EXECUTION_MODE", "inline")
+    monkeypatch.setattr(store, "consume_rate_limit", lambda *a, **k: {"allowed": True})
+    events = []
+    monkeypatch.setattr(app_module, "_audit_account_event", lambda *a: events.append(a))
+    response = app_module.app.test_client().post(
+        "/api/account/password-reset-request", json={"email": "a@example.com"}
+    )
+    assert response.status_code == 202
+    assert events and events[0][2] == "requested"

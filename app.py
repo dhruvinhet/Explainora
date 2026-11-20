@@ -405,11 +405,7 @@ def account_password_reset_request():
     if not email or len(email) > 320 or "@" not in email:
         return jsonify({"error": "Enter a valid email address"}), 400
     subject_hash = _account_subject_hash(email)
-    if supabase_store.enabled and (
-        JOB_EXECUTION_MODE == "queue"
-        or not job
-        or job.get("status") in {"completed", "failed", "canceled"}
-    ):
+    if supabase_store.enabled:
         try:
             rate = supabase_store.consume_rate_limit(
                 f"password-reset:{subject_hash}",
