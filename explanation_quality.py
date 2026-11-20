@@ -312,17 +312,6 @@ def _visible_plan_strings(visual_plan: Dict[str, Any]) -> List[str]:
                 value = str(element.get("text", "")).strip()
                 if value:
                     result.append(value)
-    storyboard = visual_plan.get("storyboard")
-    if isinstance(storyboard, dict):
-        title = str(storyboard.get("title", "")).strip()
-        if title:
-            result.append(title)
-        for item in storyboard.get("items", []) if isinstance(storyboard.get("items"), list) else []:
-            if isinstance(item, dict):
-                result.extend(
-                    str(item.get(key, "")).strip()
-                    for key in ("label", "detail") if str(item.get(key, "")).strip()
-                )
     return result
 
 

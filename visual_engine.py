@@ -2880,7 +2880,7 @@ def normalize_visual_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
     # continuity diagnostics and the downloadable evaluation report.  Legacy
     # coordinate plans remain valid because none of these fields is required.
     for key in (
-        "source", "storyboard", "_storyboard", "_freeform_repair", "diagram", "diagram_kind",
+        "source", "scene_program", "_storyboard", "_freeform_repair", "diagram", "diagram_kind",
         "animations", "beat_states", "camera", "narration", "_graphic_style", "_semantic_constraints",
         "_continuity", "_explanation", "_runtime", "_quality_gate", "_beat_sync",
         "schema_version", "_canonicalization", "_candidate_selection", "_fallback",
