@@ -2114,6 +2114,7 @@ def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
             job_id, payload, socketio=socketio, segment_cb=on_segment,
             plan_cb=on_plan,
             source_text=source_text, full_source_text=full_source_text, style=style,
+            cancel_check=lambda: _raise_if_job_canceled(job_id),
         )
         _raise_if_job_canceled(job_id)
 

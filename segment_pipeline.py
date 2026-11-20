@@ -1199,8 +1199,13 @@ def run_streaming_pipeline(
     source_text: str = "",
     full_source_text: str = "",
     style: Optional[str] = None,
+    cancel_check: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
     """Run the overlapped pipeline for one job; return the completed result.
+
+    ``cancel_check`` raises when the user canceled the job. It is called after
+    planning and before every scene's TTS/visual work, so a canceled job stops
+    spending LLM tokens and CPU instead of rendering to the end.
 
     `plan` may be supplied pre-built (e.g. from a cached/streaming director
     run); otherwise it is created here.
@@ -1248,6 +1253,11 @@ def run_streaming_pipeline(
             source_text=source_text, job_id=job_id,
         )
 
+    def ensure_not_canceled() -> None:
+        if cancel_check is not None:
+            cancel_check()
+
+    ensure_not_canceled()
     scenes = plan["scenes"]
 
     if plan_cb is not None:
@@ -1344,6 +1354,7 @@ def run_streaming_pipeline(
     ))
 
     def prepare_tts(scene: Dict[str, Any]) -> tuple[Path, float]:
+        ensure_not_canceled()
         scene_id = int(scene["id"])
         seg_dir = segments_dir / f"scene_{scene_id:03d}"
         seg_dir.mkdir(parents=True, exist_ok=True)
@@ -1358,6 +1369,7 @@ def run_streaming_pipeline(
         scene["_prepared_tts_future"] = tts_pool.submit(prepare_tts, scene)
 
     def worker(scene: Dict[str, Any]):
+        ensure_not_canceled()
         try:
             with activate_runtime(runtime):
                 seg_info = _build_segment(
@@ -1367,6 +1379,9 @@ def run_streaming_pipeline(
                     opening_scene_ready=opening_scene_ready,
                 )
         except Exception as scene_error:  # noqa: BLE001 - isolate scene failures
+            # A cancellation surfacing inside a scene (e.g. from its TTS
+            # future) must stop the job, not trigger the emergency renderer.
+            ensure_not_canceled()
             scene_id = int(scene.get("id", 0) or 0)
             traceback.print_exc()
             _emit(
