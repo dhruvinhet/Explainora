@@ -2289,30 +2289,6 @@ def prog_part(prog: Dict[str, Any], pid: str) -> Dict[str, Any]:
     return next((p for p in prog["parts"] if p["id"] == pid), {})
 
 
-def fallback_program(scene: Dict[str, Any]) -> Dict[str, Any]:
-    """A deterministic program from the scene contract (no model call)."""
-    title = _short(scene.get("title") or scene.get("visual_goal") or "", 60)
-    entities = []
-    for entity in (scene.get("required_entities") or scene.get("entities") or [])[:5]:
-        label = entity.get("label") if isinstance(entity, dict) else entity
-        eid = entity.get("id") if isinstance(entity, dict) else None
-        if label:
-            entities.append({"id": _id(eid or label, f"e{len(entities) + 1}"), "kind": "box",
-                             "label": _short(label, 36), "refs": [eid] if eid else []})
-    if not entities:
-        words = [w for w in re.findall(r"[A-Za-z][A-Za-z\-]{3,}", str(scene.get("narration") or title))][:12]
-        chunks = [" ".join(words[i:i + 2]) for i in range(0, min(len(words), 8), 2)]
-        entities = [{"id": f"e{n + 1}", "kind": "box", "label": c_} for n, c_ in enumerate(chunks if chunks else [title or "Idea"])]
-    links = [{"from": entities[i]["id"], "to": entities[i + 1]["id"]} for i in range(len(entities) - 1)]
-    beats = [b for b in (scene.get("narration_beats") or []) if isinstance(b, dict)]
-    steps = []
-    for n, entity in enumerate(entities):
-        beat = beats[min(len(beats) - 1, n * len(beats) // max(1, len(entities)))]["id"] if beats else ""
-        steps.append({"do": "show", "on": entity["id"], "beat": beat})
-    return {"scene": {"title": title, "layout": "flow" if len(entities) > 3 else "row", "parts": entities,
-                      "links": links, "steps": steps}}
-
-
 SCENE_PROGRAM_PROMPT = """Write ONE scene as an animated diagram program (JSON). You choose what to draw and how it moves; a layout engine places everything (never give coordinates or sizes).
 
 {"scene":{"title":"short claim","layout":"row|column|grid|flow|cycle|hub|compare|stack",
@@ -2331,7 +2307,7 @@ map {places:["Germany","China"]} | group {label,layout:row|column,parts:[...<=4 
 STEP ACTIONS (the animation, in narration order): show (enter) | draw (link appears) | flow (particles stream along a link "a>b", or a pulse wave through layers) | send (a token travels "a>b") | highlight (ring; optional "item":n) | count (value counts up) | grow (bars) | next (reveal next list item / timeline event / table row / code line) | become (on the replacing part) | mark {"mark":"check"|"cross"} | zoom.
 "on" is a part id or "from>to". "at" = one or two words from the narration where it happens. "beat" = the narration beat id.
 
-RULES: 2-6 top-level parts. Labels are real nouns from the narration, never placeholders. Numbers, names and steps must match the narration exactly. Every part must matter to the narration; no decoration. Prefer motion that IS the explanation (data flowing, a token moving, a count rising, a step being checked). Use 3-8 steps spread over all beats. Output only the JSON."""
+RULES: 2-6 top-level parts. Labels are real nouns from the narration, never placeholders or drawing words (arrow, box, icon). Numbers only if stated in the scene text or INTERNAL SEMANTIC CONSTRAINTS; never invent statistics. Every required entity/fact there must be visible as a label, note, value or link label carrying its E#/F# in "refs" (never display refs). Notation: H_2O, x^2. Every part must matter to the narration; no decoration. Prefer motion that IS the explanation (data flowing, a token moving, a count rising, a step being checked). Use 3-8 steps spread over all beats; each beat gets at least one step. Output only the JSON."""
 
 PROGRAM_EXAMPLE = {"scene": {"title": "Requests are balanced across servers", "layout": "row",
                              "parts": [{"id": "users", "kind": "box", "label": "Users", "shape": "person"},
@@ -2349,4 +2325,4 @@ PROGRAM_EXAMPLE = {"scene": {"title": "Requests are balanced across servers", "l
 
 
 __all__ = ["COMPILER_NAME", "SCENE_PROGRAM_PROMPT", "PROGRAM_EXAMPLE", "compile_scene_program",
-           "fallback_program", "has_scene_program", "sanitize_program", "validate", "rich_text"]
+           "has_scene_program", "sanitize_program", "validate", "rich_text"]
