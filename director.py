@@ -1980,6 +1980,9 @@ def _repair_duration_in_batches(
     job_id: Optional[str], repair_round: int,
 ) -> Dict[str, Any]:
     """Repair only scenes outside their word contracts in bounded batches."""
+    total_within_contract = (
+        (plan.get("duration_preflight") or {}).get("status") == "pass"
+    )
     scenes = [scene for scene in plan.get("scenes", []) if isinstance(scene, dict)]
     by_id = {int(scene.get("id", index)): scene for index, scene in enumerate(scenes, 1)}
     failing: List[Dict[str, int]] = []
@@ -2002,9 +2005,16 @@ def _repair_duration_in_batches(
             1, min(6, (int(contract["target_words"]) + visual_words_per_beat - 1)
                        // visual_words_per_beat)
         )
+        # While the total script misses its duration contract, every scene
+        # outside its aim range is repaired. Once the total passes, only a
+        # scene outside its pacing range is worth an LLM call.
+        low_key, high_key = (
+            ("hard_minimum_words", "hard_maximum_words") if total_within_contract
+            else ("minimum_words", "maximum_words")
+        )
         if (
-            actual < int(contract.get("hard_minimum_words", contract["minimum_words"]))
-            or actual > int(contract.get("hard_maximum_words", contract["maximum_words"]))
+            actual < int(contract.get(low_key, contract["minimum_words"]))
+            or actual > int(contract.get(high_key, contract["maximum_words"]))
             or existing_beat_count < required_beat_count
         ):
             failing.append({

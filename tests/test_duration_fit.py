@@ -77,3 +77,33 @@ def test_collapsed_scene_is_still_rejected():
                for c in director._duration_scene_word_contracts(108, 3)]
     with pytest.raises(ValueError):
         director._validate_director_scene_contract(_plan([36, 12, 36]), budgets)
+
+
+def test_short_total_script_still_repairs_scenes_inside_the_pacing_range(monkeypatch):
+    # Regression for the relaxed gate: 131/161 words (81%) with every scene
+    # within +/-30% must still send the short scenes to repair.
+    contracts = director._duration_scene_word_contracts(161, 3)
+    plan = _plan([44, 44, 43])
+    plan["duration_preflight"] = {"status": "fail", "reason": "narration_too_short"}
+    seen = []
+
+    def fake_call(*args, **kwargs):
+        seen.append(kwargs.get("stage"))
+        raise RuntimeError("stop after selection")
+
+    monkeypatch.setattr(director, "_call_json", fake_call)
+    try:
+        director._repair_duration_in_batches(plan, 60, contracts, 4000, None, 1)
+    except Exception:  # noqa: BLE001 - only the selection matters here
+        pass
+    assert seen, "short scenes were not selected for repair"
+
+    plan["duration_preflight"] = {"status": "pass"}
+    seen.clear()
+    # Total passes and every scene is within its pacing range (one beat each,
+    # 30-word shares): a 34-word scene no longer costs an LLM repair call.
+    unchanged = director._repair_duration_in_batches(
+        _plan([34, 27, 30]) | {"duration_preflight": {"status": "pass"}},
+        30, director._duration_scene_word_contracts(90, 3), 4000, None, 1,
+    )
+    assert seen == [] and unchanged["scenes"]
