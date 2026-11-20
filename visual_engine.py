@@ -533,80 +533,64 @@ Return valid JSON only. Default schema:
 
 
 SEMANTIC_STORYBOARD_PROMPT = """
-You are the art director of an animated explainer video. For ONE scene, decide
-what the viewer must SEE while the narration plays. A local renderer draws it:
-it owns every coordinate, colour, font, icon badge and animation. You only
-choose the structure and the words.
+You direct ONE scene of an animated explainer video. Decide what is HAPPENING
+on screen while the narration plays: which illustrated ACTORS are on stage and
+what ACTIONS they perform, beat by beat. A local renderer draws illustrations,
+places everything, and animates it in sync with the voice. You never give
+coordinates, colours or fonts.
 
-PICK THE LAYOUT BY THE SHAPE OF THE IDEA (never by subject name):
-- flow: ordered steps or a cause -> effect chain (2-6 items, in order)
-- cycle: a loop that repeats (3-6 items, in order around the loop)
-- comparison: two sides (give every item group = one of exactly two names)
-- timeline: dated or ordered events (put the date/era in value)
-- hierarchy: parts of a whole / categories (relations parent -> child)
-- grid: 2-6 parallel facts, examples, reasons or properties
-- focus: one central idea with 3-6 related ideas around it (center: emphasis true)
-- sequence: messages between 2-4 actors over time (items = the actors only,
-  relations = the messages in order, each labelled; never make a message an item)
-- chart: numbers to compare (items carry numeric value; chart.type bar|line)
-- equation: a formula (equation = the formula; items = its terms, label = the
-  symbol exactly as written in the formula, detail = what it means)
-- cells: a row of values such as an array, a sequence or digits (label = value,
-  detail = index/pointer note; emphasis true on highlighted cells)
+VIEW (pick by what the viewer must see, never by subject name):
+- stage: illustrated actors that act on each other (default; most scenes)
+- chart: stated numbers compared (actors carry numeric value; chart.type bar|line|pie)
+- timeline: dated events in order (actor.when = the date or era)
+- map: places in history or geography (actor.place = a real country or region)
+- sequence: messages between 2-4 parties over time (actors = the parties only;
+  actions = the messages in order, do "send", each labelled)
+- equation: a formula built term by term (equation = the formula; actor.label =
+  a term exactly as written; detail = its meaning)
+- code: a short program (code.lines <= 8 lines; actor.line = the line it explains)
+setting (stage background): sky|land|water|space|cell|city|room|tech|plain
+arrange (stage only, optional): chain|ring|split|tree|row|hub
 
-WRITING RULES
-1. title: the scene's one-line claim in plain words (<= 48 chars), not a topic name.
-2. Labels are 1-4 words (<= 28 chars). detail is one short phrase (<= 60 chars).
-   Never write variable-like labels (no snake_case, no "x=2 units").
-3. icon: ONE common pictogram word that an icon set surely has (e.g.
-   "server", "leaf", "coin", "factory", "fan", "snowflake", "fire", "person",
-   "shield", "clock", "brain", "truck", "warning"). Pick the nearest everyday
-   object, not the technical term ("snowflake" for an evaporator, "account"
-   for an official). Use an icon for most items.
-4. Notation: write subscripts as H_2O, CO_2, x_i and powers as x^2, e^{n+1}.
-5. Numbers: show only values stated in the scene text or authorized by the
-   INTERNAL SEMANTIC CONSTRAINTS. Never invent statistics.
-6. Relations: from/to item ids; label = the verb of the connection
-   (e.g. "absorbs", "sends SYN", "causes"). Label every relation in flow,
-   cycle and sequence.
-7. beat: the beat_id (from the NARRATION-LOCKED VISUAL TIMELINE) in which
-   the narration first talks about this item or relation. Items appear in
-   that beat, so the picture builds up exactly as the voice explains it.
-   Every beat must introduce at least one item or relation.
-8. takeaway: optional one-line conclusion (<= 60 chars) shown at the end, with
-   the beat where it is said.
-9. semantic_refs: attach the E#/F# references from INTERNAL SEMANTIC
-   CONSTRAINTS to the item or relation that shows them; never display them.
-10. Use stable short ids (snake_case ids are fine; ids are never displayed).
-11. Use 3-6 items normally; max 10 for cells.
-12. Items are the things, states or ideas being explained - never parts of a
-    drawing ("x-axis", "curve", "arrow", "marker", "label" are not items).
-    The visual_action text may describe a drawing ("red cracks labeled
-    'internal problems'"); write what it MEANS ("Internal problems"), never
-    colours, shapes or the word "labeled".
-    A trend or relationship between quantities is a chart only when the
-    numbers are stated; otherwise show it as a flow or comparison.
-13. Every required entity and fact in INTERNAL SEMANTIC CONSTRAINTS must be
-    visible as an item label, detail, value or relation label, and carry its
-    E#/F# in semantic_refs. A required drawn connection ("oxygen arrow") is a
-    relation (label "releases oxygen") whose semantic_refs holds its E#.
+ACTORS (2-6): things, people, places or states being explained.
+- label 1-4 words (<= 28 chars); detail optional (<= 48 chars).
+- obj: the concrete thing to DRAW, as a common noun ("sun", "leaf", "water
+  drop", "factory", "coin", "laptop", "soldier", "castle", "virus"). Choose
+  the nearest everyday object for abstract ideas ("price tag" for prices).
+- cat: one broad category word (person, animal, plant, building, machine,
+  money, food, place, body, nature, tech, document, idea).
+- size "l" for the one hero actor; optional at: left|right|top|bottom|center|
+  top_left|top_right|bottom_left|bottom_right; group: side name for split.
+ACTIONS: {"do", "from", "to", "label", "obj", "beat"}. do is one of:
+flow (stream of particles, obj = what flows), send (one token travels),
+move (from goes to to), become (from turns into to), split (from -> several to),
+merge (several from -> one to), grow, shrink, orbit (from circles to), spin,
+pulse, highlight, shake, count (value = number shown), block (to stops from),
+connect (plain link), vanish, zoom. label = the verb (<= 3 words).
 
-Return VALID JSON only:
-{
-  "storyboard": {
-    "title": "short claim",
-    "layout": "flow|cycle|comparison|timeline|hierarchy|grid|focus|sequence|chart|equation|cells",
-    "items": [
-      {"id": "sun", "label": "Sunlight", "detail": "supplies the energy", "icon": "sun",
-        "value": "", "group": "", "emphasis": false, "beat": "beat_1", "semantic_refs": []}
-    ],
-    "relations": [{"from": "sun", "to": "leaf", "label": "powers", "beat": "beat_2"}],
-    "equation": "",
-    "chart": {"type": "bar", "unit": "", "y_label": ""},
-    "takeaway": {"text": "", "beat": ""}
-  }
-}
-Omit empty optional fields.
+RULES
+1. title: the scene's one-line claim (<= 48 chars), not a topic name.
+2. beat: the beat_id from the NARRATION-LOCKED VISUAL TIMELINE in which the
+   narration first mentions the actor or action. Every beat introduces at
+   least one actor or action, so the picture moves as the voice explains.
+3. Prefer actions that SHOW the process (flow, move, become, grow) over plain
+   connect. Every stage scene with 2+ actors has at least one action.
+4. Notation: H_2O, CO_2, x^2. Numbers only if stated in the scene text or the
+   INTERNAL SEMANTIC CONSTRAINTS; never invent statistics.
+5. Every required entity and fact in INTERNAL SEMANTIC CONSTRAINTS must be
+   visible as an actor label, detail, value or action label, carrying its
+   E#/F# in refs. Never display the refs.
+6. Write meanings, not drawing parts: never "arrow", "axis", "curve", colours.
+7. takeaway: optional conclusion (<= 60 chars) with the beat where it is said.
+
+Return VALID JSON only, omitting empty fields:
+{"storyboard": {"title": "", "view": "stage", "setting": "land",
+ "actors": [{"id": "sun", "label": "Sunlight", "obj": "sun", "cat": "nature",
+   "at": "top_left", "beat": "beat_1", "refs": ["E1"]}],
+ "actions": [{"do": "flow", "from": "sun", "to": "leaf", "obj": "light",
+   "label": "powers", "beat": "beat_2"}],
+ "chart": {"type": "bar", "unit": ""}, "equation": "", "code": {"lines": []},
+ "takeaway": {"text": "", "beat": ""}}}
 """.strip()
 
 
@@ -1895,9 +1879,9 @@ def beat_visual_timeline_instruction(scene: Dict[str, Any]) -> str:
     if VISUAL_PLANNING_MODE == "semantic":
         return (
             "NARRATION-LOCKED VISUAL TIMELINE. The scene's spoken beats, in order. "
-            "Give every storyboard item and relation the beat_id in which the "
-            "narration first speaks about it; every beat must introduce at least "
-            "one item or relation that shows what that beat says.\n"
+            "Give every actor and action the beat_id in which the narration first "
+            "speaks about it; every beat must introduce at least one actor or "
+            "action that shows what that beat says.\n"
             + json.dumps(
                 [{"beat_id": row["beat_id"], "spoken_narration": row["spoken_narration"],
                   "visual_action": row["visual_action"]} for row in timeline],
@@ -2003,8 +1987,7 @@ def create_visual_plan(
     if semantic_required:
         hard_limits = """
 ADDITIONAL HARD LIMITS FOR THIS VIDEO SCENE:
-- Use no more than 10 semantic storyboard items.
-- Prefer 3-8 items and no more than 12 relations.
+- Use 2-6 actors (max 10) and no more than 10 actions.
 - Keep labels short and do not output drawing coordinates or elements.
 - This is ONE video scene, not an entire lesson poster.
 """.strip()
@@ -2631,6 +2614,12 @@ def _sanitize_elements(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
                 e[style_key] = style_value
         if raw.get("__linecap") in {"round", "butt", "square"}:
             e["__linecap"] = raw["__linecap"]
+        # Bundled illustration name (illustration_library) and a compiler-
+        # measured stroke length for draw-on animation of curves.
+        if isinstance(raw.get("__asset"), str) and re.fullmatch(r"[a-z0-9\-]{1,64}", raw["__asset"]):
+            e["__asset"] = raw["__asset"]
+        if isinstance(raw.get("__length"), (int, float)) and 0 < float(raw["__length"]) < 20000:
+            e["__length"] = float(raw["__length"])
 
         # IMPORTANT: coordinates are NOT clamped to the canvas here. We preserve
         # the planner's geometry, then fit the whole composition uniformly.
@@ -3566,6 +3555,16 @@ def render_visual_plan(
         try:
             kind = e["type"]
             shape_filter = _effect_attr(e, sketch=sketch)
+
+            if kind == "icon" and e.get("__asset"):
+                from illustration_library import asset_markup, has_asset
+                if has_asset(e["__asset"]):
+                    size = min(float(e["width"]), float(e["height"]))
+                    opacity = float(e.get("opacity", 1))
+                    markup = asset_markup(e["__asset"], float(e["x"]), float(e["y"]), size, f"a{index}")
+                    parts.append(markup if opacity >= 0.999 else f'<g opacity="{opacity:.3f}">{markup}</g>')
+                    graphic_meta["illustrations_rendered"] = int(graphic_meta.get("illustrations_rendered", 0)) + 1
+                    continue
 
             if kind == "icon":
                 query = e["query"]

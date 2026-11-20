@@ -92,7 +92,16 @@ maximum. Keep every scene lean: redundant decorative shapes, background frames,
 and duplicate labels waste budget — spend elements on the idea, not on filler.
 Same rule for animations: spend them on elements that advance the argument."""
 
-ANIMATION_TYPES = {"fade", "draw", "move", "scale", "pulse", "pop", "wipe", "travel", "grow"}
+ANIMATION_TYPES = {"fade", "draw", "move", "scale", "pulse", "pop", "wipe", "travel", "grow",
+                   # stage motion (compiled storyboards)
+                   "vanish", "shift", "resize", "burst", "glide", "count", "flow", "idle", "sway",
+                   "spin", "orbit", "shake", "breathe", "twinkle", "camera", "zoom"}
+# Motion that runs from its start until the scene ends (a stream of light,
+# an orbit, idle breathing). Their duration is set after word alignment.
+CONTINUOUS_KINDS = {"flow", "idle", "sway", "spin", "orbit", "shake", "breathe", "twinkle", "camera"}
+# State changes that hold their end state (moved, resized, gone).
+PERSISTENT_KINDS = {"vanish", "shift", "resize"}
+ANIM_IDLE_FPS = max(4, int(os.environ.get("ANIM_IDLE_FPS", "12")))
 
 FALLBACK_DURATIONS = {"fade": 0.4, "draw": 0.6, "move": 0.5, "scale": 0.45,
                       "pulse": 0.6, "pop": 0.5, "wipe": 0.6, "travel": 1.0,
@@ -153,7 +162,7 @@ def sanitize_animations(raw: Any, narration_seconds: float, n_elements: int) -> 
     limit = MAX_ANIMATIONS_PER_SCENE + 8
     if any(isinstance(item, dict) and item.get("g") is not None for item in raw):
         # Compiled scenes group several elements per visual object.
-        limit = max(limit, 160)
+        limit = max(limit, 260)
     for item in raw[:limit]:
         if not isinstance(item, dict):
             continue
@@ -182,7 +191,33 @@ def sanitize_animations(raw: Any, narration_seconds: float, n_elements: int) -> 
             value = _num(item.get(key), None)
             if value is not None:
                 entry[key] = round(max(-1400.0, min(1400.0, value)), 2)
+        fx = _sanitize_fx(item.get("fx"))
+        if fx:
+            entry["fx"] = fx
         out.append(entry)
+    return out
+
+
+def _sanitize_fx(raw: Any) -> Dict[str, Any]:
+    """Motion parameters of stage animations (numbers, a route, a colour)."""
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for key, value in list(raw.items())[:16]:
+        if key == "q" and isinstance(value, list) and len(value) == 6:
+            try:
+                out["q"] = [max(-2000.0, min(4000.0, float(v))) for v in value]
+            except (TypeError, ValueError):
+                continue
+        elif key == "color" and isinstance(value, str) and re.fullmatch(r"#[0-9A-Fa-f]{3,8}", value):
+            out["color"] = value
+        elif key == "asset" and isinstance(value, str) and re.fullmatch(r"[a-z0-9\-]{1,64}", value):
+            out["asset"] = value
+        elif key in {"amp", "period", "phase", "dx", "dy", "s", "cx", "cy", "z", "to", "n", "speed",
+                     "size", "stop", "floor"}:
+            number = _num(value, None)
+            if number is not None and math.isfinite(number):
+                out[key] = max(-1e9, min(1e9, number))
     return out
 
 
@@ -224,12 +259,25 @@ def element_attrs_progress(anim: Dict[str, Any], p: float, element: Dict[str, An
     kind = anim["a"]
     if p <= 0.0:
         return {"opacity": "0"} if kind in APPEAR_KINDS else {}
-    if kind == "travel" and p >= 1.0:
+    if kind in {"travel", "glide", "burst"} and p >= 1.0:
         return {"opacity": "0"}
+    if kind in CONTINUOUS_KINDS or kind in PERSISTENT_KINDS:
+        return _stage_attrs(anim, min(1.0, p), element)
     if p >= 1.0:
         return {}
     ease = _ease(p)
     cx, cy = element_center(element)
+    if kind == "burst":
+        s = 0.6 + 1.1 * ease
+        return {"transform": _about(cx, cy, f"scale({s:.4f})"), "opacity": f"{max(0.0, 1.0 - p):.3f}"}
+    if kind == "glide":
+        q = (anim.get("fx") or {}).get("q")
+        if not q:
+            return {}
+        smooth = p * p * (3 - 2 * p)
+        x, y = _quad(q, smooth)
+        fade = min(1.0, p / 0.1, (1.0 - p) / 0.1)
+        return {"transform": f"translate({x - q[0]:.2f} {y - q[1]:.2f})", "opacity": f"{max(0.0, fade):.3f}"}
     if kind == "fade":
         return {"opacity": f"{ease:.3f}"}
     if kind == "pop":
@@ -264,6 +312,110 @@ def element_attrs_progress(anim: Dict[str, Any], p: float, element: Dict[str, An
     return {}
 
 
+def _quad(q: List[float], t: float) -> Tuple[float, float]:
+    u = 1.0 - t
+    return (u * u * q[0] + 2 * u * t * q[2] + t * t * q[4],
+            u * u * q[1] + 2 * u * t * q[3] + t * t * q[5])
+
+
+def _ease_in_out(p: float) -> float:
+    p = min(1.0, max(0.0, p))
+    return p * p * (3 - 2 * p)
+
+
+def _stage_attrs(anim: Dict[str, Any], p: float, element: Dict[str, Any]) -> Dict[str, str]:
+    """Attributes of continuous motion and of state changes that persist."""
+    kind = anim["a"]
+    fx = anim.get("fx") or {}
+    elapsed = p * float(anim.get("d", 1.0))
+    cx, cy = element_center(element)
+    if kind == "vanish":
+        e = _ease_in_out(p)
+        floor = min(0.6, max(0.0, float(fx.get("floor", 0.0) or 0.0)))
+        shrink = 0.45 if floor <= 0 else 0.12
+        return {"opacity": f"{max(floor, 1.0 - e * (1.0 - floor)):.3f}",
+                "transform": _about(cx, cy, f"scale({1.0 - shrink * e:.4f})")}
+    if kind == "shift":
+        e = _ease_in_out(p)
+        return {"transform": f"translate({float(fx.get('dx', 0)) * e:.2f} {float(fx.get('dy', 0)) * e:.2f})"}
+    if kind == "resize":
+        e = _ease_in_out(p)
+        s = 1.0 + (float(fx.get("s", 1.25)) - 1.0) * e
+        return {"transform": _about(cx, cy, f"scale({s:.4f})")}
+    period = max(0.4, float(fx.get("period", 3.0)))
+    phase = 2 * math.pi * elapsed / period + float(fx.get("phase", 0.0))
+    ramp = min(1.0, elapsed / 0.8)  # motion eases in instead of snapping on
+    if kind == "idle":
+        return {"transform": f"translate(0 {float(fx.get('amp', 4.0)) * ramp * math.sin(phase):.2f})"}
+    if kind == "sway":
+        return {"transform": f"translate({float(fx.get('amp', 20.0)) * math.sin(phase):.2f} 0)"}
+    if kind == "spin":
+        return {"transform": f"rotate({360.0 * elapsed / period:.2f} {cx:.2f} {cy:.2f})"}
+    if kind == "orbit":
+        ox, oy = float(fx.get("cx", cx)), float(fx.get("cy", cy))
+        angle = 360.0 * elapsed / period
+        return {"transform": f"rotate({angle:.2f} {ox:.2f} {oy:.2f}) rotate({-angle:.2f} {cx:.2f} {cy:.2f})"}
+    if kind == "shake":
+        amp = float(fx.get("amp", 3.0)) * ramp
+        return {"transform": f"translate({amp * math.sin(elapsed * 31.0):.2f} {amp * 0.6 * math.sin(elapsed * 23.0 + 1):.2f})"}
+    if kind == "breathe":
+        return {"transform": _about(cx, cy, f"scale({1.0 + 0.05 * ramp * math.sin(phase):.4f})")}
+    if kind == "twinkle":
+        return {"opacity": f"{0.55 + 0.45 * math.sin(phase):.3f}"}
+    return {}
+
+
+def _flow_particles(anim: Dict[str, Any], p: float, element_index: int) -> str:
+    """Particles streaming along a route (light, water, packets, money...)."""
+    fx = anim.get("fx") or {}
+    q = fx.get("q")
+    if not q or p <= 0.0:
+        return ""
+    elapsed = p * float(anim.get("d", 1.0))
+    n = int(max(1, min(9, fx.get("n", 5))))
+    speed = float(fx.get("speed", 0.35))
+    stop = float(fx.get("stop", 1.0))
+    color = fx.get("color", "#38BDF8")
+    asset = fx.get("asset")
+    size = float(fx.get("size", 30.0))
+    marks = []
+    for k in range(n):
+        phase = elapsed * speed - k / n
+        if phase < 0:
+            continue
+        s = phase % 1.0
+        x, y = _quad(q, s * stop)
+        alpha = min(1.0, s / 0.1, (1.0 - s) / (0.18 if stop < 1 else 0.12))
+        if alpha <= 0.02:
+            continue
+        if asset:
+            from illustration_library import asset_markup
+            marks.append(f'<g opacity="{alpha:.3f}">{asset_markup(asset, x, y, size, f"p{element_index}_{k}")}</g>')
+        else:
+            marks.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="13" fill="{color}" opacity="{0.22 * alpha:.3f}"/>'
+                         f'<circle cx="{x:.1f}" cy="{y:.1f}" r="6.5" fill="{color}" opacity="{alpha:.3f}"/>')
+    return "".join(marks)
+
+
+def _count_text(svg: str, element_index: int, anim: Dict[str, Any], p: float) -> str:
+    """Show a number counting up to its final value inside the element's text."""
+    span = _wrapper_span(svg, element_index)
+    if span is None or p >= 1.0:
+        return svg
+    start, open_end, close_end = span
+    inner = svg[open_end:close_end]
+    match = re.search(r">([^<>]*?)(\d[\d,]*(?:\.\d+)?)", inner)
+    if not match:
+        return svg
+    literal = match.group(2)
+    target = float(literal.replace(",", ""))
+    decimals = len(literal.split(".")[1]) if "." in literal else 0
+    value = target * _ease(max(0.0, p))
+    shown = f"{value:,.{decimals}f}" if "," in literal else f"{value:.{decimals}f}"
+    inner = inner[:match.start(2)] + shown + inner[match.end(2):]
+    return svg[:open_end] + inner + svg[close_end:]
+
+
 def _ease(p: float) -> float:
     return min(1.0, max(0.0, 1.0 - (1.0 - p) ** 3))  # ease-out cubic
 
@@ -291,6 +443,8 @@ def draw_dash_progress(anim: Dict[str, Any], p: float, element: Dict[str, Any]) 
 
 
 def _estimate_length(element: Dict[str, Any]) -> float:
+    if float(element.get("__length", 0) or 0) > 0:
+        return float(element["__length"])
     t = str(element.get("type", ""))
     if t in {"line", "arrow"}:
         dx = float(element.get("x2", 0)) - float(element.get("x1", 0))
@@ -519,10 +673,23 @@ def build_frame_schedule(
     total_seconds = max(0.05, float(total_seconds))
     dt = 1.0 / fps
     windows = [(float(a["t"]), float(a["t"]) + float(a["d"])) for a in animations]
-    max_frames = max(2, int(os.environ.get("ANIM_MAX_FRAMES", "900")))
+    max_frames = max(2, int(os.environ.get("ANIM_MAX_FRAMES", "1200")))
+    # Continuous motion (idle breathing, orbits, the camera) is sampled at
+    # ANIM_IDLE_FPS; everything that enters, travels or transforms gets the
+    # full rate. A stream's first seconds also get the full rate.
+    full = []
+    idle = []
+    for animation, (start, end) in zip(animations, windows):
+        if animation.get("a") in CONTINUOUS_KINDS:
+            idle.append((start, end))
+            if animation.get("a") == "flow":
+                full.append((start, min(end, start + 2.5)))
+        else:
+            full.append((start, end))
+    idle_step = max(1, int(round(fps / ANIM_IDLE_FPS)))
 
     # Union of the active intervals, snapped to the frame grid.
-    intervals = sorted((max(0.0, s), min(total_seconds, e)) for s, e in windows if e > 0)
+    intervals = sorted((max(0.0, s), min(total_seconds, e)) for s, e in full if e > 0)
     merged: List[List[float]] = []
     for s, e in intervals:
         if merged and s <= merged[-1][1] + dt:
@@ -541,14 +708,19 @@ def build_frame_schedule(
                 values.append(round((t - a_t) / max(1e-6, a_end - a_t), 4))
         return values
 
-    times: List[float] = [0.0]
+    grid = set()
     for s, e in merged:
-        k0 = int(math.floor(s / dt))
-        k1 = int(math.ceil(e / dt))
-        for k in range(k0, k1 + 1):
-            t = k * dt
-            if 0.0 < t < total_seconds and t > times[-1] + 1e-9:
-                times.append(t)
+        for k in range(int(math.floor(s / dt)), int(math.ceil(e / dt)) + 1):
+            grid.add(k)
+    for s, e in idle:
+        for k in range(int(math.floor(max(0.0, s) / dt)), int(math.ceil(min(total_seconds, e) / dt)) + 1):
+            if k % idle_step == 0:
+                grid.add(k)
+    times: List[float] = [0.0]
+    for k in sorted(grid):
+        t = k * dt
+        if 0.0 < t < total_seconds and t > times[-1] + 1e-9:
+            times.append(t)
     if len(times) > max_frames:
         step = len(times) / max_frames
         times = [times[int(i * step)] for i in range(max_frames)]
@@ -637,6 +809,45 @@ def _wrap_scene_with_camera(svg: str, frame: "AnimFrame", total: float,
     return svg
 
 
+def _wrap_with_transform(svg: str, transform: str) -> str:
+    if not transform:
+        return svg
+    svg_start = svg.find("<svg")
+    start = svg.find(">", svg_start) + 1
+    end = svg.rfind("</svg>")
+    if 0 < start < end:
+        return svg[:start] + f'<g transform="{transform}">' + svg[start:end] + "</g>" + svg[end:]
+    return svg
+
+
+def _stage_camera(t: float, total: float, animations: List[Dict[str, Any]]) -> str:
+    """A slow push-in over the scene, plus zooms onto actors when cued."""
+    from fast_render import VIDEO_WIDTH, VIDEO_HEIGHT
+    w, h = float(VIDEO_WIDTH), float(VIDEO_HEIGHT)
+    z = 1.0 + 0.035 * _ease_in_out(t / max(0.1, total))
+    cx, cy = w / 2, h / 2
+    for anim in animations:
+        if anim["a"] != "zoom":
+            continue
+        start, dur = float(anim["t"]), float(anim["d"])
+        if not (start <= t <= start + dur):
+            continue
+        ease_in = _ease_in_out((t - start) / 0.8)
+        ease_out = _ease_in_out((start + dur - t) / 0.8)
+        k = min(ease_in, ease_out)
+        tx, ty = element_center(anim.get("_element") or {})
+        target = float((anim.get("fx") or {}).get("z", 1.3))
+        z = z + (target - z) * k
+        cx = cx + (tx - cx) * k
+        cy = cy + (ty - cy) * k
+    # keep the view inside the canvas
+    cx = min(max(cx, w / (2 * z)), w - w / (2 * z))
+    cy = min(max(cy, h / (2 * z)), h - h / (2 * z))
+    if abs(z - 1.0) < 1e-4:
+        return ""
+    return f"translate({w / 2:.2f} {h / 2:.2f}) scale({z:.5f}) translate({-cx:.2f} {-cy:.2f})"
+
+
 def _element_bboxes_from_plan(
     elements: List[Dict[str, Any]],
     svg: str,
@@ -674,6 +885,16 @@ def _render_frame_svg(svg: str, animations: List[Dict[str, Any]], frame: AnimFra
             per_element.setdefault(anim["e"], []).append({"opacity": "0"})
             continue
         per_element.setdefault(anim["e"], []).append(element_attrs_progress(anim, p, element))
+    for index, anim in enumerate(animations):
+        p = frame.per_anim[index] if index < len(frame.per_anim) else 1.0
+        if anim["a"] == "count" and 0.0 <= p < 1.0:
+            patched = _count_text(patched, anim["e"], anim, p)
+        elif anim["a"] == "flow" and p > 0.0:
+            marks = _flow_particles(anim, p, anim["e"])
+            span = _wrapper_span(patched, anim["e"]) if marks else None
+            if span:
+                close_at = span[2] - len("</g>")
+                patched = patched[:close_at] + marks + patched[close_at:]
     for e_idx, items in per_element.items():
         merged = _merge_attrs(items)
         if merged:
@@ -798,6 +1019,13 @@ def render_animated_segment(
         except Exception:  # noqa: BLE001
             _words = None
     animations = narrate_align_animations(animations, total, narration, words=_words)
+    for animation in animations:
+        if animation["a"] in CONTINUOUS_KINDS:
+            # Continuous motion runs from its cue to the end of the scene.
+            animation["d"] = round(max(0.3, total - float(animation["t"])), 3)
+        elif animation["a"] == "zoom":
+            _, beat_end = _beat_window_seconds(animation, total, _words)
+            animation["d"] = round(max(1.8, min(total - float(animation["t"]), beat_end - float(animation["t"]))), 3)
     # Transforms are taken about each element's own geometry.
     for animation in animations:
         if not animation.get("_element") and 0 <= int(animation["e"]) < len(elements):
@@ -810,7 +1038,10 @@ def render_animated_segment(
     # ---- feature D: camera layer ---------------------------------------------
     # A 2D camera that drifts/zooms across the scene. Zero tokens (spec comes
     # from the planner's optional 'camera' field, ~20 extra tokens/scene).
+    stage_camera = any(a["a"] == "camera" for a in animations) and _CAMERA_ENABLED()
     camera_spec = camera_spec or {}
+    if stage_camera:
+        camera_spec = {}
     if _CAMERA_ENABLED() and camera_spec:
         for frame in frames:
             frame.seed = job_seed
@@ -837,6 +1068,9 @@ def render_animated_segment(
                 pngs.append(dedup)
                 continue
             svg_frame = _render_frame_svg(svg, animations, frame)
+            if stage_camera:
+                svg_frame = _wrap_with_transform(svg_frame, _stage_camera(frame.time, total, animations))
+                key += json.dumps({"cam": round(frame.time, 3)})
             if camera_spec:
                 # camera transform differs every frame -> unique frames
                 from fast_render import VIDEO_WIDTH as _CAM_W, VIDEO_HEIGHT as _CAM_H
@@ -864,6 +1098,10 @@ def render_animated_segment(
             f"fps={fps},scale={_VW}:{_VH}:force_original_aspect_ratio=decrease,"
             f"pad={_VW}:{_VH}:(ow-iw)/2:(oh-ih)/2:white,format=yuv420p"
         )
+        if stage_camera and total > 1.2:
+            # Scenes dip briefly through the page colour instead of cutting.
+            vf += (f",fade=t=in:st=0:d=0.3:color=0xF8FAFC,"
+                   f"fade=t=out:st={max(0.0, total - 0.28):.3f}:d=0.28:color=0xF8FAFC")
         chunks = []
         if _captions_enabled() and caption_text:
             chunks = caption_chunks_for_scene(caption_text, total)
@@ -931,7 +1169,7 @@ def render_animated_segment(
     return output_mp4
 
 
-APPEAR_KINDS = {"fade", "pop", "wipe", "travel", "grow"}
+APPEAR_KINDS = {"fade", "pop", "wipe", "travel", "grow", "burst", "glide"}
 
 
 def element_center(element: Dict[str, Any]) -> Tuple[float, float]:
