@@ -69,3 +69,17 @@ def test_openrouter_requests_fastest_route(monkeypatch):
     assert llm_provider.provider_routing_extra_body(_config("groq")) == {}
     monkeypatch.setenv("OPENROUTER_PROVIDER_SORT", "none")
     assert llm_provider.provider_routing_extra_body(_config("openrouter")) == {}
+
+
+def test_single_director_provider_gets_implicit_keyed_fallback(monkeypatch):
+    import llm_provider
+
+    monkeypatch.setenv("DIRECTOR_PROVIDER", "cerebras")
+    monkeypatch.delenv("DIRECTOR_FALLBACK_PROVIDERS", raising=False)
+    monkeypatch.setenv("CEREBRAS_API_KEY", "c-test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "o-test")
+    names = [config.provider for config in llm_provider.provider_chain("director")]
+    assert names[:2] == ["cerebras", "openrouter"]
+
+    monkeypatch.setenv("DIRECTOR_FALLBACK_PROVIDERS", "none")
+    assert [c.provider for c in llm_provider.provider_chain("director")] == ["cerebras"]

@@ -257,6 +257,13 @@ def provider_chain(role: str) -> list:
     skipped silently.
     """
     names = _configured_provider_names(role) or [_provider_for(role)]
+    if role.lower() == "director":
+        # The director is a single point of failure for every job (a Cerebras
+        # 402 failed 100% of jobs in 0.6 s). Unless disabled, any other
+        # director-capable provider that has a key is an implicit fallback.
+        fallback = os.environ.get("DIRECTOR_FALLBACK_PROVIDERS", "openrouter,cerebras").strip().lower()
+        if fallback not in {"", "none", "off", "0"}:
+            names = names + [item.strip() for item in fallback.split(",") if item.strip()]
     chain = []
     for index, name in enumerate(dict.fromkeys(names)):
         config = get_llm_config(role, name)
