@@ -511,7 +511,8 @@ def sanitize_storyboard(raw: Any) -> Dict[str, Any]:
         view = "stage"
     if view == "map":
         from illustration_library import resolve_places
-        if not resolve_places([item["place"] or item["label"] for item in items]):
+        if not resolve_places([item["place"] or item["label"] for item in items]
+                              + [item["detail"] for item in items if item["detail"]]):
             view = "stage"
     if view == "sequence" and (len(items) < 2 or not relations):
         view = "stage"
@@ -580,6 +581,7 @@ class _Scene:
         self.assets_used: Dict[str, Tuple[str, str]] = {}
         self.label_boxes: List[Tuple[float, float, float, float]] = []
         self.after: List[Any] = []   # steps that must follow the entrances
+        self.moving: set = set()      # actors whose position changes (no fixed halo)
 
     def add(self, element: Dict[str, Any], layer: int) -> str:
         base = element.get("id") or element["type"]
@@ -794,9 +796,10 @@ def _takeaway(scene: _Scene, board: Dict[str, Any], last_beat: str) -> None:
     text = scene.text("takeaway_text", CANVAS_WIDTH / 2, y + size * 0.36, lines, size, "#FFFFFF", "700",
                       layer=5, owner=pill)
     beat = last_beat or takeaway.get("beat")   # a conclusion lands once the picture is complete
-    words = _words_of(takeaway["text"])
-    scene.animate(pill, "pop", 0.45, beat, "takeaway", 0.0, words)
-    scene.animate(text, "fade", 0.4, beat, "takeaway", 0.12, words)
+    # No word anchors: the conclusion follows every other group of its beat
+    # instead of jumping to the first time one of its words is spoken.
+    scene.animate(pill, "pop", 0.45, beat, "takeaway", 0.0, [])
+    scene.animate(text, "fade", 0.4, beat, "takeaway", 0.12, [])
 
 
 # ---------------------------------------------------------------------------
@@ -1009,11 +1012,16 @@ def _place_stage(scene: _Scene, board: Dict[str, Any]) -> None:
                 if source and target not in scene.boxes:
                     scene.boxes[target] = source
         if relation["do"] == "orbit":
+            # An orbiter circles close to its centre so the whole path stays on screen.
             center = scene.boxes.get(relation["to"])
-            if center and relation["from"] not in scene.boxes:
-                size = SIZES["s"] * 0.8
-                radius = center[2] / 2 + size / 2 + 34
+            if center:
+                size = min(SIZES["s"] * 0.8, center[2] * 0.6)
+                room = min(center[0], CANVAS_WIDTH - center[0], center[1] - 90, CANVAS_HEIGHT - center[1]) - size / 2 - 8
+                radius = max(center[2] * 0.35, min(center[2] / 2 + size / 2 + 34, room))
                 scene.boxes[relation["from"]] = (center[0] + radius, center[1], size)
+                scene.moving.add(relation["from"])
+        if relation["do"] in {"move", "become", "vanish"}:
+            scene.moving.add(relation["from"])
     for item in items:   # anything still unplaced (defensive: invalid graph)
         if item["id"] not in scene.boxes:
             scene.boxes[item["id"]] = (*_stage_point(0.5, 0.5), SIZES["s"])
@@ -1273,7 +1281,8 @@ def _act(scene: _Scene, relation: Dict[str, Any], index: int, beat: str, reverse
             scene.animate(asset, "resize", 0.9, beat, group, 0.0, words, fx={"s": 1.28 if do == "grow" else 0.68})
     elif do == "orbit" and dst:
         cx, cy, _ = scene.boxes[dst]
-        for element_id in _parts_of(scene, src):
+        # The illustration circles; its name stays readable where it was introduced.
+        for element_id in [scene.asset_of[src]] if scene.asset_of.get(src) else _parts_of(scene, src):
             scene.animate(element_id, "orbit", 1.0, beat, group, 0.3, words,
                           fx={"cx": round(cx, 1), "cy": round(cy, 1), "period": 7.0})
     elif do == "spin":
@@ -1281,12 +1290,15 @@ def _act(scene: _Scene, relation: Dict[str, Any], index: int, beat: str, reverse
         if asset:
             scene.animate(asset, "spin", 1.0, beat, group, 0.0, words, fx={"period": 3.5})
     elif do in {"pulse", "highlight"}:
-        cx, cy, size = scene.boxes[src]
-        halo = scene.circle(f"glow_{index}", cx, cy, size * 0.62, tint, accent, 3, 1, 0.95)
-        scene.animate(halo, "pop", 0.45, beat, group, 0.0, words)
-        scene.animate(halo, "breathe", 1.0, beat, group, 0.45, words, fx={"period": 2.4})
-        if scene.asset_of.get(src):
-            scene.animate(scene.asset_of[src], "pulse", 0.6, beat, group, 0.1, words)
+        # With a target the effect lands on the target ("magnet induces current in coils").
+        focus = dst if dst and dst not in scene.moving else src
+        if focus not in scene.moving:
+            cx, cy, size = scene.boxes[focus]
+            halo = scene.circle(f"glow_{index}", cx, cy, size * 0.62, tint, accent, 3, 1, 0.95)
+            scene.animate(halo, "pop", 0.45, beat, group, 0.0, words)
+            scene.animate(halo, "breathe", 1.0, beat, group, 0.45, words, fx={"period": 2.4})
+        if scene.asset_of.get(focus):
+            scene.animate(scene.asset_of[focus], "pulse", 0.6, beat, group, 0.1, words)
     elif do == "shake":
         asset = scene.asset_of.get(src)
         if asset:
@@ -1317,9 +1329,20 @@ def _act(scene: _Scene, relation: Dict[str, Any], index: int, beat: str, reverse
         return
     # Label of a non-route action: a small caption above the actor.
     if relation.get("label") and do not in {"appear"}:
-        cx, cy, size = scene.boxes.get(dst if do in {"become", "merge"} and dst else src, scene.boxes[src])
-        ids, _, _ = scene.callout(f"act_{index}_label", cx, cy - size / 2 - 50, relation["label"], 17,
-                                  fill=accent, ink="#FFFFFF", max_width=220, refs=refs)
+        anchor = src
+        if dst and (do in {"become", "merge", "orbit"} or (do in {"pulse", "highlight"} and dst not in scene.moving)):
+            anchor = dst
+        cx, cy, size = scene.boxes.get(anchor, scene.boxes[src])
+        y = cy - size / 2 - 50
+        for _ in range(4):   # step clear of earlier captions
+            if not any(abs(cx - (bx0 + bx1) / 2) < 150 and abs(y - (by0 + by1) / 2) < 34
+                       for bx0, by0, bx1, by1 in scene.label_boxes):
+                break
+            y -= 40
+        y = max(y, 96.0)
+        ids, cw, ch = scene.callout(f"act_{index}_label", cx, y, relation["label"], 17,
+                                    fill=accent, ink="#FFFFFF", max_width=220, refs=refs)
+        scene.label_boxes.append((cx - cw / 2, y, cx + cw / 2, y + ch))
         for k, element_id in enumerate(ids):
             scene.animate(element_id, "fade", 0.35, beat, group, 0.4 + 0.05 * k, words)
 
@@ -1575,7 +1598,9 @@ def _transform_d(d: str, scale: float, ox: float, oy: float) -> str:
 def _view_map(scene: _Scene, board: Dict[str, Any]) -> set:
     from illustration_library import resolve_places, world
     data = world()
-    places = {item["id"]: resolve_places([item["place"] or item["label"]]) for item in board["items"]}
+    places = {item["id"]: resolve_places([item["place"] or item["label"]])
+              or (resolve_places([item["detail"]]) if item.get("detail") else [])
+              for item in board["items"]}
     resolved = [cid for ids in places.values() for cid in ids]
     boxes = [data["countries"][cid]["main"] for cid in resolved]
     scale, ox, oy, view = _map_transform(boxes)

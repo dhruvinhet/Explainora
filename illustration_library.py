@@ -149,6 +149,7 @@ LEXICON.update({
     "impulse": "high-voltage", "spike": "high-voltage", "electric signal": "high-voltage",
     "electrical signal": "high-voltage", "channel": "door", "pore": "door", "gate": "door",
     "organ": "anatomical-heart",
+    "pool": "water-wave",   # polysemy: the billiards "pool" asset is never meant
 })
 
 
@@ -197,10 +198,11 @@ def _library() -> Dict[str, Dict]:
             data = json.load(handle)
     index: Dict[str, Dict[str, float]] = {}
     for name, words in data["keywords"].items():
-        weak = data["groups"].get(name) in _WEAK_GROUPS
+        if data["groups"].get(name) in _WEAK_GROUPS:
+            continue   # faces, keycaps and flags: reachable by exact name only
         name_words = set(name.split("-"))
         for word in words:
-            weight = (3.0 if word in name_words else 1.2) * (0.35 if weak else 1.0)
+            weight = 3.0 if word in name_words else 1.2
             for key in {word, _lemma(word)}:
                 slot = index.setdefault(key, {})
                 slot[name] = max(slot.get(name, 0.0), weight)
@@ -228,8 +230,22 @@ def _strong(phrase: str, assets: Dict[str, Any]) -> str:
     return ""
 
 
+# Shape and container words say nothing about what to draw ("code block",
+# "tree diagram", "paper strip"); the noun before them is the real head.
+_VAGUE = {"line", "lines", "arrow", "arrows", "box", "block", "strip", "shape", "diagram", "symbol",
+          "icon", "thing", "object", "item", "piece", "blob", "dot", "circle", "square", "tag", "label",
+          "snippet", "segment", "part", "area", "zone", "region", "layer", "unit", "screenshot",
+          "picture", "image", "graphic", "visual", "card", "panel", "node"}
+
+
+def _content(words: List[str]) -> List[str]:
+    kept = [w for w in words if w not in _VAGUE and _lemma(w) not in _VAGUE]
+    return kept or words
+
+
 def _head(words: List[str]) -> str:
-    """The head noun (last word) carries the meaning of a compound phrase."""
+    """The head noun (last content word) carries the meaning of a compound phrase."""
+    words = _content(words)
     if words:
         for key in (words[-1], _lemma(words[-1])):
             if key in LEXICON:
@@ -257,18 +273,24 @@ def resolve(query: str, category: str = "", label: str = "") -> Tuple[str, str]:
         if hit:
             return hit, "lexicon"
     scores: Dict[str, float] = {}
+    counted: Dict[Tuple[str, str], float] = {}
     for rank, phrase in enumerate(phrases):
-        words = _words(phrase)
+        words = _content(_words(phrase))
         for position, word in enumerate(words):
             head = 1.6 if position == len(words) - 1 else 1.0
             for key in {word, _lemma(word)}:
                 for name, weight in lib["index"].get(key, {}).items():
-                    scores[name] = scores.get(name, 0.0) + weight * head * (1.0 if rank == 0 else 0.8)
+                    # a word shared by the object and the label counts once
+                    gain = weight * head * (1.0 if rank == 0 else 0.8)
+                    previous = counted.get((_lemma(word), name), 0.0)
+                    if gain > previous:
+                        scores[name] = scores.get(name, 0.0) + gain - previous
+                        counted[(_lemma(word), name)] = gain
     best = max(scores.items(), key=lambda kv: (kv[1], -len(kv[0].split("-")), kv[0])) if scores else None
     if best and best[1] >= 3.0:
         return best[0], "keyword"
     for phrase in phrases:
-        for word in reversed(_words(phrase)):
+        for word in reversed(_content(_words(phrase))):
             if _lemma(word) in LEXICON:
                 return LEXICON[_lemma(word)], "lexicon"
     cat = " ".join(_words(category))

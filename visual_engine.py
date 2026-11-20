@@ -543,7 +543,9 @@ VIEW (pick by what the viewer must see, never by subject name):
 - stage: illustrated actors that act on each other (default; most scenes)
 - chart: stated numbers compared (actors carry numeric value; chart.type bar|line|pie)
 - timeline: dated events in order (actor.when = the date or era)
-- map: places in history or geography (actor.place = a real country or region)
+- map: history or geography where WHERE matters (empires, conquest, trade
+  routes, migration, climate zones). Every actor located somewhere gets
+  place = a real modern country or region ("Mongolia", "Egypt", "Western Europe")
 - sequence: messages between 2-4 parties over time (actors = the parties only;
   actions = the messages in order, do "send", each labelled)
 - equation: a formula built term by term (equation = the formula; actor.label =
@@ -556,7 +558,8 @@ ACTORS (2-6): things, people, places or states being explained.
 - label 1-4 words (<= 28 chars); detail optional (<= 48 chars).
 - obj: the concrete thing to DRAW, as a common noun ("sun", "leaf", "water
   drop", "factory", "coin", "laptop", "soldier", "castle", "virus"). Choose
-  the nearest everyday object for abstract ideas ("price tag" for prices).
+  the nearest everyday object for abstract ideas ("price tag" for prices);
+  never a shape word (line, arrow, box, block, strip, diagram).
 - cat: one broad category word (person, animal, plant, building, machine,
   money, food, place, body, nature, tech, document, idea).
 - size "l" for the one hero actor; optional at: left|right|top|bottom|center|
