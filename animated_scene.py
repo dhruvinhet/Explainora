@@ -215,18 +215,28 @@ def element_attrs_progress(anim: Dict[str, Any], p: float, element: Dict[str, An
         return {}
 
     ease = _ease(p)
+    # The injected opacity replaces the element's own attribute, so it must
+    # end at the element's opacity, not 1.0. Otherwise a 0.6 tint overlay
+    # fades in to fully opaque and hides everything beneath it. Icons keep
+    # their opacity on the wrapper group, so the animation stays relative.
+    base = 1.0
+    if str(element.get("type", "")).lower() != "icon":
+        try:
+            base = max(0.0, min(1.0, float(element.get("opacity", 1.0))))
+        except (TypeError, ValueError):
+            base = 1.0
     if kind == "fade":
-        return {"opacity": f"{ease:.3f}"}
+        return {"opacity": f"{ease * base:.3f}"}
     if kind == "pop":
         s = 0.8 + 0.2 * _pop_curve(p)
-        return {"transform": f"scale({s:.3f})", "opacity": f"{min(1.0, p * 3):.3f}"}
+        return {"transform": f"scale({s:.3f})", "opacity": f"{min(1.0, p * 3) * base:.3f}"}
     if kind == "scale":
         s = 0.55 + 0.45 * ease
         return {"transform": f"scale({s:.3f})"}
     if kind == "pulse":
         amp = 0.10 * (1.0 - p)
         val = 1.0 + amp * __import__("math").sin(p * __import__("math").pi)
-        return {"opacity": f"{min(1.0, val):.3f}"}
+        return {"opacity": f"{min(1.0, val) * base:.3f}"}
     if kind == "move":
         dx = 18.0 * (1.0 - ease)
         dy = 10.0 * (1.0 - ease)

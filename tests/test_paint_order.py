@@ -92,3 +92,16 @@ def test_small_composition_is_enlarged_for_video_scale(monkeypatch):
     assert 1.4 <= layout["scale"] <= 1.5
     monkeypatch.setenv("FOREGROUND_MAX_SCALE_BOOST", "1.2")
     assert _compute_layout_transform(elements)["scale"] == 1.2
+
+
+def test_fade_ends_at_the_elements_own_opacity():
+    """Measured: a 0.6-opacity sky tint faded in to fully opaque and hid the
+    sun and rays beneath it (sky30 scene 3)."""
+    from animated_scene import element_attrs_progress
+
+    tint = {"type": "rect", "opacity": 0.6}
+    for kind in ("fade", "pop", "pulse"):
+        attrs = element_attrs_progress({"a": kind}, 1.0, tint)
+        assert float(attrs["opacity"]) <= 0.6 + 1e-6, kind
+    assert element_attrs_progress({"a": "fade"}, 1.0, {"type": "rect"})["opacity"] == "1.000"
+    assert element_attrs_progress({"a": "fade"}, 1.0, {"type": "icon", "opacity": 0.5})["opacity"] == "1.000"
