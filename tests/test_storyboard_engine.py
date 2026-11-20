@@ -105,3 +105,21 @@ def test_compiled_scene_never_inherits_another_scenes_geometry() -> None:
     assert resolved["_continuity"]["reason"] == "compiled_scene_self_contained"
     assert [e["id"] for e in resolved["elements"]] == [e["id"] for e in current["elements"]]
     assert resolved["animations"] == current["animations"]
+
+
+def test_dense_storyboard_stays_inside_the_element_budget() -> None:
+    import storyboard_engine
+    import visual_engine
+
+    assert storyboard_engine.ELEMENT_BUDGET == visual_engine.MAX_ELEMENTS
+    raw = {
+        "title": "Six linked stages", "layout": "flow",
+        "items": [{"id": f"s{i}", "label": f"Stage {i}", "detail": "what happens here",
+                   "beat": f"beat_{i}"} for i in range(1, 7)],
+        "relations": [{"from": f"s{i}", "to": f"s{i + 1}", "label": "feeds", "beat": f"beat_{i}"}
+                      for i in range(1, 6)],
+        "takeaway": {"text": "Each stage feeds the next", "beat": "beat_6"},
+    }
+    plan = build_storyboard_scene(raw)
+    assert len(plan["elements"]) <= visual_engine.MAX_ELEMENTS
+    assert visual_engine.normalize_visual_plan(plan)["elements"]

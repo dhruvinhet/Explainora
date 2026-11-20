@@ -546,8 +546,8 @@ PICK THE LAYOUT BY THE SHAPE OF THE IDEA (never by subject name):
 - hierarchy: parts of a whole / categories (relations parent -> child)
 - grid: 2-6 parallel facts, examples, reasons or properties
 - focus: one central idea with 3-6 related ideas around it (center: emphasis true)
-- sequence: messages between 2-4 actors over time (items = actors,
-  relations = messages in order, each with a short label)
+- sequence: messages between 2-4 actors over time (items = the actors only,
+  relations = the messages in order, each labelled; never make a message an item)
 - chart: numbers to compare (items carry numeric value; chart.type bar|line)
 - equation: a formula (equation = the formula; items = its terms, label = the
   symbol exactly as written in the formula, detail = what it means)

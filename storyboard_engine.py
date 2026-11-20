@@ -307,8 +307,15 @@ def _icon_available(query: str) -> bool:
         return False
 
 
+# Same capacity as visual_engine.MAX_ELEMENTS (checked by a test).
+ELEMENT_BUDGET = 64
+
+
 class _Scene:
-    def __init__(self) -> None:
+    def __init__(self, lean: bool = False) -> None:
+        # lean drops purely decorative marks (card shadows, step chips,
+        # travelling tokens) so a dense scene stays inside ELEMENT_BUDGET.
+        self.lean = lean
         self.elements: List[Dict[str, Any]] = []
         self.anims: List[Dict[str, Any]] = []
         self._ids = set()
@@ -361,15 +368,16 @@ class _Scene:
 
     def card(self, eid: str, x: float, y: float, w: float, h: float, accent: str = "",
              fill: str = CARD, refs: Optional[List[str]] = None, rx: float = 20) -> List[str]:
-        shadow = self.add({"type": "rect", "id": f"{eid}_shadow", "x": x, "y": y + 6, "width": w,
-                           "height": h, "rx": rx, "fill": SHADOW, "stroke": "none",
-                           "stroke_width": 0, "opacity": 0.07}, 1)
+        shadow = None if self.lean else self.add({
+            "type": "rect", "id": f"{eid}_shadow", "x": x, "y": y + 6, "width": w,
+            "height": h, "rx": rx, "fill": SHADOW, "stroke": "none",
+            "stroke_width": 0, "opacity": 0.07}, 1)
         body = {"type": "rect", "id": eid, "x": round(x, 1), "y": round(y, 1), "width": round(w, 1),
                 "height": round(h, 1), "rx": rx, "fill": fill, "stroke": accent or CARD_STROKE,
                 "stroke_width": 2.5 if accent else 1.5}
         if refs:
             body["semantic_refs"] = refs
-        return [shadow, self.add(body, 2)]
+        return ([shadow] if shadow else []) + [self.add(body, 2)]
 
     def badge(self, eid: str, cx: float, cy: float, r: float, item: Dict[str, Any],
               accent: str, tint: str, solid: bool = False, number: Optional[int] = None) -> List[str]:
@@ -418,7 +426,7 @@ class _Scene:
             words = _anchor_words(label)
             self.animate(plate, "fade", 0.35, beat, group, offset + 0.35, words)
             self.animate(text, "fade", 0.35, beat, group, offset + 0.4, words)
-        if travel:
+        if travel and not self.lean:
             dot = self.add({"type": "circle", "id": f"{eid}_token", "x": round(x1, 1), "y": round(y1, 1),
                             "radius": 9, "fill": travel, "stroke": "#FFFFFF", "stroke_width": 3}, 3)
             self.animate(dot, "travel", 1.1, beat, group, offset + 0.55, dx=x2 - x1, dy=y2 - y1)
@@ -487,7 +495,7 @@ def _vertical_card(scene: _Scene, item: Dict[str, Any], index: int, x: float, y:
     pad = max(0.0, (h - m["natural"]) / 2)
     cy = y + pad + 22 + r
     ids += scene.badge(item["id"], x + w / 2, cy, r, item, accent, tint)
-    if number is not None:
+    if number is not None and not scene.lean:
         chip = scene.add({"type": "circle", "id": f"{item['id']}_step", "x": x + 26, "y": y + 26,
                           "radius": 15, "fill": accent, "stroke": "none", "stroke_width": 0}, 2)
         ids.append(chip)
@@ -1056,18 +1064,8 @@ _LAYOUT_BUILDERS = {
 }
 
 
-def build_storyboard_scene(raw: Any) -> Dict[str, Any]:
-    """Compile a storyboard into a finished, animated visual plan."""
-    board = sanitize_storyboard(raw)
-    if not board:
-        return {}
-    _items_by_beat_order(board["items"])
-    # Icon lookups are network-bound and independent: resolve them together.
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(board["items"])))) as pool:
-        for item, ok in zip(board["items"], pool.map(_icon_available, [i["icon"] for i in board["items"]])):
-            item["_icon_ok"] = ok
-    scene = _Scene()
+def _compose(board: Dict[str, Any], lean: bool) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    scene = _Scene(lean)
     first_beat = next((item["beat"] for item in board["items"] if item["beat"]), "")
 
     if board["title"]:
@@ -1096,7 +1094,24 @@ def build_storyboard_scene(raw: Any) -> Dict[str, Any]:
         beat = board["takeaway"].get("beat") or (board["items"][-1]["beat"] if board["items"] else "")
         scene.reveal([pill, dot, text], beat, "takeaway", _anchor_words(takeaway), kind="wipe")
 
-    elements, animations = scene.finish()
+    return scene.finish()
+
+
+def build_storyboard_scene(raw: Any) -> Dict[str, Any]:
+    """Compile a storyboard into a finished, animated visual plan."""
+    board = sanitize_storyboard(raw)
+    if not board:
+        return {}
+    _items_by_beat_order(board["items"])
+    # Icon lookups are network-bound and independent: resolve them together.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(board["items"])))) as pool:
+        for item, ok in zip(board["items"], pool.map(_icon_available, [i["icon"] for i in board["items"]])):
+            item["_icon_ok"] = ok
+    elements, animations = _compose(board, lean=False)
+    if len(elements) > ELEMENT_BUDGET:
+        elements, animations = _compose(board, lean=True)
+
     representation_counts: Dict[str, int] = {}
     for element in elements:
         representation_counts[element["type"]] = representation_counts.get(element["type"], 0) + 1
