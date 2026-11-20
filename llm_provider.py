@@ -65,12 +65,26 @@ class LLMConfig:
     default_headers: Dict[str, str]
 
 
-def _provider_for(role: str) -> str:
+def _configured_provider_names(role: str) -> list:
+    """Ordered provider names for a role.
+
+    ``DIRECTOR_PROVIDER`` / ``PLANNER_PROVIDER`` (or ``LLM_PROVIDER``) may be a
+    single provider or a comma-separated priority list such as
+    ``openrouter,cerebras``. The first entry is the primary provider; later
+    entries are used only when an earlier provider rejects the account
+    (billing, revoked key, removed model). A single value keeps the old
+    behaviour exactly.
+    """
     explicit = os.environ.get(f"{role.upper()}_PROVIDER", "").strip()
     if not explicit:
         explicit = os.environ.get("LLM_PROVIDER", "").strip()
-    if explicit:
-        provider = explicit.lower()
+    return [item.strip().lower() for item in explicit.split(",") if item.strip()]
+
+
+def _provider_for(role: str) -> str:
+    names = _configured_provider_names(role)
+    if names:
+        provider = names[0]
     else:
         # Production historically defaulted to NVIDIA even when only a Groq
         # or Cerebras key was configured. Select the first actually usable
@@ -92,12 +106,17 @@ def _provider_for(role: str) -> str:
     return provider
 
 
-def get_llm_config(role: str) -> LLMConfig:
+def get_llm_config(role: str, provider: Optional[str] = None) -> LLMConfig:
     role = role.strip().lower()
     if role not in {"director", "planner"}:
         raise ValueError("LLM role must be 'director' or 'planner'.")
 
-    provider = _provider_for(role)
+    provider = (provider or _provider_for(role)).strip().lower()
+    if provider not in SUPPORTED_PROVIDERS:
+        choices = ", ".join(sorted(SUPPORTED_PROVIDERS))
+        raise ValueError(
+            f"Unsupported {role} LLM provider {provider!r}. Choose one of: {choices}."
+        )
     prefix = provider.upper()
 
     api_key = os.environ.get(f"{prefix}_API_KEY")
@@ -223,6 +242,62 @@ def fit_completion_token_budget(
             "GROQ_OTPM_SAFETY_TOKENS."
         )
     return min(requested_tokens, available, usable_output)
+
+
+def provider_chain(role: str) -> list:
+    """Configs for every configured provider of ``role`` that has a key.
+
+    The primary provider is always first (even without a key, so the existing
+    missing-key error stays explicit). Fallback providers without a key are
+    skipped silently.
+    """
+    names = _configured_provider_names(role) or [_provider_for(role)]
+    chain = []
+    for index, name in enumerate(dict.fromkeys(names)):
+        config = get_llm_config(role, name)
+        if index == 0 or config.api_key:
+            chain.append(config)
+    return chain
+
+
+# HTTP statuses that mean "this provider/account cannot serve the request at
+# all" (billing, revoked key, forbidden, model removed). Retrying the same
+# provider can never succeed, so the caller should move to the next provider.
+_ACCOUNT_ERROR_STATUSES = {401, 402, 403, 404, 410}
+
+
+def is_provider_account_error(error: Exception) -> bool:
+    status = getattr(error, "status_code", None)
+    if status is None:
+        response = getattr(error, "response", None)
+        status = getattr(response, "status_code", None)
+    try:
+        if int(status) in _ACCOUNT_ERROR_STATUSES:
+            return True
+    except (TypeError, ValueError):
+        pass
+    text = str(error).lower()
+    return any(marker in text for marker in (
+        "payment required", "insufficient credits", "insufficient_quota",
+        "invalid api key", "invalid_api_key", "model_not_found",
+    ))
+
+
+def provider_routing_extra_body(config: LLMConfig) -> Dict[str, object]:
+    """Provider-specific routing hints merged into ``extra_body``.
+
+    OpenRouter serves gpt-oss-120b from several hosts whose speed differs by
+    ~6x (measured: 165 tok/s on the default route vs 950 tok/s with
+    ``sort=throughput``). The director is on the critical path to the first
+    scene, so default to the fastest route. ``OPENROUTER_PROVIDER_SORT`` may be
+    ``throughput``, ``latency``, ``price`` or empty to use OpenRouter defaults.
+    """
+    if config.provider != "openrouter":
+        return {}
+    sort = os.environ.get("OPENROUTER_PROVIDER_SORT", "throughput").strip().lower()
+    if sort in {"throughput", "latency", "price"}:
+        return {"provider": {"sort": sort}}
+    return {}
 
 
 def missing_key_message(config: LLMConfig) -> str:

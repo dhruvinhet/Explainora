@@ -3,6 +3,8 @@ import math
 import os
 import re
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -1199,9 +1201,114 @@ def _synchronize_semantic_contracts_after_factual_repair(
                     if supported(value, f"beat_{beat_index}.exact_anchors")
                 ]
 
+_director_provider_lock = threading.Lock()
+_director_provider_disabled_until: Dict[str, float] = {}
+_director_clients: Dict[str, Any] = {}
+
+
+def _director_candidates() -> List[Any]:
+    """Healthy director providers in priority order.
+
+    A provider that rejected the account (HTTP 401/402/403/404/410, e.g. an
+    unpaid Cerebras key) is skipped for ``DIRECTOR_PROVIDER_COOLDOWN_SECONDS``
+    so later jobs go straight to the working provider instead of paying a
+    failed round trip each time.
+    """
+    from llm_provider import provider_chain
+
+    chain = provider_chain("director")
+    now = time.time()
+    with _director_provider_lock:
+        healthy = [
+            config for config in chain
+            if _director_provider_disabled_until.get(config.provider, 0.0) <= now
+        ]
+    return healthy or chain
+
+
+def _director_client(config: Any) -> Any:
+    if config.provider == DIRECTOR_LLM.provider and client is not None:
+        return client
+    with _director_provider_lock:
+        cached = _director_clients.get(config.provider)
+        if cached is None:
+            cached = create_llm_client(config)
+            _director_clients[config.provider] = cached
+        return cached
+
+
+def _disable_director_provider(config: Any, error: Exception) -> None:
+    cooldown = max(
+        30.0, float(os.environ.get("DIRECTOR_PROVIDER_COOLDOWN_SECONDS", "900"))
+    )
+    with _director_provider_lock:
+        _director_provider_disabled_until[config.provider] = time.time() + cooldown
+    print(
+        f"[director] provider {config.provider} rejected the request "
+        f"({type(error).__name__}: {str(error)[:120]}); using the next configured "
+        f"provider for the next {int(cooldown)}s"
+    )
+
+
 def _require_client() -> None:
-    if client is None:
+    if not any(config.api_key for config in _director_candidates()):
         raise RuntimeError(missing_key_message(DIRECTOR_LLM))
+
+
+def _director_request_kwargs(
+    config: Any, system_prompt: str, payload_text: str, max_tokens: int,
+    stage: str, job_id: Optional[str],
+) -> Dict[str, Any]:
+    """Build one provider-specific JSON-mode request for the director."""
+    from llm_provider import provider_routing_extra_body
+
+    provider = config.provider
+    model = config.model
+    model_lower = model.lower()
+    kwargs: Dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": payload_text},
+        ],
+        # Set temperature only. Do not simultaneously override top_p.
+        "temperature": 0.2,
+        "max_tokens": max_tokens,
+        "stream": False,
+        "_stage": stage,
+        "_job_id": job_id,
+    }
+    kwargs["max_tokens"] = fit_completion_token_budget(
+        config, kwargs["messages"], max_tokens,
+    )
+    extra_body: Dict[str, Any] = {}
+    if provider == "nvidia" and "deepseek-v4" in model_lower:
+        extra_body = {
+            "reasoning_effort": "none",
+            "chat_template_kwargs": {"thinking": False, "reasoning_effort": "none"},
+        }
+    elif provider in {"groq", "openrouter", "cerebras"}:
+        kwargs["response_format"] = {"type": "json_object"}
+        if model_lower.startswith(("openai/gpt-oss-", "gpt-oss-")):
+            if provider == "groq":
+                extra_body = {"reasoning_effort": "low", "include_reasoning": False}
+            elif provider == "openrouter":
+                # Small hidden reasoning allowance for plan quality; excluded
+                # from the returned JSON so it cannot corrupt parsing.
+                extra_body = {"reasoning": {"effort": "low", "exclude": True}}
+            else:
+                extra_body = {"reasoning_effort": "low"}
+        elif model_lower.startswith("qwen/qwen3.6-"):
+            extra_body = {"reasoning_effort": "none", "include_reasoning": False}
+    elif "nemotron-3" in model_lower:
+        thinking_enabled = os.environ.get("NEMOTRON_THINKING", "false").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        extra_body = {"chat_template_kwargs": {"enable_thinking": thinking_enabled}}
+    extra_body.update(provider_routing_extra_body(config))
+    if extra_body:
+        kwargs["extra_body"] = extra_body
+    return kwargs
 
 
 def _extract_json_object(text: str) -> str:
@@ -1244,51 +1351,8 @@ def _extract_json_object(text: str) -> str:
     raise ValueError("Unclosed JSON object in LLM output.")
 
 
-def _call_json(
-    system_prompt: str,
-    user_payload: Any,
-    max_tokens: Optional[int] = None,
-    stage: str = "director",
-    job_id: Optional[str] = None,
-    response_validator: Optional[Callable[[Dict[str, Any]], None]] = None,
-) -> Dict[str, Any]:
-
-    _require_client()
-
-    if isinstance(user_payload, str):
-        payload_text = user_payload
-    else:
-        payload_text = json.dumps(
-            user_payload,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-
-    if max_tokens is None:
-        max_tokens = int(
-            os.environ.get(
-                "DIRECTOR_MAX_TOKENS",
-                "20000",
-            )
-        )
-
-    safe_max_tokens = max(
-        512,
-        min(
-            int(max_tokens),
-            32768,
-        ),
-    )
-
-    model_lower = DIRECTOR_MODEL.lower()
-
-    last_error = None
-
-    for attempt in range(1, 4):
-
-        if attempt == 1:
-
-            extra_instruction = """
+_RETRY_INSTRUCTIONS = (
+    """
 Return exactly ONE complete valid JSON object.
 
 Do not use markdown.
@@ -1303,11 +1367,8 @@ video duration.
 Do not duplicate narration inside visual_prompt.
 
 Make sure the entire JSON object is completed before stopping.
-""".strip()
-
-        elif attempt == 2:
-
-            extra_instruction = """
+""".strip(),
+    """
 RETRY: your previous response was invalid or incomplete.
 
 Return ONE COMPLETE JSON object.
@@ -1323,11 +1384,8 @@ Reduce unnecessary JSON size:
 Do NOT remove required teaching content merely to reduce JSON.
 
 Complete the final closing brace.
-""".strip()
-
-        else:
-
-            extra_instruction = """
+""".strip(),
+    """
 EMERGENCY COMPACT JSON MODE.
 
 Return exactly one JSON object.
@@ -1340,8 +1398,43 @@ word contracts can still be satisfied.
 Do not output any additional commentary.
 
 The JSON MUST be complete.
-""".strip()
+""".strip(),
+)
 
+
+def _call_json(
+    system_prompt: str,
+    user_payload: Any,
+    max_tokens: Optional[int] = None,
+    stage: str = "director",
+    job_id: Optional[str] = None,
+    response_validator: Optional[Callable[[Dict[str, Any]], None]] = None,
+    max_attempts: int = 3,
+) -> Dict[str, Any]:
+    """One director JSON call with bounded content retries and provider failover.
+
+    * Content problems (truncation, invalid JSON, validator rejection) retry up
+      to ``max_attempts`` times with a progressively stricter instruction.
+    * Account problems (billing/revoked key/removed model) do not consume an
+      attempt: the provider is disabled for a cooldown and the same attempt is
+      sent to the next provider in ``DIRECTOR_PROVIDER``.
+    """
+    _require_client()
+    if isinstance(user_payload, str):
+        payload_text = user_payload
+    else:
+        payload_text = json.dumps(user_payload, ensure_ascii=False, separators=(",", ":"))
+    if max_tokens is None:
+        max_tokens = int(os.environ.get("DIRECTOR_MAX_TOKENS", "20000"))
+    safe_max_tokens = max(512, min(int(max_tokens), 32768))
+    print_raw = os.environ.get("DIRECTOR_PRINT_RAW", "0").strip() == "1"
+    max_attempts = max(1, min(3, int(max_attempts)))
+
+    from llm_provider import is_provider_account_error, pooled_create
+
+    last_error: Optional[BaseException] = None
+    for attempt in range(1, max_attempts + 1):
+        extra_instruction = _RETRY_INSTRUCTIONS[min(attempt, 3) - 1]
         if last_error is not None:
             extra_instruction += (
                 "\n\nTHE PREVIOUS RESPONSE FAILED THIS LOCAL CONTRACT:\n"
@@ -1349,319 +1442,61 @@ The JSON MUST be complete.
                 + "\nCorrect that exact defect. The response will be rejected again "
                 "unless every stated scene and word budget passes."
             )
-
-        effective_system = (
-            system_prompt
-            + "\n\n"
-            + extra_instruction
-        )
-
-        kwargs = {
-            "model": DIRECTOR_MODEL,
-
-            "messages": [
-                {
-                    "role": "system",
-                    "content": effective_system,
-                },
-                {
-                    "role": "user",
-                    "content": payload_text,
-                },
-            ],
-
-            # Set temperature only.
-            # Do not simultaneously override top_p.
-            "temperature": 0.2,
-
-            "max_tokens": safe_max_tokens,
-
-            "stream": False,
-
-            "_stage": stage,
-
-            "_job_id": job_id,
-        }
-
-        kwargs["max_tokens"] = fit_completion_token_budget(
-            DIRECTOR_LLM,
-            kwargs["messages"],
-            safe_max_tokens,
-        )
-
-        # ===============================================
-        # NEMOTRON
-        #
-        # Disable thinking for structured JSON calls.
-        # We want generation tokens spent on final JSON,
-        # not a reasoning trace.
-        # ===============================================
-
-        thinking_status = "default"
-
-        if LLM_PROVIDER == "nvidia" and "deepseek-v4" in model_lower:
-            kwargs["extra_body"] = {
-                "reasoning_effort": "none",
-                "chat_template_kwargs": {
-                    "thinking": False,
-                    "reasoning_effort": "none",
-                },
-            }
-            thinking_status = "disabled"
-
-        elif LLM_PROVIDER in {"groq", "openrouter", "cerebras"}:
-            kwargs["response_format"] = {"type": "json_object"}
-            if model_lower.startswith("openai/gpt-oss-") or model_lower.startswith("gpt-oss-"):
-                if LLM_PROVIDER == "groq":
-                    kwargs["extra_body"] = {
-                        "reasoning_effort": "low",
-                        "include_reasoning": False,
-                    }
-                elif LLM_PROVIDER == "openrouter":
-                    # OpenRouter's normalized reasoning control. Keep a small
-                    # reasoning allowance for plan quality but exclude it from
-                    # the returned JSON so it cannot corrupt parsing.
-                    kwargs["extra_body"] = {
-                        "reasoning": {
-                            "effort": "low",
-                            "exclude": True,
-                        }
-                    }
-                else:
-                    # Cerebras accepts the OpenAI-compatible GPT-OSS reasoning
-                    # control and automatically hides reasoning in JSON mode.
-                    kwargs["extra_body"] = {"reasoning_effort": "low"}
-                thinking_status = "low (hidden)"
-            elif model_lower.startswith("qwen/qwen3.6-"):
-                kwargs["extra_body"] = {
-                    "reasoning_effort": "none",
-                    "include_reasoning": False,
-                }
-                thinking_status = "disabled"
-
-        elif "nemotron-3" in model_lower:
-
-            thinking_enabled = (
-                os.environ.get(
-                    "NEMOTRON_THINKING",
-                    "false",
-                ).strip().lower()
-                in {
-                    "1",
-                    "true",
-                    "yes",
-                    "on",
-                }
+        effective_system = system_prompt + "\n\n" + extra_instruction
+        candidates = _director_candidates()
+        for position, config in enumerate(candidates):
+            kwargs = _director_request_kwargs(
+                config, effective_system, payload_text, safe_max_tokens, stage, job_id,
             )
-
-            kwargs["extra_body"] = {
-                "chat_template_kwargs": {
-                    "enable_thinking": (
-                        thinking_enabled
-                    )
-                }
-            }
-            thinking_status = (
-                "enabled"
-                if thinking_enabled
-                else "disabled"
-            )
-
-        print("\n")
-        print("=" * 80)
-        print(
-            f"DIRECTOR ATTEMPT {attempt}/3"
-        )
-        print("=" * 80)
-
-        print(
-            "provider:",
-            LLM_PROVIDER,
-        )
-
-        print(
-            "model:",
-            DIRECTOR_MODEL,
-        )
-
-        print(
-            "max_tokens:",
-            kwargs["max_tokens"],
-        )
-
-        print(
-            "thinking:",
-            thinking_status,
-        )
-
-        print("=" * 80)
-
-        try:
-
-            from llm_provider import pooled_create
-
-            response = pooled_create(
-                client,
-                DIRECTOR_LLM,
-                kwargs,
-                max_key_failovers=-1,
-            )
-
-            if not response.choices:
-                raise RuntimeError(
-                    "Director returned no choices."
-                )
-
-            choice = response.choices[0]
-
-            message = choice.message
-
-            content = (
-                message.content
-                or ""
-            )
-
-            finish_reason = getattr(
-                choice,
-                "finish_reason",
-                None,
-            )
-
-            reasoning_content = getattr(
-                message,
-                "reasoning_content",
-                None,
-            )
-
-            if reasoning_content:
-
-                print(
-                    "\n========== DIRECTOR REASONING =========="
-                )
-
-                print(
-                    reasoning_content
-                )
-
-                print(
-                    "========================================\n"
-                )
-
             print(
-                "\n========== DIRECTOR RAW OUTPUT =========="
+                f"[director] {stage} attempt {attempt}/{max_attempts} "
+                f"provider={config.provider} model={config.model} "
+                f"max_tokens={kwargs['max_tokens']}"
             )
-
-            print(
-                content
-            )
-
-            print(
-                "=========================================\n"
-            )
-
-            print(
-                "finish_reason:",
-                finish_reason,
-            )
-
-            print(
-                "characters:",
-                len(content),
-            )
-
-            if finish_reason == "length":
-
-                last_error = RuntimeError(
-                    "Director reached max_tokens."
-                )
-
-                print(
-                    "Director output was truncated."
-                )
-
-                continue
-
-            if not content.strip():
-
-                last_error = RuntimeError(
-                    "Director returned empty output."
-                )
-
-                continue
-
             try:
-
-                json_text = (
-                    _extract_json_object(
-                        content
-                    )
+                response = pooled_create(
+                    _director_client(config), config, kwargs, max_key_failovers=-1,
                 )
-
-                result = json.loads(
-                    json_text
-                )
-
-                if not isinstance(
-                    result,
-                    dict,
-                ):
-                    raise ValueError(
-                        "Director JSON root "
-                        "must be an object."
-                    )
-
-                # JSON mode guarantees syntax, not application semantics. Some
-                # providers return a perfectly valid {"error": ...} object when
-                # they decline an oversized structured request. Treat that as a
-                # failed attempt so the compact retry modes are actually used.
+            except Exception as request_error:  # noqa: BLE001 - classified below
+                last_error = request_error
+                if is_provider_account_error(request_error) and position + 1 < len(candidates):
+                    _disable_director_provider(config, request_error)
+                    continue
+                if is_provider_account_error(request_error):
+                    _disable_director_provider(config, request_error)
+                print(f"[director] request failed: {request_error!r}")
+                break
+            if not response.choices:
+                last_error = RuntimeError("Director returned no choices.")
+                break
+            choice = response.choices[0]
+            content = choice.message.content or ""
+            finish_reason = getattr(choice, "finish_reason", None)
+            if print_raw:
+                print("\n========== DIRECTOR RAW OUTPUT ==========")
+                print(content)
+                print("=========================================\n")
+            print(f"[director] finish_reason={finish_reason} characters={len(content)}")
+            if finish_reason == "length":
+                last_error = RuntimeError("Director reached max_tokens.")
+                break
+            if not content.strip():
+                last_error = RuntimeError("Director returned empty output.")
+                break
+            try:
+                result = json.loads(_extract_json_object(content))
+                if not isinstance(result, dict):
+                    raise ValueError("Director JSON root must be an object.")
+                # JSON mode guarantees syntax, not application semantics.
                 if response_validator is not None:
                     response_validator(result)
-
-                print(
-                    f"Director attempt "
-                    f"{attempt} succeeded."
-                )
-
                 return result
-
-            except Exception as parse_error:
-
-                last_error = (
-                    parse_error
-                )
-
-                print(
-                    "Director JSON parse failed:"
-                )
-
-                print(
-                    repr(
-                        parse_error
-                    )
-                )
-
-                continue
-
-        except Exception as request_error:
-
-            last_error = (
-                request_error
-            )
-
-            print(
-                "Director request failed:"
-            )
-
-            print(
-                repr(
-                    request_error
-                )
-            )
-
-            continue
-
+            except Exception as parse_error:  # noqa: BLE001 - retried with feedback
+                last_error = parse_error
+                print(f"[director] response rejected: {parse_error!r}")
+                break
     raise RuntimeError(
-        "Director failed after 3 attempts. "
+        f"Director failed after {max_attempts} attempts. "
         f"Last error: {last_error}"
     )
 
