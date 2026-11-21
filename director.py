@@ -173,9 +173,12 @@ CORE RULE: duration defines teaching capacity while the user's question defines 
   ("anatomical human heart", "Gutenberg printing press", "plant cell diagram", "Silk Road trade map",
   "steam locomotive cutaway", "transformer neural network diagram"). Include the field word that
   removes ambiguity ("kidney glomerulus", not "glomerulus"). It names the real subject, never the
-  analogy's prop, an action or a mood. Scenes about living things, machines, places, history,
-  materials, space or instruments almost always have one: fill it. Leave it "" only for a purely
-  abstract scene (an argument, a formula, code, statistics, a comparison of ideas).
+  analogy's prop, an action or a mood: a photosynthesis scene compared to a factory shows "leaf
+  chloroplast", never "factory worker". When the idea itself is abstract, name the concrete thing the
+  narration is about that can be pictured: a person, artefact, machine, building, organism or place
+  ("medieval knight in armour" for feudal duty, "gold coin" for inflation, "Hubble space telescope"
+  for discovery). Fill it for almost every scene; leave it "" only when the scene is purely a chart of
+  numbers, an equation or code.
 
 Return strict JSON only.
 """.strip()

@@ -82,6 +82,21 @@ unset GHCR_READ_TOKEN
   OpenRouter returned 402 (no credit) in testing: either add credit or set
   `CAPACITY_OVERFLOW_PROVIDER=none`.
 
+* **AI-drawn illustrations (v6):** if no real picture passes the gate, the
+  scene's object is drawn as a flat vector SVG by `qwen-3.8-27b` on Cerebras.
+  It uses the existing `CEREBRAS_API_KEY`. On the current key this model's
+  limits are 300 requests/min and 150K tokens/min, separate from the
+  director's `gpt-oss-120b` (5/min). The worker needs outbound HTTPS to
+  `api.cerebras.ai`. No new Python packages or RAM are needed: SVG rendering
+  uses cairosvg, which is already installed.
+  - Drawings are cached under `/app/work/media_cache/drawings` by normalized
+    object name.
+  - `ILLUSTRATIONS=0` turns the feature off; the other `ILLUSTRATION_*`
+    variables are listed in production.env.example.
+  - Measured cost: about $0.005 per drawing that passes on the first try and
+    about $0.02 with the one retry. A 120 s video cost $0.057, versus $0.015
+    without drawings.
+
 ## 3. Configure Cloudflare
 
 Create an `A` record for the application hostname pointing at the reserved OCI

@@ -69,6 +69,12 @@ CEREBRAS_MODEL_PRICING: Dict[str, Dict[str, Any]] = {
         "output_per_million": 0.75,
         "cached_input_multiplier": 1.0,
     },
+    # vector illustrations (illustrator.py); docs page models/qwen-3.8-27b, 2026-11-21
+    "qwen-3.8-27b": {
+        "input_per_million": 0.99,
+        "output_per_million": 1.49,
+        "cached_input_multiplier": 1.0,
+    },
 }
 
 

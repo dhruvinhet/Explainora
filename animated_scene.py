@@ -99,7 +99,9 @@ ANIMATION_TYPES = {"fade", "draw", "move", "scale", "pulse", "pop", "wipe", "tra
                    "vanish", "shift", "resize", "burst", "glide", "count", "flow", "idle", "sway",
                    "spin", "orbit", "shake", "breathe", "twinkle", "camera", "zoom",
                    # real pictures: slow Ken Burns drift, a Lottie animation playing
-                   "kenburns", "play"}
+                   "kenburns", "play",
+                   # a drawn illustration: one named part drawn in (fx.rank)
+                   "reveal"}
 # Motion that runs from its start until the scene ends (a stream of light,
 # an orbit, idle breathing). Their duration is set after word alignment.
 CONTINUOUS_KINDS = {"flow", "idle", "sway", "spin", "orbit", "shake", "breathe", "twinkle", "camera",
@@ -107,7 +109,7 @@ CONTINUOUS_KINDS = {"flow", "idle", "sway", "spin", "orbit", "shake", "breathe",
 # Continuous kinds that need every frame (an animation playing back).
 FULL_RATE_CONTINUOUS = {"play"}
 # State changes that hold their end state (moved, resized, gone).
-PERSISTENT_KINDS = {"vanish", "shift", "resize"}
+PERSISTENT_KINDS = {"vanish", "shift", "resize", "reveal"}
 ANIM_IDLE_FPS = max(4, int(os.environ.get("ANIM_IDLE_FPS", "12")))
 
 FALLBACK_DURATIONS = {"fade": 0.4, "draw": 0.6, "move": 0.5, "scale": 0.45,
@@ -223,7 +225,7 @@ def _sanitize_fx(raw: Any) -> Dict[str, Any]:
         elif key == "asset" and isinstance(value, str) and re.fullmatch(r"[a-z0-9\-]{1,64}", value):
             out["asset"] = value
         elif key in {"amp", "period", "phase", "dx", "dy", "s", "cx", "cy", "z", "to", "n", "speed",
-                     "size", "stop", "floor", "shrink"}:
+                     "size", "stop", "floor", "shrink", "rank"}:
             number = _num(value, None)
             if number is not None and math.isfinite(number):
                 out[key] = max(-1e9, min(1e9, number))
@@ -362,8 +364,8 @@ def _stage_attrs(anim: Dict[str, Any], p: float, element: Dict[str, Any]) -> Dic
         z = kenburns_zoom(anim, p)
         fx_, fy_ = float(fx.get("cx", cx)), float(fx.get("cy", cy))
         return {"transform": f"translate({fx_:.2f} {fy_:.2f}) scale({z:.5f}) translate({-fx_:.2f} {-fy_:.2f})"}
-    if kind == "play":
-        return {}
+    if kind in {"play", "reveal"}:
+        return {}   # the raster worker draws these into the picture itself
     period = max(0.4, float(fx.get("period", 3.0)))
     phase = 2 * math.pi * elapsed / period + float(fx.get("phase", 0.0))
     ramp = min(1.0, elapsed / 0.8)  # motion eases in instead of snapping on
@@ -1057,6 +1059,7 @@ def _media_state(media: Dict[str, Any], media_index: Optional[int], animations: 
     """What the picture looks like in this frame (opacity, crop, Lottie frame)."""
     items, zoom, play_t = [], 1.0, None
     focus = None
+    reveal: Dict[int, float] = {}
     for index, anim in enumerate(animations):
         if media_index is None or int(anim["e"]) != media_index:
             continue
@@ -1067,6 +1070,9 @@ def _media_state(media: Dict[str, Any], media_index: Optional[int], animations: 
             focus = (float(fx.get("cx", 0.0)), float(fx.get("cy", 0.0)))
         elif anim["a"] == "play":
             play_t = max(0.0, p * float(anim.get("d", 0.0)))
+        elif anim["a"] == "reveal":
+            rank = int((anim.get("fx") or {}).get("rank", 0))
+            reveal[rank] = max(reveal.get(rank, 0.0), min(1.0, max(0.0, p)))
         else:
             items.append(element_attrs_progress(anim, p, anim.get("_element") or {}))
     merged = _merge_attrs(items) if items else {}
@@ -1080,6 +1086,9 @@ def _media_state(media: Dict[str, Any], media_index: Optional[int], animations: 
     elif zoom > 1.0 and focus is not None:
         state["z"] = round(zoom, 4)
         state["c"] = [round(v, 2) for v in focus]
+    if media["kind"] == "drawing":
+        # progress of each part being drawn in, in reveal order (0 = not yet)
+        state["r"] = [round(_ease_in_out(reveal.get(i, 0.0)), 2) for i in range(len(media.get("reveal") or []))]
     return state
 
 

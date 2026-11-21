@@ -43,6 +43,48 @@ class _Media:
     def __init__(self):
         self.images = {}
         self.lotties = {}
+        self.drawings = {}
+
+    def _drawing(self, spec):
+        """A drawn illustration with its parts drawn in so far.
+
+        Layers are composited in document order (so overlaps stay right);
+        a part being drawn in fades up and settles from 14 px below.
+        """
+        from PIL import Image
+        reveal = list(spec.get("reveal") or [])
+        progress = list(spec.get("r") or [])
+        key = (spec["path"], tuple(progress))
+        cached = self.drawings.get(key)
+        if cached is not None:
+            return cached
+        layers = []
+        for layer in spec.get("layers") or []:
+            img = self.images.get(layer["path"])
+            if img is None:
+                img = self.images[layer["path"]] = Image.open(layer["path"]).convert("RGBA")
+            layers.append((layer["part"], img))
+        size = layers[0][1].size if layers else (1, 1)
+        canvas = Image.new("RGBA", size, (255, 255, 255, 255))
+        for part, img in layers:
+            a = 1.0
+            if part in reveal:
+                rank = reveal.index(part)
+                a = float(progress[rank]) if rank < len(progress) else 1.0
+            if a <= 0.01:
+                continue
+            if a < 0.999:
+                faded = img.copy()
+                faded.putalpha(faded.getchannel("A").point(lambda v, a=a: int(v * a)))
+                shifted = Image.new("RGBA", size, (0, 0, 0, 0))
+                shifted.paste(faded, (0, int(round((1.0 - a) * 14))))
+                canvas.alpha_composite(shifted)
+            else:
+                canvas.alpha_composite(img)
+        if len(self.drawings) > 64:
+            self.drawings.clear()
+        self.drawings[key] = canvas
+        return canvas
 
     def layer(self, spec, width, height):
         from PIL import Image, ImageDraw
@@ -67,6 +109,9 @@ class _Media:
             else:
                 frame = anim.render_pillow_frame(frame_num=int(spec.get("f", 0)), width=size[0], height=size[1])
             picture.alpha_composite(frame.convert("RGBA"))
+        elif spec["kind"] == "drawing":
+            source = self._drawing(spec)
+            picture = source.resize(size, Image.BICUBIC, box=_crop(spec, *source.size)).convert("RGBA")
         else:
             source = self.images.get(spec["path"])
             if source is None:

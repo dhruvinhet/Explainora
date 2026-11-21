@@ -73,3 +73,23 @@ the results in videos.
 - **Renderer licences:** rlottie-python is LGPL-2.1 (dynamically linked
   wheel, unmodified). svgelements is MIT. fastembed is Apache-2.0. The CLIP
   ViT-B/32 ONNX weights are MIT (OpenAI CLIP).
+
+## AI-drawn illustrations (v6) — counsel to confirm
+
+When no free-licensed picture fits a scene, the worker asks Qwen 3.8 27B
+(open weights, served by Cerebras) to draw the scene's object as a vector
+SVG.
+
+- The output is generated per video. It is credited on screen as
+  "Illustration drawn by AI for this video" and listed in `credits.json` with
+  the model name.
+- **Open questions:**
+  - who owns or may license AI-generated output in each launch market
+    (copyright may not subsist);
+  - Cerebras' terms for commercial use of model output;
+  - whether the AI-generated drawings must be labelled under India's IT Rules
+    or the EU AI Act (Art. 50) transparency duties. The on-screen line is a
+    start.
+- The drawing prompt asks for generic textbook objects, not a style imitation
+  or a trademark, and a reviewer call checks each drawing. A drawing could
+  still resemble a protected design or logo by chance.

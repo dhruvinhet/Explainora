@@ -377,6 +377,10 @@ def _build_emergency_segment(
 # per-scene segment builder
 # ---------------------------------------------------------------------------
 
+FIRST_SCENE_DRAW_BUDGET = float(os.environ.get("ILLUSTRATION_FIRST_SCENE_BUDGET", "6"))
+RETRY_WAIT_SECONDS = 60.0   # draw() bounds itself (two calls with their own timeouts)
+
+
 def _build_segment(
     job_id: str,
     scene: Dict[str, Any],
@@ -441,13 +445,46 @@ def _build_segment(
         with activate_runtime(runtime) if runtime is not None else nullcontext():
             # Real pictures are looked up while the narrator voices the scene
             # (one search per scene; nothing is offered unless it passes the gate).
+            # One visual source per scene: a real picture when one passes the
+            # gate, else an AI-drawn vector illustration of the same object,
+            # else (or for flows/charts/code, the planner's call) a scene program.
             media: List[Dict[str, Any]] = []
-            if str(scene.get("show") or "").strip():
+            drawing_stats: Dict[str, Any] = {}
+            show = str(scene.get("show") or "").strip()
+            drawer = None
+            try:
+                import illustrator
+                if illustrator.enabled():
+                    drawer = illustrator
+            except Exception:  # noqa: BLE001
+                drawer = None
+            if drawer is not None:
+                reviewed = drawer.review_show(show, narration, job_id, str(scene.get("_video_topic") or ""))
+                if reviewed != show:
+                    drawing_stats["show_from_director"] = show
+                    show = reviewed
+            if show:
+                # Search and draw at the same time; the planner gets the real
+                # pictures that passed the gate plus the drawing and uses one.
+                from concurrent.futures import ThreadPoolExecutor as _Pool
+                drawing_future = None
+                pool = _Pool(max_workers=1)
+                if drawer is not None:
+                    drawing_future = pool.submit(drawer.draw, show, narration, job_id,
+                                                 FIRST_SCENE_DRAW_BUDGET if scene_id == 1 else 0.0)
+                pool.shutdown(wait=False)
                 try:
                     from asset_library import find_candidates
-                    media = find_candidates(str(scene["show"]), context=narration)
-                except Exception as media_error:  # noqa: BLE001 - no pictures, the scene is drawn
+                    media = find_candidates(show, context=narration)
+                except Exception as media_error:  # noqa: BLE001 - no pictures, maybe a drawing
                     print(f"Scene {scene_id} media lookup failed: {media_error}")
+                if drawing_future is not None:
+                    try:
+                        drawn, stats_ = drawing_future.result(timeout=RETRY_WAIT_SECONDS)
+                        drawing_stats.update(stats_)
+                        media = media + drawn
+                    except Exception as draw_error:  # noqa: BLE001 - no drawing: pictures or program
+                        print(f"Scene {scene_id} illustration failed: {draw_error}")
             plan = create_visual_plan(
                 visual_prompt,
                 anim_prompt=anim_prompt,
@@ -461,9 +498,9 @@ def _build_segment(
             used = [{**p["asset"]["credit"], "kind": p["asset"]["kind"]}
                     for p in (plan.get("scene_program") or {}).get("parts", [])
                     if isinstance(p, dict) and p.get("kind") == "media" and isinstance(p.get("asset"), dict)]
-            plan["_media"] = {"show": str(scene.get("show") or ""),
+            plan["_media"] = {"show": show,
                               "offered": [{k: c[k] for k in ("id", "source", "kind", "title", "score")} for c in media],
-                              "used": used}
+                              "used": used, "drawing": drawing_stats}
             try:
                 (seg_dir / "media.json").write_text(json.dumps(plan["_media"], indent=1), encoding="utf-8")
             except Exception:  # noqa: BLE001 - diagnostics only
@@ -1444,6 +1481,7 @@ def run_streaming_pipeline(
     tts_pool = ThreadPoolExecutor(max_workers=tts_workers)
     for scene in scenes:
         scene["_prepared_tts_future"] = tts_pool.submit(prepare_tts, scene)
+        scene["_video_topic"] = str(plan.get("title") or plan.get("topic") or "")[:120]
 
     def worker(scene: Dict[str, Any]):
         ensure_not_canceled()

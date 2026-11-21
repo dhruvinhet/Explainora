@@ -336,6 +336,7 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
                 target = close[0] if len(close) == 1 else None
             callouts.append({"text": text, "target": target["box"] if target else None,
                              "target_text": target["text"] if target else "",
+                             "target_part": target.get("part") if target else None,
                              "at": _text(item.get("at"), 40), "beat": _beat(item.get("beat"))})
         part["callouts"] = callouts[:MAX_CALLOUTS]
         part["asset"] = asset
@@ -1622,7 +1623,7 @@ def spec_media(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
             ids.append(c.text(f"{pid}_label", x, y, head, hf, pid, THEME["ink"], "700", align="left"))
         ix, iy = x, y + hh + (body_h - img_h - credit_h) / 2
         box = (ix, iy, ix + img_w, iy + img_h)
-        media_kind = "lottie" if asset["kind"] == "animation" else "image"
+        media_kind = {"animation": "lottie", "drawing": "drawing"}.get(asset["kind"], "image")
         frame = c.rect(f"{pid}_frame", ix - 2, iy - 2, img_w + 4, img_h + 4, pid, "none", THEME["card_stroke"], 2,
                        rx=10, layer=1, role="backdrop")
         media = c.rect(f"{pid}_media", ix, iy, img_w, img_h, pid, "none", layer=1)
@@ -1630,6 +1631,22 @@ def spec_media(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
         el["__media"] = {"kind": media_kind, "path": asset["path"], "w": asset["width"], "h": asset["height"],
                          "frames": int(asset.get("frames") or 0), "fps": float(asset.get("fps") or 0.0),
                          "radius": 10, "crop": asset.get("crop")}
+        item_reveal: List[Optional[int]] = [None] * len(callouts)
+        if media_kind == "drawing":
+            # A drawing is built part by part: the parts its callouts name are
+            # drawn in when each callout is spoken, the rest are there from the start.
+            layer_parts = [l["part"] for l in asset.get("layers", [])]
+            reveal: List[str] = []
+            for n, cl in enumerate(callouts):
+                tp = cl.get("target_part")
+                if tp in layer_parts and tp not in reveal:
+                    reveal.append(tp)
+            if reveal and len(reveal) == len([lp for lp in layer_parts if lp != "base"]) and "base" not in layer_parts:
+                reveal = reveal[1:]      # never open on an empty frame
+            for n, cl in enumerate(callouts):
+                tp = cl.get("target_part")
+                item_reveal[n] = reveal.index(tp) if tp in reveal else None
+            el["__media"].update(layers=asset.get("layers", []), reveal=reveal)
         ids += [frame, media]
         credit = c.text(f"{pid}_credit", ix, iy + img_h + 6 * km, credit_lines, cf, pid, THEME["muted"],
                         align="left")
@@ -1643,9 +1660,11 @@ def spec_media(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
         for n, (callout, (lines, f, ch)) in enumerate(zip(callouts, chips)):
             row = []
             color = accent
-            if callout["target"]:
+            tb = callout["target"]
+            if tb and media_kind == "drawing" and (tb[2] - tb[0]) * (tb[3] - tb[1]) > 0.6:
+                tb = None      # the part is most of the drawing: a ring would just frame the picture
+            if tb:
                 number += 1
-                tb = callout["target"]
                 rb = (ix + tb[0] * img_w - 6, iy + tb[1] * img_h - 5, ix + tb[2] * img_w + 6, iy + tb[3] * img_h + 5)
                 rb = (max(ix + 3, rb[0]), max(iy + 3, rb[1]), min(ix + img_w - 3, rb[2]), min(iy + img_h - 3, rb[3]))
                 ring = c.rect(f"{pid}_ring{n}", rb[0], rb[1], rb[2] - rb[0], rb[3] - rb[1], pid, "none", color, 3.5,
@@ -1664,7 +1683,7 @@ def spec_media(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
             r = 12 * km
             badge = c.circle(f"{pid}_cdot{n}", cx0 + 22 * km, cy + ch / 2, r, pid, color, layer=3)
             row += [chip, badge]
-            if callout["target"]:
+            if tb:
                 row.append(c.text(f"{pid}_cnum{n}", cx0 + 22 * km, cy + ch / 2 - THEME["floor"] * 0.62, [str(number)],
                                   THEME["floor"], pid, "#FFFFFF", "800", layer=4))
             row.append(c.text(f"{pid}_ctext{n}", cx0 + 44 * km, cy + (ch - block_h(lines, f)) / 2, lines, f, pid,
@@ -1677,13 +1696,13 @@ def spec_media(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
             fy = sum((b[1] + b[3]) / 2 for b in ring_boxes) / len(ring_boxes)
         else:
             fx, fy = ix + img_w * 0.5, iy + img_h * 0.42
-        cap = 1.0 if media_kind == "lottie" else (1.05 if ring_boxes else 1.08)
+        cap = 1.0 if media_kind == "lottie" else (1.04 if media_kind == "drawing" else (1.05 if ring_boxes else 1.08))
         zoom = _media_zoom(box, (fx, fy), ring_boxes, cap)
         return {"all": ids + [e for r_ in rows for e in r_], "shape": frame, "items": rows, "item_boxes": boxes,
                 "body": ids, "accent": accent, "tint": tint, "media": media, "overlays": overlays,
                 "zoom": zoom, "focus": (round(fx, 1), round(fy, 1)), "media_kind": media_kind,
                 "item_words": [_anchor_words(cl["at"], cl["text"]) for cl in callouts],
-                "item_steps": [(cl["at"], cl["beat"]) for cl in callouts]}
+                "item_steps": [(cl["at"], cl["beat"]) for cl in callouts], "item_reveal": item_reveal}
 
     return Spec(w, h, draw)
 
@@ -2303,6 +2322,9 @@ class _Timeline:
         for eid in items[n_]:
             kind, d, o = _entrance_kind(self.by_id[eid])
             anims.append((eid, kind, d, o, None))
+        reveal = (h.get("item_reveal") or [])[n_] if n_ < len(h.get("item_reveal") or []) else None
+        if reveal is not None:
+            anims.append((h["media"], "reveal", 0.7, 0.0, {"rank": reveal}))
         if self.parts[pid]["kind"] == "sequence" and self.room():
             route = h["routes"][n_]
             token = self._token(route, h["accent"], f"{pid}_tok{n_}")
@@ -2758,6 +2780,12 @@ def _compile_scene_program(raw: Any, beats: Optional[List[Dict[str, Any]]] = Non
     # step that touches a later part
     mentioned = {s["on"].split(">")[0] for s in prog["steps"]} | {s["on"].split(">")[-1] for s in prog["steps"]}
     parent = _parent_of(prog)
+    first = str((beats or [{}])[0].get("id") or "") if beats else ""
+    for p in prog["parts"]:
+        if p["kind"] == "media":
+            # the picture is the scene's subject: it is there from the first
+            # word (never an empty plate waiting for a later cue)
+            timeline.enter(p["id"], [], first)
     for s in prog["steps"]:
         ends = [parent.get(x, x) for x in s["on"].split(">")]
         upto = max((order.index(e) for e in ends if e in order), default=-1)

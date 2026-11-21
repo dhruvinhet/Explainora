@@ -1875,6 +1875,42 @@ def _scene_fact_text(text: str, constraints: Optional[Dict[str, Any]], doc_excer
     return " ".join(parts)
 
 
+_PROGRAM_ONLY_KINDS = {"chart", "timeline", "code", "equation", "table", "sequence", "layers"}
+
+
+def picture_first(scene: Any, media: Optional[List[Dict[str, Any]]], narration: str) -> Any:
+    """One visual source per scene, enforced: when a drawing of the scene's
+    object was made, a program that ignores it (boxes) becomes the drawing.
+
+    A program stays a program for what pictures cannot show: a flow of three
+    or more linked steps, a chart of numbers, a table, a timeline, code or an
+    equation.
+    """
+    drawn = [c for c in (media or []) if isinstance(c, dict) and c.get("kind") == "drawing"]
+    if not drawn or not isinstance(scene, dict):
+        return scene
+    parts = [p for p in (scene.get("parts") or []) if isinstance(p, dict)]
+    kinds = {str(p.get("kind") or "").lower() for p in parts}
+    for p in parts:
+        kinds |= {str(c.get("kind") or "").lower() for c in (p.get("parts") or []) if isinstance(c, dict)}
+    links = [l for l in (scene.get("links") or []) if isinstance(l, dict)]
+    if "media" in kinds or kinds & _PROGRAM_ONLY_KINDS or (len(parts) >= 3 and len(links) >= 2):
+        return scene      # a real flow of steps, a chart, a timeline, code or an equation
+    from asset_library import _stem, _words
+    spoken = {_stem(w): w for w in _words(narration)}
+    callouts = []
+    for label in drawn[0].get("labels") or []:
+        hits = [spoken[_stem(w)] for w in _words(label["text"]) if _stem(w) in spoken]
+        if hits:
+            callouts.append({"text": label["text"], "target": label["text"], "at": hits[0]})
+        if len(callouts) == 3:
+            break
+    forced = {"title": scene.get("title") or "", "takeaway": scene.get("takeaway") or "",
+              "parts": [{"id": "pic", "kind": "media", "use": drawn[0]["id"], "callouts": callouts}]}
+    print(f"picture-first: planner ignored the drawing; showing {drawn[0]['title']!r} with {len(callouts)} callouts")
+    return forced
+
+
 def create_visual_plan(
     text: str,
     anim_prompt: Optional[str] = None,
@@ -2200,6 +2236,7 @@ Only visualize the main idea of THIS scene.
             # default. A semantic storyboard is compiled only when explicitly
             # returned for a genuinely structured scene.
             if has_scene_program(raw_plan):
+                raw_plan["scene"] = picture_first(raw_plan.get("scene"), media, text)
                 compiled_plan = compile_scene_program(
                     raw_plan.get("scene"), beats,
                     facts=_scene_fact_text(text, semantic_constraints, doc_excerpts),
@@ -2562,16 +2599,34 @@ def _safe_points(value: Any) -> str:
 
 def _sanitize_media_spec(raw: Any) -> Optional[Dict[str, Any]]:
     """A real picture placed by the scene compiler (asset_library cache only)."""
-    if not isinstance(raw, dict) or raw.get("kind") not in {"image", "lottie"}:
+    if not isinstance(raw, dict) or raw.get("kind") not in {"image", "lottie", "drawing"}:
         return None
     try:
         from asset_library import CACHE_DIR
-        path = Path(str(raw.get("path") or "")).resolve()
-        if not path.is_file() or not str(path).startswith(str(Path(CACHE_DIR).resolve())):
+        root = str(Path(CACHE_DIR).resolve())
+
+        def cached(value: Any) -> Optional[str]:
+            path = Path(str(value or "")).resolve()
+            return str(path) if path.is_file() and str(path).startswith(root) else None
+
+        path = cached(raw.get("path"))
+        if not path:
             return None
-        return {"kind": raw["kind"], "path": str(path), "w": int(raw.get("w") or 0), "h": int(raw.get("h") or 0),
+        spec = {"kind": raw["kind"], "path": path, "w": int(raw.get("w") or 0), "h": int(raw.get("h") or 0),
                 "frames": int(raw.get("frames") or 0), "fps": float(raw.get("fps") or 0.0),
                 "radius": float(raw.get("radius") or 0.0), "crop": _media_crop(raw.get("crop"))}
+        if raw["kind"] == "drawing":
+            layers = []
+            for layer in (raw.get("layers") or [])[:12]:
+                lp = cached(layer.get("path")) if isinstance(layer, dict) else None
+                if lp:
+                    layers.append({"part": re.sub(r"[^\w\-]", "", str(layer.get("part") or ""))[:40], "path": lp})
+            if not layers:
+                return None
+            names = {l["part"] for l in layers}
+            spec["layers"] = layers
+            spec["reveal"] = [str(r) for r in (raw.get("reveal") or []) if str(r) in names][:8]
+        return spec
     except Exception:  # noqa: BLE001
         return None
 

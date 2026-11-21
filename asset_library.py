@@ -645,16 +645,41 @@ def planner_block(candidates: List[Dict[str, Any]]) -> str:
     """The candidate list as the visual planner sees it."""
     if not candidates:
         return ""
-    lines = ["PICTURE SEARCH RESULTS for this scene (a search can return a different subject that shares a word; "
-             "use one only if its title and description are about exactly what this narration explains):"]
+    if all(c["kind"] == "drawing" for c in candidates):
+        lines = ["PICTURE for this scene: no real photo fitted, so the real object was drawn as a clean vector "
+                 "illustration (checked to be recognisable). Its named parts appear one by one when the callout "
+                 "that targets them is spoken:"]
+    else:
+        lines = ["PICTURE SEARCH RESULTS for this scene (a search can return a different subject that shares a word; "
+                 "use one only if its title and description are about exactly what this narration explains):"]
     for c in candidates:
-        what = {"photo": "photo", "diagram": "diagram", "animation": "animated illustration (loops)"}[c["kind"]]
+        what = {"photo": "photo", "diagram": "diagram", "animation": "animated illustration (loops)",
+                "drawing": "vector drawing"}[c["kind"]]
         row = f'- "{c["id"]}": {what}: {c["title"]}'
         if c.get("about"):
             row += f' -- {c["about"][:120]}'
         if c.get("labels"):
-            row += " | labels in the picture: " + "; ".join(l["text"] for l in c["labels"][:16])
+            name = "named parts you can target" if c["kind"] == "drawing" else "labels in the picture"
+            row += f" | {name}: " + "; ".join(l["text"] for l in c["labels"][:16])
         lines.append(row)
+    if all(c["kind"] == "drawing" for c in candidates):
+        lines.append(
+            'To show it, add a part {"id":"pic","kind":"media","use":"d1","label":"optional 2-5 word caption",'
+            '"callouts":[{"text":"2-5 words from the narration","target":"exact part name from the list",'
+            '"at":"word spoken","beat":"b1"}]} with 1-4 callouts in narration order, each targeting the part the '
+            'narration names at that moment (that part is drawn in and ringed when its word is spoken). Keep the '
+            'scene simple: the drawing alone or with one small part (value, equation, list). This scene MUST show '
+            'the drawing as its main part; steps or actions that happen in or to the object become callouts on '
+            'its parts, not boxes. Write a normal program instead only when the narration is a flow of three or more '
+            'steps between different things, a chart of numbers, a timeline of dates, code or an equation.')
+        return "\n".join(lines)
+    drawn = [c for c in candidates if c["kind"] == "drawing"]
+    if drawn:
+        lines.append(f'"{drawn[0]["id"]}" is not a search result: it is a vector drawing of exactly this scene\'s object, '
+                     'made for this video (checked to be recognisable); its named parts are drawn in one by one when '
+                     'a callout targets them. This scene MUST show ONE picture as its main part: a search result '
+                     f'only if it shows exactly this subject, otherwise "{drawn[0]["id"]}". Steps or actions that happen '
+                     'in or to the object become 1-4 callouts on its parts in narration order, not boxes.')
     lines.append(
         'To show one, add a part {"id":"pic","kind":"media","use":"<id>","label":"optional 2-5 word caption",'
         '"callouts":[{"text":"2-5 words from the narration","target":"exact label from its labels list, optional",'
@@ -663,12 +688,17 @@ def planner_block(candidates: List[Dict[str, Any]]) -> str:
         'object, organism, machine, place or event it shows, and keep that scene simple: the media part alone or '
         'with one small part (value, equation, list). A labelled diagram of the very structure a process happens in '
         '(its labels name the parts the narration names) is better than boxes: use it and ring those labels. '
-        'Skip the pictures (write a normal program) when the scene is a comparison, numbers, code or an '
-        'analogy, or when no result is exactly this subject.')
+        + ('With a drawing offered, write a normal program instead only when the narration is a flow of three '
+           'or more steps between different things, a chart of numbers, a timeline of dates, code or an equation.'
+           if drawn else
+           'Skip the pictures (write a normal program) when the scene is a comparison, numbers, code or an '
+           'analogy, or when no result is exactly this subject.'))
     return "\n".join(lines)
 
 
 def credit_line(credit: Dict[str, Any]) -> str:
+    if credit.get("source") == "Illustration":
+        return "Illustration drawn by AI for this video"
     author = re.sub(r"\s+", " ", str(credit.get("author") or "")).strip()
     author = author if len(author) <= 40 else author[:38].rstrip() + "…"
     return f"{credit.get('source', '')}: {author} · {credit.get('license', '')}".strip()
