@@ -38,8 +38,13 @@ from vector_kit import (
 )
 
 COMPILER_NAME = "scene_kit_program_v1"
+MAX_CALLOUTS = 4
+# Real pictures (asset_library candidates) offered to this compile; set by
+# compile_scene_program for the duration of one call.
+import threading as _threading
+_MEDIA = _threading.local()
 PART_KINDS = {"box", "value", "list", "layers", "grid", "chart", "timeline", "equation",
-              "code", "table", "sequence", "map", "group"}
+              "code", "table", "sequence", "map", "group", "media"}
 LAYOUTS = {"row", "column", "grid", "flow", "cycle", "hub", "compare", "stack"}
 STEP_KINDS = {"show", "draw", "flow", "send", "highlight", "count", "grow", "next", "become",
               "mark", "zoom"}
@@ -307,6 +312,33 @@ def _part(raw: Any, index: int, seen: set, depth: int = 0) -> Optional[Dict[str,
         part["places"] = [p for p in places if resolve_places([p])]
         if not part["places"]:
             return None
+    elif kind == "media":
+        if depth > 0:
+            return None
+        offered = {c["id"]: c for c in (getattr(_MEDIA, "candidates", None) or [])}
+        asset = offered.get(str(raw.get("use") or raw.get("asset") or raw.get("media") or "").strip())
+        if asset is None:
+            return None
+        labels = {re.sub(r"[^a-z0-9]+", " ", l["text"].lower()).strip(): l for l in asset.get("labels", [])}
+        callouts = []
+        for item in (raw.get("callouts") or raw.get("items") or [])[:MAX_CALLOUTS + 2]:
+            if isinstance(item, str):
+                item = {"text": item}
+            if not isinstance(item, dict):
+                continue
+            text = _label(item.get("text") or item.get("label"), 34)
+            if not text:
+                continue
+            want = re.sub(r"[^a-z0-9]+", " ", str(item.get("target") or item.get("on") or "").lower()).strip()
+            target = labels.get(want) if want else None
+            if target is None and want:
+                close = [l for key, l in labels.items() if want in key or (len(key) > 3 and key in want)]
+                target = close[0] if len(close) == 1 else None
+            callouts.append({"text": text, "target": target["box"] if target else None,
+                             "target_text": target["text"] if target else "",
+                             "at": _text(item.get("at"), 40), "beat": _beat(item.get("beat"))})
+        part["callouts"] = callouts[:MAX_CALLOUTS]
+        part["asset"] = asset
     elif kind == "group":
         layout = str(raw.get("layout") or "row").strip().lower()
         layout = _LAYOUT_ALIASES.get(layout, layout)
@@ -335,6 +367,13 @@ def sanitize_program(raw: Any) -> Dict[str, Any]:
         if built:
             parts.append(built)
     parts = parts[:MAX_PARTS]
+    media_parts = [p for p in parts if p["kind"] == "media"]
+    if media_parts:
+        # A picture scene stays simple: the picture (its callouts carry the
+        # labels) plus at most one small companion part that is not a card.
+        companions = [p for p in parts if p["kind"] in {"value", "equation", "list", "chart", "timeline", "code",
+                                                        "table"}][:1]
+        parts = [media_parts[0]] + companions
     if not parts:
         return {}
     layout = str(raw.get("layout") or "").strip().lower()
@@ -1531,10 +1570,128 @@ def spec_group(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
     spec.children = {cid: (rx, ry, s.w, s.h) for (cid, (rx, ry)), s in zip(rel.items(), kids)}
     return spec
 
+def _media_zoom(box: Box, focus: Tuple[float, float], overlays: List[Box], cap: float) -> float:
+    """Largest gentle zoom about ``focus`` that keeps every overlay inside the picture."""
+    z = cap
+    for b in overlays:
+        while z > 1.0:
+            corners = [(focus[0] + (x - focus[0]) * z, focus[1] + (y - focus[1]) * z)
+                       for x in (b[0], b[2]) for y in (b[1], b[3])]
+            if all(box[0] + 4 <= x <= box[2] - 4 and box[1] + 4 <= y <= box[3] - 4 for x, y in corners):
+                break
+            z = round(z - 0.005, 3)
+    return max(1.0, z)
+
+
+def spec_media(part: Dict[str, Any], k: float, ai: int, lean: bool) -> Spec:
+    """A real picture (photo, diagram, Lottie animation) with timed callouts.
+
+    Callouts aimed at a label the diagram itself carries draw a numbered ring
+    on that label; every callout also appears as a chip beside the picture
+    when its word is spoken. The credit line sits under the picture.
+    """
+    from asset_library import credit_line
+    accent, tint = _accent(ai)
+    asset = part["asset"]
+    callouts = part["callouts"]
+    km = min(k, 1.15)
+    chip_w = 290 * km if callouts else 0.0
+    gap = 26 * km if callouts else 0.0
+    head, hf, hh = _header(part, km, 700 * km, 19.0)
+    credit_lines, cf = wrap(credit_line(asset["credit"]), THEME["floor"], 760 * km, 1)
+    credit_h = block_h(credit_lines, cf) + 6 * km
+    max_w = min((1040.0 if callouts else 1000.0) * km, (SAFE_X1 - SAFE_X0) - chip_w - gap)
+    max_h = min(470.0 * km, CONTENT_BOTTOM - CONTENT_TOP - hh - credit_h - 8)
+    aspect = float(asset["width"]) / max(1.0, float(asset["height"]))
+    img_w = min(max_w, max_h * aspect)
+    img_h = img_w / aspect
+    chips = []
+    for n, callout in enumerate(callouts):
+        lines, f = wrap(callout["text"], _fs(19, km), chip_w - 62 * km, 2, True)
+        chips.append((lines, f, max(44 * km, block_h(lines, f) + 18 * km)))
+    chips_h = sum(c[2] for c in chips) + 12 * km * max(0, len(chips) - 1)
+    body_h = max(img_h + credit_h, chips_h)
+    w = img_w + gap + chip_w
+    h = hh + body_h
+    numbered = any(c["target"] for c in callouts)
+
+    def draw(c: Canvas, x: float, y: float) -> Dict[str, Any]:
+        pid = part["id"]
+        ids = []
+        if head:
+            ids.append(c.text(f"{pid}_label", x, y, head, hf, pid, THEME["ink"], "700", align="left"))
+        ix, iy = x, y + hh + (body_h - img_h - credit_h) / 2
+        box = (ix, iy, ix + img_w, iy + img_h)
+        media_kind = "lottie" if asset["kind"] == "animation" else "image"
+        frame = c.rect(f"{pid}_frame", ix - 2, iy - 2, img_w + 4, img_h + 4, pid, "none", THEME["card_stroke"], 2,
+                       rx=10, layer=1, role="backdrop")
+        media = c.rect(f"{pid}_media", ix, iy, img_w, img_h, pid, "none", layer=1)
+        el = next(e for e in c.elements if e["id"] == media)
+        el["__media"] = {"kind": media_kind, "path": asset["path"], "w": asset["width"], "h": asset["height"],
+                         "frames": int(asset.get("frames") or 0), "fps": float(asset.get("fps") or 0.0),
+                         "radius": 10, "crop": asset.get("crop")}
+        ids += [frame, media]
+        credit = c.text(f"{pid}_credit", ix, iy + img_h + 6 * km, credit_lines, cf, pid, THEME["muted"],
+                        align="left")
+        el_credit = next(e for e in c.elements if e["id"] == credit)
+        el_credit["minor_annotation"] = True
+        ids.append(credit)
+        rows, boxes, overlays, ring_boxes = [], [], [], []
+        cx0 = ix + img_w + gap
+        cy = y + hh + (body_h - chips_h) / 2
+        number = 0
+        for n, (callout, (lines, f, ch)) in enumerate(zip(callouts, chips)):
+            row = []
+            color = accent
+            if callout["target"]:
+                number += 1
+                tb = callout["target"]
+                rb = (ix + tb[0] * img_w - 6, iy + tb[1] * img_h - 5, ix + tb[2] * img_w + 6, iy + tb[3] * img_h + 5)
+                rb = (max(ix + 3, rb[0]), max(iy + 3, rb[1]), min(ix + img_w - 3, rb[2]), min(iy + img_h - 3, rb[3]))
+                ring = c.rect(f"{pid}_ring{n}", rb[0], rb[1], rb[2] - rb[0], rb[3] - rb[1], pid, "none", color, 3.5,
+                              rx=8, layer=4)
+                r = 13 * km
+                dx = rb[0] - r * 0.6 if rb[0] - r * 1.2 > ix + 3 else rb[2] + r * 0.6
+                dx = min(max(dx, ix + r + 3), ix + img_w - r - 3)
+                dy = min(max(rb[1], iy + r + 3), iy + img_h - r - 3)
+                dot = c.circle(f"{pid}_rdot{n}", dx, dy, r, pid, color, "#FFFFFF", 2, layer=5)
+                num = c.text(f"{pid}_rnum{n}", dx, dy - THEME["floor"] * 0.62, [str(number)], THEME["floor"], pid,
+                             "#FFFFFF", "800", layer=6)
+                row += [ring, dot, num]
+                overlays += [ring, dot, num]
+                ring_boxes += [rb, (dx - r, dy - r, dx + r, dy + r)]
+            chip = c.rect(f"{pid}_chip{n}", cx0, cy, chip_w, ch, pid, "#FFFFFF", color, 2, rx=12 * km, layer=2)
+            r = 12 * km
+            badge = c.circle(f"{pid}_cdot{n}", cx0 + 22 * km, cy + ch / 2, r, pid, color, layer=3)
+            row += [chip, badge]
+            if callout["target"]:
+                row.append(c.text(f"{pid}_cnum{n}", cx0 + 22 * km, cy + ch / 2 - THEME["floor"] * 0.62, [str(number)],
+                                  THEME["floor"], pid, "#FFFFFF", "800", layer=4))
+            row.append(c.text(f"{pid}_ctext{n}", cx0 + 44 * km, cy + (ch - block_h(lines, f)) / 2, lines, f, pid,
+                              THEME["ink"], "700", align="left"))
+            rows.append(row)
+            boxes.append((cx0 - 4, cy - 4, cx0 + chip_w + 4, cy + ch + 4))
+            cy += ch + 12 * km
+        if ring_boxes:
+            fx = sum((b[0] + b[2]) / 2 for b in ring_boxes) / len(ring_boxes)
+            fy = sum((b[1] + b[3]) / 2 for b in ring_boxes) / len(ring_boxes)
+        else:
+            fx, fy = ix + img_w * 0.5, iy + img_h * 0.42
+        cap = 1.0 if media_kind == "lottie" else (1.05 if ring_boxes else 1.08)
+        zoom = _media_zoom(box, (fx, fy), ring_boxes, cap)
+        return {"all": ids + [e for r_ in rows for e in r_], "shape": frame, "items": rows, "item_boxes": boxes,
+                "body": ids, "accent": accent, "tint": tint, "media": media, "overlays": overlays,
+                "zoom": zoom, "focus": (round(fx, 1), round(fy, 1)), "media_kind": media_kind,
+                "item_words": [_anchor_words(cl["at"], cl["text"]) for cl in callouts],
+                "item_steps": [(cl["at"], cl["beat"]) for cl in callouts]}
+
+    return Spec(w, h, draw)
+
 
 _SPECS = {"box": spec_box, "value": spec_value, "list": spec_list, "layers": spec_layers, "grid": spec_grid,
           "chart": spec_chart, "timeline": spec_timeline, "equation": spec_equation, "code": spec_code,
-          "table": spec_table, "sequence": spec_sequence, "map": spec_map, "group": spec_group}
+          "table": spec_table, "sequence": spec_sequence, "map": spec_map, "group": spec_group,
+          "media": spec_media}
 
 
 def make_spec(part: Dict[str, Any], k: float, ai: int, lean: bool, min_w: float = 0.0) -> Spec:
@@ -2365,6 +2522,13 @@ class _Timeline:
     def _highlight(self, pid: str, h: Dict[str, Any], item: Optional[int], words: List[str], beat: str) -> None:
         box = self.comp.boxes[pid]
         boxes = h.get("item_boxes") or []
+        if self.parts[pid]["kind"] == "media" and (item is None or not boxes):
+            # a picture is emphasised by its own callouts, never by a frame drawn around it
+            if not boxes:
+                return
+            item = self.cycle.get(pid, -1) + 1
+            self.cycle[pid] = item
+            item %= len(boxes)
         anims = []
         if item is not None and 0 <= item < len(boxes):
             if pid in self.items_shown or self.parts[pid]["kind"] not in {"code"}:
@@ -2552,7 +2716,16 @@ def _solve(prog: Dict[str, Any]) -> Tuple[Optional[Composition], int]:
 
 
 def compile_scene_program(raw: Any, beats: Optional[List[Dict[str, Any]]] = None,
-                          facts: str = "") -> Dict[str, Any]:
+                          facts: str = "", media: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    _MEDIA.candidates = list(media or [])
+    try:
+        return _compile_scene_program(raw, beats, facts)
+    finally:
+        _MEDIA.candidates = []
+
+
+def _compile_scene_program(raw: Any, beats: Optional[List[Dict[str, Any]]] = None,
+                           facts: str = "") -> Dict[str, Any]:
     """Program JSON -> visual plan with elements and word-anchored animations.
 
     ``facts`` is the scene's source text beyond its narration (claims, stated
@@ -2603,8 +2776,25 @@ def compile_scene_program(raw: Any, beats: Optional[List[Dict[str, Any]]] = None
         timeline.event(_anchor_words(prog["takeaway"]), last,
                        [(comp.take[0], "fade", 0.5, 0.0, None), (comp.take[1], "fade", 0.5, 0.1, None)])
     timeline.finish()
-    comp.canvas.animate(comp.bg, "camera", 1.0, str((beats or [{}])[0].get("id") or "") if beats else "",
-                        "camera", 0.0)
+    first_beat = str((beats or [{}])[0].get("id") or "") if beats else ""
+    media_handles = [comp.handles[p["id"]] for p in prog["parts"]
+                     if p["kind"] == "media" and p["id"] in comp.handles]
+    credits = []
+    if media_handles:
+        # A real picture moves on its own (Ken Burns drift or the animation
+        # playing); the stage camera stays still so the two never fight.
+        mh = media_handles[0]
+        if mh["media_kind"] == "lottie":
+            comp.canvas.animate(mh["media"], "play", 1.0, first_beat, "media", 0.0)
+        elif mh["zoom"] > 1.0:
+            fx = {"z": mh["zoom"], "cx": mh["focus"][0], "cy": mh["focus"][1]}
+            for eid in [mh["media"]] + mh["overlays"]:
+                comp.canvas.animate(eid, "kenburns", 1.0, first_beat, "media", 0.0, fx=fx)
+        part = next(p for p in prog["parts"] if p["kind"] == "media")
+        credits.append({**part["asset"]["credit"], "kind": part["asset"]["kind"],
+                        "score": part["asset"].get("score")})
+    else:
+        comp.canvas.animate(comp.bg, "camera", 1.0, first_beat, "camera", 0.0)
     elements, animations = comp.canvas.finish()
     v = validate(comp, prog)   # halos/marks/tokens added by steps are checked too
     counts: Dict[str, int] = {}
@@ -2619,6 +2809,7 @@ def compile_scene_program(raw: Any, beats: Optional[List[Dict[str, Any]]] = None
         "layout": {"scale": 1.0, "translate_x": 0.0, "translate_y": 0.0},
         "source": "semantic_storyboard",
         "scene_program": prog,
+        "media_credits": credits,
         "_storyboard": {
             "compiled": True,
             "compiler": COMPILER_NAME,

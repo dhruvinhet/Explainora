@@ -50,3 +50,26 @@ approved until counsel signs off.
 
 Counsel must confirm which provisions apply to the final operator, business
 model, users, launch dates, and place of establishment.
+
+## Third-party pictures in generated videos (v5) — counsel to confirm
+
+The worker searches Wikimedia Commons and LottieFiles at run time and shows
+the results in videos.
+
+- **Wikimedia Commons:** only public-domain, CC0, CC BY and CC BY-SA files
+  are accepted. GFDL-only, NC (non-commercial), ND (no-derivatives) and
+  unknown-licence files are rejected. Each file's author, licence and URL are
+  stored (`credits.json`), drawn as a credit line under the picture, and
+  served at `GET /api/jobs/<id>/credits`.
+  - **Open question (BY-SA):** whether a video that overlays callouts on a
+    BY-SA diagram is an adaptation that must itself carry BY-SA.
+    `MEDIA_ALLOW_SHARE_ALIKE=0` removes BY-SA files if counsel says yes.
+- **LottieFiles:** free animations are used under the Lottie Simple
+  License, which allows commercial use without attribution. The licence
+  forbids compiling the animations into a competing library, so nothing is
+  bundled: each animation is fetched per scene and cached only as a working
+  file. Attribution is still recorded.
+  - **Open question:** whether the per-job cache needs a retention limit.
+- **Renderer licences:** rlottie-python is LGPL-2.1 (dynamically linked
+  wheel, unmodified). svgelements is MIT. fastembed is Apache-2.0. The CLIP
+  ViT-B/32 ONNX weights are MIT (OpenAI CLIP).

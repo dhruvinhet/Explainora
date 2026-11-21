@@ -32,6 +32,8 @@ Token budget
 
 from __future__ import annotations
 
+import hashlib
+import html
 import json
 import math
 import os
@@ -95,10 +97,15 @@ Same rule for animations: spend them on elements that advance the argument."""
 ANIMATION_TYPES = {"fade", "draw", "move", "scale", "pulse", "pop", "wipe", "travel", "grow",
                    # stage motion (compiled storyboards)
                    "vanish", "shift", "resize", "burst", "glide", "count", "flow", "idle", "sway",
-                   "spin", "orbit", "shake", "breathe", "twinkle", "camera", "zoom"}
+                   "spin", "orbit", "shake", "breathe", "twinkle", "camera", "zoom",
+                   # real pictures: slow Ken Burns drift, a Lottie animation playing
+                   "kenburns", "play"}
 # Motion that runs from its start until the scene ends (a stream of light,
 # an orbit, idle breathing). Their duration is set after word alignment.
-CONTINUOUS_KINDS = {"flow", "idle", "sway", "spin", "orbit", "shake", "breathe", "twinkle", "camera"}
+CONTINUOUS_KINDS = {"flow", "idle", "sway", "spin", "orbit", "shake", "breathe", "twinkle", "camera",
+                    "kenburns", "play"}
+# Continuous kinds that need every frame (an animation playing back).
+FULL_RATE_CONTINUOUS = {"play"}
 # State changes that hold their end state (moved, resized, gone).
 PERSISTENT_KINDS = {"vanish", "shift", "resize"}
 ANIM_IDLE_FPS = max(4, int(os.environ.get("ANIM_IDLE_FPS", "12")))
@@ -315,6 +322,12 @@ def element_attrs_progress(anim: Dict[str, Any], p: float, element: Dict[str, An
     return {}
 
 
+def kenburns_zoom(anim: Dict[str, Any], p: float) -> float:
+    """Zoom of a Ken Burns drift: eases from 1 to fx.z across the scene."""
+    z = max(1.0, min(1.2, float((anim.get("fx") or {}).get("z", 1.0))))
+    return 1.0 + (z - 1.0) * _ease_in_out(min(1.0, max(0.0, p)))
+
+
 def _quad(q: List[float], t: float) -> Tuple[float, float]:
     u = 1.0 - t
     return (u * u * q[0] + 2 * u * t * q[2] + t * t * q[4],
@@ -345,6 +358,12 @@ def _stage_attrs(anim: Dict[str, Any], p: float, element: Dict[str, Any]) -> Dic
         e = _ease_in_out(p)
         s = 1.0 + (float(fx.get("s", 1.25)) - 1.0) * e
         return {"transform": _about(cx, cy, f"scale({s:.4f})")}
+    if kind == "kenburns":
+        z = kenburns_zoom(anim, p)
+        fx_, fy_ = float(fx.get("cx", cx)), float(fx.get("cy", cy))
+        return {"transform": f"translate({fx_:.2f} {fy_:.2f}) scale({z:.5f}) translate({-fx_:.2f} {-fy_:.2f})"}
+    if kind == "play":
+        return {}
     period = max(0.4, float(fx.get("period", 3.0)))
     phase = 2 * math.pi * elapsed / period + float(fx.get("phase", 0.0))
     ramp = min(1.0, elapsed / 0.8)  # motion eases in instead of snapping on
@@ -683,7 +702,9 @@ def build_frame_schedule(
     full = []
     idle = []
     for animation, (start, end) in zip(animations, windows):
-        if animation.get("a") in CONTINUOUS_KINDS:
+        if animation.get("a") in FULL_RATE_CONTINUOUS:
+            full.append((start, end))
+        elif animation.get("a") in CONTINUOUS_KINDS:
             idle.append((start, end))
             if animation.get("a") == "flow":
                 full.append((start, min(end, start + 2.5)))
@@ -906,15 +927,21 @@ def _render_frame_svg(svg: str, animations: List[Dict[str, Any]], frame: AnimFra
     return patched
 
 
-def _rasterize_frames(jobs: List[Tuple[str, Path]]) -> None:
-    """Rasterize a scene's unique frames, in parallel worker processes."""
+def _rasterize_frames(jobs: List[Tuple[Any, ...]]) -> None:
+    """Rasterize a scene's unique frames, in parallel worker processes.
+
+    A job is (svg_text, png_path) or (svg_text, png_path, media_state). Frames
+    whose vector layer is identical share one SVG file, and each worker gets a
+    contiguous run of frames, so a worker compositing a playing animation
+    rasterizes the vector layer once and reuses it.
+    """
     if not jobs:
         return
     try:
         import cairosvg  # noqa: F401 - the workers use the same renderer
     except Exception:  # noqa: BLE001 - hosts without cairo keep the existing path
-        for svg_text, png_path in jobs:
-            rasterize_svg(svg_text, png_path)
+        for job in jobs:
+            rasterize_svg(job[0], job[1])
         return
     workers = max(1, int(os.environ.get(
         "ANIM_RASTER_WORKERS", str(max(1, min(4, os.cpu_count() or 1)))
@@ -923,13 +950,24 @@ def _rasterize_frames(jobs: List[Tuple[str, Path]]) -> None:
     vw = int(os.environ.get("VIDEO_WIDTH", "1280"))
     vh = int(os.environ.get("VIDEO_HEIGHT", "720"))
     folder = jobs[0][1].parent
-    manifests: List[Path] = []
-    for worker in range(workers):
-        rows = []
-        for svg_text, png_path in jobs[worker::workers]:
+    svg_files: Dict[str, Path] = {}
+    rows_all = []
+    for job in jobs:
+        svg_text, png_path = job[0], job[1]
+        digest = hashlib.sha1(svg_text.encode("utf-8")).hexdigest()
+        svg_path = svg_files.get(digest)
+        if svg_path is None:
             svg_path = png_path.with_suffix(".svg")
             svg_path.write_text(svg_text, encoding="utf-8")
-            rows.append(f"{svg_path}\t{png_path}\n")
+            svg_files[digest] = svg_path
+        media = json.dumps(job[2], separators=(",", ":")) if len(job) > 2 and job[2] else ""
+        rows_all.append(f"{svg_path}\t{png_path}\t{media}\n")
+    chunk = (len(rows_all) + workers - 1) // workers
+    manifests: List[Path] = []
+    for worker in range(workers):
+        rows = rows_all[worker * chunk:(worker + 1) * chunk]
+        if not rows:
+            continue
         manifest = folder / f"raster_{worker}.txt"
         manifest.write_text("".join(rows), encoding="utf-8")
         manifests.append(manifest)
@@ -987,6 +1025,64 @@ def _CAMERA_ENABLED() -> bool:
         return True
 
 
+_MEDIA_TAG = re.compile(r'<image data-media="([^"]*)"[^>]*/>')
+
+
+def extract_media(svg: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Split a scene SVG into its vector layer and its real-picture spec.
+
+    The picture is composited under the vector layer in the raster workers
+    (per frame: Ken Burns crop or the Lottie frame), so its still copy is
+    removed from the SVG the frames are rendered from.
+    """
+    match = _MEDIA_TAG.search(svg)
+    if not match:
+        return svg, None
+    try:
+        spec = json.loads(html.unescape(match.group(1)))
+    except Exception:  # noqa: BLE001
+        return svg, None
+    return svg[:match.start()] + svg[match.end():], spec
+
+
+def _media_element_index(elements: List[Dict[str, Any]]) -> Optional[int]:
+    for index, element in enumerate(elements):
+        if isinstance(element, dict) and isinstance(element.get("__media"), dict):
+            return index
+    return None
+
+
+def _media_state(media: Dict[str, Any], media_index: Optional[int], animations: List[Dict[str, Any]],
+                 frame: "AnimFrame", fps: int) -> Dict[str, Any]:
+    """What the picture looks like in this frame (opacity, crop, Lottie frame)."""
+    items, zoom, play_t = [], 1.0, None
+    focus = None
+    for index, anim in enumerate(animations):
+        if media_index is None or int(anim["e"]) != media_index:
+            continue
+        p = frame.per_anim[index] if index < len(frame.per_anim) else 1.0
+        if anim["a"] == "kenburns":
+            zoom = kenburns_zoom(anim, p)
+            fx = anim.get("fx") or {}
+            focus = (float(fx.get("cx", 0.0)), float(fx.get("cy", 0.0)))
+        elif anim["a"] == "play":
+            play_t = max(0.0, p * float(anim.get("d", 0.0)))
+        else:
+            items.append(element_attrs_progress(anim, p, anim.get("_element") or {}))
+    merged = _merge_attrs(items) if items else {}
+    opacity = float(merged.get("opacity", 1.0)) if merged else 1.0
+    state: Dict[str, Any] = {"o": round(max(0.0, min(1.0, opacity)), 3)}
+    if media["kind"] == "lottie":
+        frames = max(1, int(media.get("frames") or 1))
+        rate = float(media.get("fps") or 30.0)
+        # an animation plays at its own rate and loops for the whole scene
+        state["f"] = int(round((play_t or 0.0) * rate)) % frames
+    elif zoom > 1.0 and focus is not None:
+        state["z"] = round(zoom, 4)
+        state["c"] = [round(v, 2) for v in focus]
+    return state
+
+
 def render_animated_segment(
     svg: str,
     elements: List[Dict[str, Any]],
@@ -1037,6 +1133,13 @@ def render_animated_segment(
     frames = build_frame_schedule(animations, total, fps)
     if not frames:
         raise RuntimeError("No frames scheduled for animated segment")
+    svg, media = extract_media(svg)
+    media_index = _media_element_index(elements) if media else None
+    if media:
+        # the picture itself moves; no scene camera on top of it
+        camera_spec = None
+        animations = [a for a in animations if a["a"] != "camera"]
+        frames = build_frame_schedule(animations, total, fps)
 
     # ---- feature D: camera layer ---------------------------------------------
     # A 2D camera that drifts/zooms across the scene. Zero tokens (spec comes
@@ -1070,6 +1173,13 @@ def render_animated_segment(
             if dedup is not None:
                 pngs.append(dedup)
                 continue
+            media_state = _media_state(media, media_index, animations, frame, fps) if media else None
+            if media_state is not None:
+                key += json.dumps(media_state, sort_keys=True)
+                dedup = seen.get(key)
+                if dedup is not None:
+                    pngs.append(dedup)
+                    continue
             svg_frame = _render_frame_svg(svg, animations, frame)
             if stage_camera:
                 svg_frame = _wrap_with_transform(svg_frame, _stage_camera(frame.time, total, animations))
@@ -1083,7 +1193,10 @@ def render_animated_segment(
                 )
                 key += json.dumps({"cam": frame.time}, sort_keys=True)
             png_file = tmp_path / png_name
-            raster_jobs.append((svg_frame, png_file))
+            if media_state is not None:
+                raster_jobs.append((svg_frame, png_file, {**media, **media_state}))
+            else:
+                raster_jobs.append((svg_frame, png_file))
             pngs.append(png_file)
             seen[key] = png_file
         _rasterize_frames(raster_jobs)

@@ -53,6 +53,35 @@ echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USER --password-st
 unset GHCR_READ_TOKEN
 ```
 
+## 2a. Real-media scenes (v5) and v4 narrator settings
+
+* **Worker RAM:** the media gate loads CLIP ViT-B/32 (ONNX) once per worker
+  process, adding about 600–900 MB RSS (measured 875 MB with Kokoro loaded).
+  The worker's `mem_limit: 8g` covers it; the web container loads nothing in
+  queue mode. Running `JOB_EXECUTION_MODE=inline` loads it in every gunicorn
+  worker, so keep inline mode for local development.
+* **Model:** the image pre-downloads it to `/app/models/fastembed`
+  (`FASTEMBED_CACHE_PATH`). If the model is missing, the gate turns itself off
+  and every scene uses the scene-program path (no failure).
+* **Egress:** the worker needs outbound HTTPS to `commons.wikimedia.org`,
+  `upload.wikimedia.org`, `graphql.lottiefiles.com` and `assets*.lottiefiles.com`.
+  Each scene's search has a 5 s budget (`MEDIA_TOTAL_BUDGET`) and a 3 s
+  per-request timeout (`MEDIA_SEARCH_TIMEOUT`), and it runs alongside TTS. When
+  egress is blocked, scenes fall back to programs.
+* **Cache:** fetched files and search results are kept under
+  `/app/work/media_cache` (`MEDIA_CACHE_DIR`). The cache is safe to delete.
+* **Switches:** `MEDIA_ASSETS=0` turns the feature off.
+  `MEDIA_ALLOW_SHARE_ALIKE=0` drops CC BY-SA files (see LEGAL_REVIEW.md).
+  `MEDIA_GATE_MIN_P` and `MEDIA_GATE_MIN_P_LOTTIE` set the gate thresholds.
+* **Attribution:** every video draws a credit line under each picture. The
+  credits are also written to `work/<job>/credits.json` and served by
+  `GET /api/jobs/<job_id>/credits` (owner only).
+* **v4 narrator settings (unchanged in v5):** `TTS_BACKEND=kokoro`,
+  `KOKORO_THREADS=2`, `VISUAL_PLANNING_MODE=semantic`. Remove any old
+  `TTS_FIT_MIN_RATE` / `TTS_FIT_MAX_RATE` overrides and any `PIPER_*` variables.
+  OpenRouter returned 402 (no credit) in testing: either add credit or set
+  `CAPACITY_OVERFLOW_PROVIDER=none`.
+
 ## 3. Configure Cloudflare
 
 Create an `A` record for the application hostname pointing at the reserved OCI

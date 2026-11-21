@@ -439,7 +439,16 @@ def _build_segment(
     visual_executor = ThreadPoolExecutor(max_workers=1)
     def prepare_visual() -> Dict[str, Any]:
         with activate_runtime(runtime) if runtime is not None else nullcontext():
-            return create_visual_plan(
+            # Real pictures are looked up while the narrator voices the scene
+            # (one search per scene; nothing is offered unless it passes the gate).
+            media: List[Dict[str, Any]] = []
+            if str(scene.get("show") or "").strip():
+                try:
+                    from asset_library import find_candidates
+                    media = find_candidates(str(scene["show"]), context=narration)
+                except Exception as media_error:  # noqa: BLE001 - no pictures, the scene is drawn
+                    print(f"Scene {scene_id} media lookup failed: {media_error}")
+            plan = create_visual_plan(
                 visual_prompt,
                 anim_prompt=anim_prompt,
                 doc_excerpts=scene_doc or None,
@@ -447,7 +456,19 @@ def _build_segment(
                 semantic_constraints=scene.get("semantic_contract"),
                 scene_id=scene_id,
                 beats=scene_beats,
+                media=media,
             )
+            used = [{**p["asset"]["credit"], "kind": p["asset"]["kind"]}
+                    for p in (plan.get("scene_program") or {}).get("parts", [])
+                    if isinstance(p, dict) and p.get("kind") == "media" and isinstance(p.get("asset"), dict)]
+            plan["_media"] = {"show": str(scene.get("show") or ""),
+                              "offered": [{k: c[k] for k in ("id", "source", "kind", "title", "score")} for c in media],
+                              "used": used}
+            try:
+                (seg_dir / "media.json").write_text(json.dumps(plan["_media"], indent=1), encoding="utf-8")
+            except Exception:  # noqa: BLE001 - diagnostics only
+                pass
+            return plan
     visual_future = visual_executor.submit(prepare_visual)
 
     _emit(
@@ -1226,6 +1247,26 @@ def _make_animation_timeline(
 # pipeline
 # ---------------------------------------------------------------------------
 
+def collect_media_credits(segments_dir: Path) -> List[Dict[str, Any]]:
+    """Attribution for every real picture shown, in scene order."""
+    credits: List[Dict[str, Any]] = []
+    for plan_path in sorted(Path(segments_dir).glob("scene_*/visual_plan.json")):
+        try:
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        scene_id = int(plan_path.parent.name.split("_")[-1])
+        used = (plan.get("_media") or {}).get("used")
+        if used is None:
+            used = [{**p["asset"]["credit"], "kind": p["asset"]["kind"]}
+                    for p in (plan.get("scene_program") or {}).get("parts", [])
+                    if isinstance(p, dict) and p.get("kind") == "media" and isinstance(p.get("asset"), dict)]
+        for credit in used:
+            credits.append({"scene_id": scene_id, **{k: credit.get(k) for k in (
+                "title", "author", "license", "license_url", "source", "url", "kind")}})
+    return credits
+
+
 def run_streaming_pipeline(
     job_id: str,
     payload: Dict[str, Any],
@@ -1545,9 +1586,12 @@ def run_streaming_pipeline(
         shutil.copy2(final_mp4, legacy_final)
     final_mp4 = legacy_final
 
+    credits = collect_media_credits(segments_dir)
+    (job_dir / "credits.json").write_text(json.dumps(credits, ensure_ascii=False, indent=2), encoding="utf-8")
     result = {
         "job_id": job_id,
         "status": "completed",
+        "credits": credits,
         "final_duration_seconds": actual_final,
         "target_duration_seconds": target_seconds,
         "scene_count": len(segments),

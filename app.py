@@ -2333,6 +2333,27 @@ def cancel_job(job_id: str):
     return jsonify({"job_id": job_id, "status": "canceled"})
 
 
+@app.route("/api/jobs/<job_id>/credits", methods=["GET"])
+def job_credits(job_id: str):
+    """Attribution for the real pictures (Wikimedia Commons, LottieFiles) a video shows."""
+    user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
+    if auth_error:
+        return jsonify({"error": auth_error}), _auth_error_status(auth_error)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", job_id) or not supabase_store.owns_job(user_id, job_id):
+        return jsonify({"error": "job not found"}), 404
+    from segment_pipeline import collect_media_credits
+    credits_path = WORK_DIR / job_id / "credits.json"
+    if credits_path.is_file():
+        credits = json.loads(credits_path.read_text(encoding="utf-8"))
+    else:
+        credits = collect_media_credits(WORK_DIR / job_id / "segments")
+    notice = ("Pictures are used under their own licences, credited on screen and listed here. "
+              "Wikimedia Commons files keep their Creative Commons or public-domain terms; "
+              "LottieFiles animations are used under the Lottie Simple License "
+              "(https://lottiefiles.com/page/license).")
+    return jsonify({"job_id": job_id, "credits": credits, "notice": notice})
+
+
 @app.route("/api/jobs/<job_id>", methods=["GET"])
 def job_status(job_id: str):
     user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
@@ -2720,6 +2741,8 @@ if __name__ == "__main__":
     if os.environ.get("JOB_EXECUTION_MODE", "inline").strip().lower() == "inline":
         from tts_engine import prewarm_narrator
         prewarm_narrator()
+        from asset_library import warm as warm_media_gate
+        warm_media_gate()
     app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", "5000")),

@@ -1883,6 +1883,7 @@ def create_visual_plan(
     semantic_constraints: Optional[Dict[str, Any]] = None,
     scene_id: Optional[int] = None,
     beats: Optional[List[Dict[str, Any]]] = None,
+    media: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Robust visual generation.
@@ -2063,6 +2064,9 @@ Only visualize the main idea of THIS scene.
                 )
             doc_block = _doc_excerpts_block(doc_excerpts)
             user_prompt = original_text + ("\n\n" + doc_block if doc_block else "")
+            if semantic_required and media:
+                from asset_library import planner_block
+                user_prompt += "\n\n" + planner_block(media)
             if semantic_required:
                 # A program is ~400-900 output tokens plus brief hidden
                 # reasoning. Groq debits max_tokens from the per-minute budget up
@@ -2198,7 +2202,8 @@ Only visualize the main idea of THIS scene.
             if has_scene_program(raw_plan):
                 compiled_plan = compile_scene_program(
                     raw_plan.get("scene"), beats,
-                    facts=_scene_fact_text(text, semantic_constraints, doc_excerpts))
+                    facts=_scene_fact_text(text, semantic_constraints, doc_excerpts),
+                    media=media)
                 if not compiled_plan:
                     failures.append(
                         f"attempt {attempt}: scene program had no valid parts or "
@@ -2555,6 +2560,76 @@ def _safe_points(value: Any) -> str:
     return ""
 
 
+def _sanitize_media_spec(raw: Any) -> Optional[Dict[str, Any]]:
+    """A real picture placed by the scene compiler (asset_library cache only)."""
+    if not isinstance(raw, dict) or raw.get("kind") not in {"image", "lottie"}:
+        return None
+    try:
+        from asset_library import CACHE_DIR
+        path = Path(str(raw.get("path") or "")).resolve()
+        if not path.is_file() or not str(path).startswith(str(Path(CACHE_DIR).resolve())):
+            return None
+        return {"kind": raw["kind"], "path": str(path), "w": int(raw.get("w") or 0), "h": int(raw.get("h") or 0),
+                "frames": int(raw.get("frames") or 0), "fps": float(raw.get("fps") or 0.0),
+                "radius": float(raw.get("radius") or 0.0), "crop": _media_crop(raw.get("crop"))}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _media_holes(boxes: List[Tuple[float, float, float, float, float]]) -> str:
+    """Rounded-rectangle subpaths (evenodd holes) for picture boxes."""
+    return "".join(
+        f"M{x + r:.2f} {y:.2f}H{x + w - r:.2f}A{r:.2f} {r:.2f} 0 0 1 {x + w:.2f} {y + r:.2f}"
+        f"V{y + h - r:.2f}A{r:.2f} {r:.2f} 0 0 1 {x + w - r:.2f} {y + h:.2f}"
+        f"H{x + r:.2f}A{r:.2f} {r:.2f} 0 0 1 {x:.2f} {y + h - r:.2f}V{y + r:.2f}"
+        f"A{r:.2f} {r:.2f} 0 0 1 {x + r:.2f} {y:.2f}Z"
+        for x, y, w, h, r in boxes)
+
+
+def _media_crop(raw: Any) -> Optional[List[float]]:
+    if not isinstance(raw, list) or len(raw) != 4:
+        return None
+    try:
+        x0, y0, x1, y1 = (min(1.0, max(0.0, float(v))) for v in raw)
+    except (TypeError, ValueError):
+        return None
+    return [x0, y0, x1, y1] if x1 - x0 > 0.05 and y1 - y0 > 0.05 else None
+
+
+def lottie_frame(anim: Any, frame_num: int, size: Tuple[int, int], crop: Optional[List[float]]):
+    """One Lottie frame filling ``size``, cut to the animation's used area."""
+    if not crop:
+        return anim.render_pillow_frame(frame_num=frame_num, width=size[0], height=size[1])
+    fw = max(1, int(round(size[0] / (crop[2] - crop[0]))))
+    fh = max(1, int(round(size[1] / (crop[3] - crop[1]))))
+    full = anim.render_pillow_frame(frame_num=frame_num, width=fw, height=fh)
+    x0, y0 = int(round(crop[0] * fw)), int(round(crop[1] * fh))
+    return full.crop((x0, y0, x0 + size[0], y0 + size[1]))
+
+
+def _media_still_href(media: Dict[str, Any]) -> str:
+    """A data URI still of the picture (cairosvg refuses file:// images)."""
+    import base64
+    from PIL import Image
+    cache = Path(media["path"] + ".still.jpg")
+    if not cache.is_file():
+        if media["kind"] == "lottie":
+            from rlottie_python import LottieAnimation
+            anim = LottieAnimation.from_file(media["path"])
+            frames = max(1, int(anim.lottie_animation_get_totalframe()))
+            w, h = anim.lottie_animation_get_size()
+            side = 720
+            frame = lottie_frame(anim, frames // 2, (side, max(1, int(side * media["h"] / max(1, media["w"])))),
+                                 media.get("crop"))
+            plate = Image.new("RGBA", frame.size, (255, 255, 255, 255))
+            plate.alpha_composite(frame)
+            plate.convert("RGB").save(cache, quality=88)
+        else:
+            with Image.open(media["path"]) as image:
+                image.convert("RGB").save(cache, quality=88)
+    return "data:image/jpeg;base64," + base64.b64encode(cache.read_bytes()).decode("ascii")
+
+
 def _sanitize_elements(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
     raw_elements = plan.get("elements")
     if not isinstance(raw_elements, list):
@@ -2664,6 +2739,9 @@ def _sanitize_elements(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "rx": _clamp(raw.get("rx"), 0, 100, 8),
                 }
             )
+            media = _sanitize_media_spec(raw.get("__media"))
+            if media:
+                e["__media"] = media
 
         elif kind == "circle":
             e.update(
@@ -3543,13 +3621,31 @@ def render_visual_plan(
         f'<stop offset="0" stop-color="{esc(base_background)}"/>'
         f'<stop offset="1" stop-color="#EAF0F7"/></linearGradient></defs>'
     )
-    parts.append(f'<rect width="{width}" height="{height}" fill="url(#sceneWash)"/>')
+    media_boxes = []
+    for e in plan.get("elements", []):
+        if isinstance(e, dict) and e.get("type") == "rect" and isinstance(e.get("__media"), dict):
+            x0, y0 = tx + float(e["x"]) * scale, ty + float(e["y"]) * scale
+            media_boxes.append((x0, y0, float(e["width"]) * scale, float(e["height"]) * scale,
+                                float(e["__media"].get("radius", 0.0)) * scale))
+    if media_boxes:
+        # The picture is composited under the SVG layer in the animated
+        # renderer, so the page wash leaves a hole exactly where it sits.
+        holes = _media_holes(media_boxes)
+        parts.append(f'<path d="M0 0H{width}V{height}H0Z{holes}" fill="url(#sceneWash)" fill-rule="evenodd"/>')
+    else:
+        parts.append(f'<rect width="{width}" height="{height}" fill="url(#sceneWash)"/>')
 
     # The whole composition is transformed uniformly. This is what prevents a
     # y=1000 plan from being clamped into a pile at the bottom of the canvas.
     parts.append(f'<g transform="translate({tx:.4f} {ty:.4f}) scale({scale:.6f})">')
 
     used_icons: List[Dict[str, str]] = []
+    layout_media = [
+        (float(e["x"]), float(e["y"]), float(e["width"]), float(e["height"]),
+         float(e["__media"].get("radius", 0.0)), i)
+        for i, e in enumerate(plan["elements"])
+        if isinstance(e, dict) and e.get("type") == "rect" and isinstance(e.get("__media"), dict)
+    ]
 
     for index, e in enumerate(plan["elements"]):
         # One wrapper group per plan element: the animation renderer targets
@@ -3654,7 +3750,35 @@ def render_visual_plan(
             if open_wrap:
                 parts.append(open_wrap)
 
-            if kind == "rect":
+            if kind == "rect" and isinstance(e.get("__media"), dict):
+                media = e["__media"]
+                spec = {**media, "box": [round(tx + float(e["x"]) * scale, 2), round(ty + float(e["y"]) * scale, 2),
+                                         round(float(e["width"]) * scale, 2), round(float(e["height"]) * scale, 2)],
+                        "canvas": [width, height], "radius": round(float(media.get("radius", 0.0)) * scale, 2),
+                        "layout": [round(tx, 4), round(ty, 4), round(scale, 6)]}
+                r = float(media.get("radius", 0.0))
+                parts.append(
+                    f'<clipPath id="mclip{index}"><rect x="{e["x"]:.2f}" y="{e["y"]:.2f}" width="{e["width"]:.2f}" '
+                    f'height="{e["height"]:.2f}" rx="{r:.2f}"/></clipPath>'
+                    f'<image data-media="{esc(json.dumps(spec))}" x="{e["x"]:.2f}" y="{e["y"]:.2f}" '
+                    f'width="{e["width"]:.2f}" height="{e["height"]:.2f}" preserveAspectRatio="xMidYMid slice" '
+                    f'clip-path="url(#mclip{index})" href="{_media_still_href(media)}"/>'
+                )
+                graphic_meta["media_rendered"] = int(graphic_meta.get("media_rendered", 0)) + 1
+            elif kind == "rect" and layout_media and str(e.get("fill", "none")).lower() not in {"none", "transparent"} \
+                    and any(float(e["x"]) <= mx and float(e["y"]) <= my and mx + mw <= float(e["x"]) + float(e["width"])
+                            and my + mh <= float(e["y"]) + float(e["height"]) and index < mi
+                            for mx, my, mw, mh, _, mi in layout_media):
+                # an opaque panel beneath a picture (the page backdrop) keeps a
+                # hole where the picture is composited
+                x, y, w, h = float(e["x"]), float(e["y"]), float(e["width"]), float(e["height"])
+                holes = _media_holes([(mx, my, mw, mh, mr) for mx, my, mw, mh, mr, _ in layout_media
+                                      if x <= mx and y <= my and mx + mw <= x + w and my + mh <= y + h])
+                parts.append(
+                    f'<path d="M{x:.2f} {y:.2f}H{x + w:.2f}V{y + h:.2f}H{x:.2f}Z{holes}" fill-rule="evenodd" '
+                    f'{_style_attrs(e)}{shape_filter}/>'
+                )
+            elif kind == "rect":
                 parts.append(
                     f'<rect x="{e["x"]:.2f}" y="{e["y"]:.2f}" '
                     f'width="{e["width"]:.2f}" height="{e["height"]:.2f}" '

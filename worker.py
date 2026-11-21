@@ -160,6 +160,8 @@ def main() -> None:
     _touch_health("idle")
     from tts_engine import prewarm_narrator
     prewarm_narrator()
+    from asset_library import warm as warm_media_gate
+    warm_media_gate()
     try:
         supabase_store.recover_stale_jobs(STALE_AFTER_SECONDS)
     except Exception:

@@ -150,7 +150,9 @@ CORE RULE: duration defines teaching capacity while the user's question defines 
   * Open the first scene with a hook in its first beat: a question the learner has wondered about,
     or a concrete situation they can picture ("Imagine you...", "Ever noticed...?").
   * Talk to the learner: "you", "we", contractions (it's, you'll, here's). Warm, direct, plain words.
-  * Every scene carries one concrete analogy or everyday example tied to the real mechanism.
+  * Every scene carries one concrete analogy or everyday example tied to the real mechanism. The
+    analogy lives in the narration only: visual_action always shows the real thing or mechanism
+    (the organ, the machine part, the map, the data flowing), never the analogy's props.
   * Signpost the path: "Here's the thing.", "So why does that matter?", "Picture this:",
     "Now watch what happens." Vary them; never reuse one signpost in the same video.
   * Vary rhythm: mix short punchy sentences (3-7 words) with longer ones (at most 22 words). Pose a
@@ -166,6 +168,14 @@ CORE RULE: duration defines teaching capacity while the user's question defines 
 - Write for the ear: every sentence is complete; never chain four or more comma-separated items in
   one sentence; do not repeat the same content word three times in a beat. Each visual_action must
   reuse the key nouns of its own narration so it depicts exactly that spoken claim.
+- SHOW: every scene has a "show" field naming the one real thing a reference picture of this scene
+  would depict, as a textbook figure caption would: a 2-4 word noun phrase, specific and literal
+  ("anatomical human heart", "Gutenberg printing press", "plant cell diagram", "Silk Road trade map",
+  "steam locomotive cutaway", "transformer neural network diagram"). Include the field word that
+  removes ambiguity ("kidney glomerulus", not "glomerulus"). It names the real subject, never the
+  analogy's prop, an action or a mood. Scenes about living things, machines, places, history,
+  materials, space or instruments almost always have one: fill it. Leave it "" only for a purely
+  abstract scene (an argument, a formula, code, statistics, a comparison of ideas).
 
 Return strict JSON only.
 """.strip()
@@ -1840,6 +1850,7 @@ def _validate_plan(plan: Dict[str, Any], target_duration_seconds: float) -> Dict
                 "narration_beats": valid_beats,
                 "importance": importance,
                 "teaching_role": str(scene.get("teaching_role", "explain")).strip()[:80],
+                "show": re.sub(r"\s+", " ", str(scene.get("show") or "")).strip()[:60],
                 "learner_takeaway": str(scene.get("learner_takeaway", "")).strip()[:500],
                 "builds_on": str(scene.get("builds_on", "")).strip()[:300],
                 "semantic_contract": scene.get("semantic_contract")
@@ -2792,6 +2803,7 @@ def create_video_plan(
                     "id": 1,
                     "teaching_beat": "what this scene teaches",
                     "teaching_role": "motivation, mental_model, mechanism, worked_example, application, misconception, synthesis, or a precise combination",
+                    "show": "2-4 word literal noun phrase for a reference picture of the real subject, or empty",
                     "learner_takeaway": "what the learner newly understands after this scene",
                     "builds_on": "the prior idea this scene depends on, empty only for the opening",
                     "semantic_contract": {
