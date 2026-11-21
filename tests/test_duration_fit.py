@@ -10,16 +10,17 @@ import tts_engine
 
 @pytest.fixture
 def fake_voice(monkeypatch):
-    """Speech whose length responds to rate like a neural voice (elasticity ~0.7)."""
+    """A neural voice: 9 s of speech (elasticity ~0.7) plus 1 s of designed pauses."""
     calls = []
 
-    def synthesize(text, path, voice=None, job_id=None, rate_scale=1.0):
-        calls.append(rate_scale)
-        Path(path).write_text(str(10.0 * (1 + 0.7 * (rate_scale - 1))))
+    def synthesize(text, path, voice=None, job_id=None, rate_scale=1.0, pause_scale=1.0):
+        calls.append((rate_scale, pause_scale))
+        Path(path).write_text(str(9.0 * (1 + 0.7 * (rate_scale - 1)) + 1.0 * rate_scale * pause_scale))
         return Path(path)
 
     monkeypatch.setattr(tts_engine, "synthesize", synthesize)
     monkeypatch.setattr(tts_engine, "audio_duration_seconds", lambda p: float(Path(p).read_text()))
+    monkeypatch.setattr(tts_engine, "designed_pause_seconds", lambda text: 1.0)
     # the calibrated estimate of the normal-rate take
     monkeypatch.setattr(duration_calibrator, "estimate_text_seconds", lambda text, profile=None: 10.0)
     return calls
@@ -27,31 +28,37 @@ def fake_voice(monkeypatch):
 
 def test_take_inside_budget_is_kept_with_one_pass(fake_voice, tmp_path):
     fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 10.1)
-    assert fit["passes"] == 1 and fake_voice == [1.0]
+    assert fit["passes"] == 1 and fake_voice == [(1.0, 1.0)]
 
 
 def test_long_text_is_voiced_faster_in_one_predicted_take(fake_voice, tmp_path):
     out = tmp_path / "a.wav"
-    fit = tts_engine.synthesize_to_duration("x", out, 9.3)
-    assert fit["passes"] == 1 and fake_voice[0] < 1.0
+    fit = tts_engine.synthesize_to_duration("x", out, 9.4)
+    assert fit["passes"] == 1 and fake_voice[0][0] < 1.0
     assert fit["base_seconds"] == pytest.approx(10.0, rel=0.03)   # normal-rate length, for calibration
-    assert abs(fit["duration_seconds"] - 9.3) <= 0.3
-
-
-def test_wrong_estimate_is_corrected_by_a_measured_revoice(fake_voice, monkeypatch, tmp_path):
-    monkeypatch.setattr(duration_calibrator, "estimate_text_seconds", lambda text, profile=None: 9.0)
-    out = tmp_path / "a.wav"
-    fit = tts_engine.synthesize_to_duration("x", out, 8.4)
-    assert fit["passes"] >= 2
-    assert abs(fit["duration_seconds"] - 8.4) <= 0.3
-    assert fit["rate_scale"] < 1.0
+    assert abs(fit["duration_seconds"] - 9.4) <= 0.3
     assert float(out.read_text()) == pytest.approx(fit["duration_seconds"])
     assert not (tmp_path / "a.fit.wav").exists()
 
 
-def test_rate_change_is_bounded_to_natural_speech(fake_voice, tmp_path):
+def test_small_miss_is_closed_by_pauses_without_a_new_voice(fake_voice, monkeypatch, tmp_path):
+    monkeypatch.setattr(duration_calibrator, "estimate_text_seconds", lambda text, profile=None: 11.0)
+    fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 10.2)   # estimate 10 % high: lands short
+    assert abs(fit["duration_seconds"] - 10.2) <= 0.31
+    assert fit["passes"] == 1 and fit["pause_scale"] > 1.0
+
+
+def test_wrong_estimate_is_corrected_by_a_measured_revoice(fake_voice, monkeypatch, tmp_path):
+    monkeypatch.setattr(duration_calibrator, "estimate_text_seconds", lambda text, profile=None: 14.0)
+    fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 11.0)
+    assert fit["passes"] == 2
+    assert abs(fit["duration_seconds"] - 11.0) <= 0.33
+
+
+def test_rate_stays_in_a_natural_range(fake_voice, tmp_path):
     fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 5.0)
-    assert min(fake_voice) >= tts_engine.TTS_FIT_MIN_RATE
+    assert all(tts_engine.TTS_FIT_MIN_RATE <= r <= tts_engine.TTS_FIT_MAX_RATE for r, _ in fake_voice)
+    assert tts_engine.TTS_FIT_MIN_RATE >= 0.9          # never faster than ~1.1x pace
     assert fit["duration_seconds"] > 5.0  # does not destroy speech to hit a bad budget
 
 

@@ -112,8 +112,10 @@ def compile_duration_first_plan(plan: Dict[str, Any], target_seconds: float) -> 
     weights = [sum(estimate_text_seconds(beat["narration"]) for beat in beats) for beats in all_beats]
     spoken_targets = _allocate(float(budget["spoken_target_seconds"]), weights, minimum=1.5)
 
-    emitted_words = sum(len(beat["narration"].split()) for beats in all_beats for beat in beats)
-    preserve_all = emitted_words <= int(budget["target_words"] * 1.08)
+    # Keep every beat unless the predicted speech of the whole script runs
+    # more than 4 % over the spoken budget; then optional beats are dropped
+    # (lowest priority first) instead of making the narrator rush.
+    preserve_all = sum(weights) <= float(budget["spoken_target_seconds"]) * 1.04
     metadata, predictions = [], []
     for scene, beats, target in zip(scenes, all_beats, spoken_targets):
         required = [beat for beat in beats if beat["required"]]

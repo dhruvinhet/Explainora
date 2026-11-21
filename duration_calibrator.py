@@ -30,14 +30,19 @@ CALIBRATION_FILE = Path(os.environ.get(
 DEFAULT_SLOPE = 60.0 / float(os.environ.get("DIRECTOR_WPM", "145"))
 DEFAULT_INTERCEPT = float(os.environ.get("DIRECTOR_WPS_INTERCEPT_DEFAULT", "0.15"))
 # Cold-start pace of the Kokoro narrator (af_heart, speed 1.0, sentence-level
-# pauses), measured on 6 real lesson scenes: median 141 words/minute and 0.77
-# of the text-feature estimate. Observations replace both after 3 samples.
+# pauses), measured by voicing 237 distinct past lesson scenes (72 jobs, every
+# topic on hand): 146.5 words/minute pooled. Observations replace it after 3.
 NARRATOR_COLD_START_WPM = max(
-    100.0, min(260.0, float(os.environ.get("NARRATOR_COLD_START_WPM", "141")))
+    100.0, min(260.0, float(os.environ.get("NARRATOR_COLD_START_WPM", "146")))
 )
 NARRATOR_COLD_START_FEATURE_SCALE = max(
-    0.5, min(1.2, float(os.environ.get("NARRATOR_COLD_START_FEATURE_SCALE", "0.77")))
+    0.5, min(1.2, float(os.environ.get("NARRATOR_COLD_START_FEATURE_SCALE", "1.0")))
 )
+# Seconds per text feature for Kokoro, least squares on the same 237 takes
+# (5-fold error 4.6 % mean, 9.5 % p90; words alone: 10.8 % / 21.7 %). Digits
+# and acronyms are expanded to several spoken words, so they weigh most.
+KOKORO_FEATURE_SECONDS = {"syllable_proxy": 0.2121, "sentences": 0.1306, "commas": 0.0975,
+                          "numbers": 0.8224, "abbreviations": 0.5177}
 MIN_SLOPE, MAX_SLOPE = 1.0 / 4.5, 1.0 / 1.5
 
 _samples: Optional[List[Tuple[int, float]]] = None  # legacy-compatible view
@@ -81,10 +86,12 @@ def text_features(text: str) -> Dict[str, int]:
     }
 
 
-def _base_feature_seconds(features: Dict[str, int]) -> float:
+def _base_feature_seconds(features: Dict[str, int], backend: Optional[str] = None) -> float:
     words = features.get("words", 0)
     if words <= 0:
         return 0.0
+    if (backend or voice_profile()["backend"]) == "kokoro":
+        return max(0.1, sum(w * features.get(k, 0) for k, w in KOKORO_FEATURE_SECONDS.items()))
     base = DEFAULT_INTERCEPT + DEFAULT_SLOPE * words
     base += 0.012 * features.get("characters", 0)
     base += 0.018 * features.get("syllable_proxy", 0)
@@ -128,7 +135,7 @@ def _profile_scale(profile: Optional[Dict[str, Any]] = None) -> Tuple[float, int
     selected = profile or voice_profile()
     ratios = []
     for row in _profile_rows(selected):
-        base = _base_feature_seconds(row.get("features") or {})
+        base = _base_feature_seconds(row.get("features") or {}, selected.get("backend"))
         actual = float(row.get("measured_seconds") or 0)
         if base > 0 and actual > 0:
             ratios.append(actual / base)
@@ -141,7 +148,8 @@ def _profile_scale(profile: Optional[Dict[str, Any]] = None) -> Tuple[float, int
 
 def estimate_text_seconds(text: str, profile: Optional[Dict[str, Any]] = None) -> float:
     scale, _ = _profile_scale(profile)
-    return round(_base_feature_seconds(text_features(text)) * scale, 4)
+    backend = (profile or voice_profile()).get("backend")
+    return round(_base_feature_seconds(text_features(text), backend) * scale, 4)
 
 
 def _load_samples() -> List[Tuple[int, float]]:
@@ -185,13 +193,15 @@ def model() -> Tuple[float, float, int]:
         if profile.get("backend") == "kokoro":
             return 60.0 / NARRATOR_COLD_START_WPM, DEFAULT_INTERCEPT, len(pairs)
         return DEFAULT_SLOPE, DEFAULT_INTERCEPT, len(pairs)
-    # Scene samples occupy a narrow word-count range, which makes an OLS
-    # intercept/slope pair unstable (one slow short sentence can make the
-    # inverse budget miss by dozens of words). Median seconds-per-word is the
-    # robust statistic we actually need for first-pass word budgeting.
-    seconds_per_word = statistics.median(
-        seconds / words for words, seconds in pairs if words > 0 and seconds > 0
-    )
+    # Pooled seconds per word over the recent takes (total seconds / total
+    # words). A per-scene median let many short, fast scenes set the pace for
+    # long ones and over-budgeted 120 s scripts by 7-28 %.
+    # Takes more than 30 % off the median pace (a glitch, a list of numbers)
+    # are left out so one odd scene cannot move a whole script's budget.
+    recent = [(w, sec) for w, sec in pairs[-200:] if w > 0 and sec > 0]
+    middle = statistics.median(sec / w for w, sec in recent)
+    kept = [(w, sec) for w, sec in recent if abs(sec / w - middle) <= 0.3 * middle] or recent
+    seconds_per_word = sum(sec for _, sec in kept) / sum(w for w, _ in kept)
     return max(MIN_SLOPE, min(MAX_SLOPE, seconds_per_word)), 0.0, len(pairs)
 
 
