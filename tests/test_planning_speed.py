@@ -182,3 +182,98 @@ def test_cerebras_director_overflows_to_the_same_model_route(monkeypatch):
     overflow, _client = llm_provider.capacity_overflow_target(cerebras)
     assert overflow.provider == "openrouter"
     assert overflow.model == "openai/gpt-oss-120b"
+
+
+def _client_returning(finish_reason, sent):
+    class Completions:
+        def create(self, **kwargs):
+            sent.append(kwargs)
+            choice = type("Ch", (), {"finish_reason": finish_reason, "message": None})()
+            return type("R", (), {"choices": [choice], "usage": None, "id": "x"})()
+
+    return type("C", (), {"chat": type("Chat", (), {"completions": Completions()})()})()
+
+
+def _cerebras_then_groq(monkeypatch, groq_finish, primary_checkouts_until_free=1):
+    import llm_provider
+    from llm_provider import LLMConfig
+    import api_key_pool
+
+    class Entry:
+        key = "c1"
+
+    state = {"checkouts": 0, "groq_waits": []}
+    primary_sent = []
+    Entry.client = _client_returning("stop", primary_sent)
+
+    class CerebrasPool:
+        provider = "cerebras"
+
+        def entries(self):
+            return [Entry()]
+
+        def checkout(self, estimated, exclude_keys=None):
+            state["checkouts"] += 1
+            return None if state["checkouts"] <= primary_checkouts_until_free else Entry()
+
+        def seconds_until_capacity(self, estimated):
+            return 54.0
+
+        def reconcile(self, *a):
+            pass
+
+    class GroqEntry:
+        key = "g1"
+
+    groq_sent = []
+    GroqEntry.client = _client_returning(groq_finish, groq_sent)
+
+    class GroqPool:
+        provider = "groq"
+
+        def entries(self):
+            return [GroqEntry()]
+
+        def checkout(self, estimated, exclude_keys=None):
+            state["groq_estimated"] = estimated
+            return GroqEntry() if estimated <= 8000 else None
+
+        def seconds_until_capacity(self, estimated):
+            state["groq_waits"].append(estimated)
+            return 30.0
+
+        def reconcile(self, *a):
+            pass
+
+    pools = {"cerebras": CerebrasPool(), "groq": GroqPool()}
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: pools[provider])
+    groq = LLMConfig(provider="groq", model="openai/gpt-oss-120b", api_key="g",
+                     base_url="https://api.groq.com/openai/v1", default_headers={})
+    monkeypatch.setattr(llm_provider, "capacity_overflow_target", lambda config: (groq, GroqEntry.client))
+    monkeypatch.delenv("GROQ_TPM_LIMIT", raising=False)
+    slept = []
+    monkeypatch.setattr("time.sleep", lambda seconds: slept.append(seconds))
+    cerebras = LLMConfig(provider="cerebras", model="gpt-oss-120b", api_key="k",
+                         base_url="https://api.cerebras.ai/v1", default_headers={})
+    llm_provider.pooled_create(None, cerebras, {
+        "model": "gpt-oss-120b",
+        "messages": [{"role": "user", "content": "x" * 14000}],
+        "max_tokens": 8000,
+    })
+    return state, primary_sent, groq_sent, slept
+
+
+def test_cerebras_overflow_to_groq_fits_the_groq_minute_budget(monkeypatch):
+    state, primary_sent, groq_sent, slept = _cerebras_then_groq(monkeypatch, "stop")
+    # Served at once by Groq with an allowance that fits one key's 8K TPM,
+    # instead of waiting ~70 s for an 8K completion budget no key can grant.
+    assert len(groq_sent) == 1 and not primary_sent and slept == []
+    assert 512 <= groq_sent[0]["max_tokens"] < 8000
+    assert state["groq_estimated"] <= 8000
+
+
+def test_truncated_overflow_answer_waits_for_the_primary_full_budget(monkeypatch):
+    state, primary_sent, groq_sent, slept = _cerebras_then_groq(monkeypatch, "length")
+    assert len(groq_sent) == 1
+    assert len(primary_sent) == 1 and primary_sent[0]["max_tokens"] == 8000
+    assert sum(slept) > 0

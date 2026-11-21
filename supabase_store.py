@@ -467,12 +467,21 @@ class SupabaseStore:
             })
         self.replace_scenes(user_id, job_id, normalized_scenes)
         output_dir = Path(os.environ.get("OUTPUT_DIR", Path(__file__).resolve().parent / "outputs")) / job_id
-        video_path = self._upload_file("video-assets", f"{user_id}/videos/{job_id}/final.mp4", output_dir / "final.mp4", "video/mp4")
-        manifest_path = self._upload_file("video-assets", f"{user_id}/videos/{job_id}/manifest.json", output_dir / "manifest.json", "application/json")
-        evaluation_path = self._upload_file("video-assets", f"{user_id}/videos/{job_id}/evaluation.json", output_dir / "evaluation.json", "application/json")
+        # The uploads are independent network writes: run them side by side
+        # instead of one after another (nine sequential round trips before).
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=4) as uploads:
+            video_future = uploads.submit(self._upload_file, "video-assets", f"{user_id}/videos/{job_id}/final.mp4", output_dir / "final.mp4", "video/mp4")
+            manifest_future = uploads.submit(self._upload_file, "video-assets", f"{user_id}/videos/{job_id}/manifest.json", output_dir / "manifest.json", "application/json")
+            evaluation_future = uploads.submit(self._upload_file, "video-assets", f"{user_id}/videos/{job_id}/evaluation.json", output_dir / "evaluation.json", "application/json")
+            scenes_future = uploads.submit(self.upload_scene_images, user_id, job_id, normalized_scenes)
+            video_path = video_future.result()
+            manifest_path = manifest_future.result()
+            evaluation_path = evaluation_future.result()
+            scene_paths = scenes_future.result()
         if self.enabled and (not video_path or not manifest_path):
             raise RuntimeError("Durable video upload failed; the render was not marked complete")
-        scene_paths = self.upload_scene_images(user_id, job_id, normalized_scenes)
         poster_path = scene_paths.get(0)
         row = {
             "id": job_id,
@@ -513,7 +522,8 @@ class SupabaseStore:
             return {}
         uploaded: Dict[int, str] = {}
         work_dir = Path(os.environ.get("WORK_DIR", Path(__file__).resolve().parent / "work")) / job_id
-        for index, scene in enumerate(scenes):
+
+        def upload_one(index: int, scene: Dict[str, Any]) -> None:
             scene_index = int(scene.get("index", index))
             scene_number = scene_index + 1
             candidates = (
@@ -522,11 +532,16 @@ class SupabaseStore:
             )
             local_path = next((candidate for candidate in candidates if candidate.is_file()), None)
             if not local_path:
-                continue
+                return
             remote_path = self._upload_file("video-assets", f"{user_id}/videos/{job_id}/scenes/{scene_number:03d}.png", local_path, "image/png")
             if remote_path:
                 uploaded[scene_index] = remote_path
                 self._safe("store scene image", lambda: self.client.table("video_scenes").update({"image_storage_path": remote_path}).eq("job_id", job_id).eq("scene_index", scene_index).execute())  # type: ignore[union-attr]
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda pair: upload_one(*pair), enumerate(scenes)))
         return uploaded
 
     def signed_storage_url(self, bucket: str, storage_path: Optional[str], expires_in: int = 900) -> Optional[str]:

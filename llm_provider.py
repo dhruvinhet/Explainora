@@ -462,6 +462,9 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
             f"{config.provider.upper()}_KEY_WAIT_MAX_SECONDS", "70"
         )),
     )
+    wait_cap = kwargs.pop("_max_capacity_wait", None)
+    if wait_cap is not None:
+        max_capacity_wait = min(max_capacity_wait, float(wait_cap))
     wait_deadline = None
     if capacity_wait_enabled:
         wait_deadline = __import__("time").monotonic() + max_capacity_wait
@@ -547,12 +550,35 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
                         f"sending this call to {overflow_config.provider}"
                     )
                     moved = _overflow_kwargs(kwargs, overflow_config)
-                    if requested_max_tokens:
-                        moved["max_tokens"] = max(int(moved.get("max_tokens") or 0), int(requested_max_tokens))
-                    moved["_stage"] = stage
-                    moved["_job_id"] = job_id
+                    wanted_tokens = max(int(moved.get("max_tokens") or 0), int(requested_max_tokens or 0))
                     try:
-                        return pooled_create(overflow_client, overflow_config, moved)
+                        # A TPM-capped overflow (Groq free tier) can only take
+                        # a call whose prompt + completion allowance fits one
+                        # key's minute budget. Asking for more makes its pool
+                        # wait the whole bounded window for capacity that can
+                        # never appear, and only then fall back here.
+                        moved["max_tokens"] = fit_completion_token_budget(
+                            overflow_config, moved.get("messages", []), wanted_tokens
+                        ) if wanted_tokens else moved.get("max_tokens")
+                    except RuntimeError:
+                        moved = None
+                    if moved is not None:
+                        shrunk = bool(wanted_tokens) and int(moved["max_tokens"]) < wanted_tokens
+                        moved["_stage"] = stage
+                        moved["_job_id"] = job_id
+                        # Waiting on the overflow longer than on the primary
+                        # cannot help: bound it by the primary's next slot.
+                        moved["_max_capacity_wait"] = max(0.0, float(local_wait or 0.0))
+                    try:
+                        if moved is None:
+                            raise RuntimeError("call does not fit the overflow provider's per-minute budget")
+                        response = pooled_create(overflow_client, overflow_config, moved)
+                        choice = response.choices[0] if getattr(response, "choices", None) else None
+                        if shrunk and getattr(choice, "finish_reason", None) == "length":
+                            # The smaller allowance truncated the answer; the
+                            # primary gives the full budget once a slot frees.
+                            raise RuntimeError("overflow answer truncated by its smaller token allowance")
+                        return response
                     except Exception as overflow_error:  # noqa: BLE001
                         # Overflow is an optimization: if it cannot serve
                         # (e.g. out of credits) keep waiting for Groq instead

@@ -16,7 +16,6 @@ carries the callouts, is composited on top. Consecutive rows usually share
 one SVG file, whose raster is reused.
 """
 
-import io
 import json
 import sys
 
@@ -130,9 +129,34 @@ class _Media:
         return base
 
 
+def _svg_image(svg_path, width, height):
+    """Rasterize an SVG straight into a Pillow RGBA image.
+
+    The old path had cairo compress the raster to PNG (zlib, its slowest step
+    here) only for Pillow to decompress it again. Reading cairo's pixel buffer
+    directly gives the same picture (un-premultiplied alpha may round 1/255
+    differently on anti-aliased edges) in well under half the time.
+    """
+    from PIL import Image
+    from cairosvg.parser import Tree
+    from cairosvg.surface import PNGSurface
+
+    surface = PNGSurface(Tree(url=svg_path), None, 96, output_width=width, output_height=height)
+    try:
+        raster = surface.cairo
+        raster.flush()
+        # cairo ARGB32 is native-endian premultiplied: B,G,R,A bytes here.
+        mode = "BGRa" if sys.byteorder == "little" else "aRGB"
+        return Image.frombuffer(
+            "RGBA", (raster.get_width(), raster.get_height()),
+            bytes(raster.get_data()), "raw", mode, raster.get_stride(), 1,
+        )
+    finally:
+        surface.finish()
+
+
 def main(argv) -> int:
     manifest, width, height = argv[0], int(argv[1]), int(argv[2])
-    import cairosvg
 
     media = None
     last_svg, last_layer = None, None
@@ -142,14 +166,11 @@ def main(argv) -> int:
             if not (svg_path and png_path):
                 continue
             if not spec:
-                cairosvg.svg2png(url=svg_path, write_to=png_path,
-                                 output_width=width, output_height=height)
+                _svg_image(svg_path, width, height).save(png_path, compress_level=1)
                 continue
-            from PIL import Image
             media = media or _Media()
             if svg_path != last_svg:
-                png = cairosvg.svg2png(url=svg_path, output_width=width, output_height=height)
-                last_layer = Image.open(io.BytesIO(png)).convert("RGBA")
+                last_layer = _svg_image(svg_path, width, height)
                 last_svg = svg_path
             frame = media.layer(json.loads(spec), width, height)
             frame.alpha_composite(last_layer)

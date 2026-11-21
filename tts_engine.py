@@ -476,6 +476,25 @@ def prewarm_narrator() -> None:
     _threading.Thread(target=warm, name="narrator-prewarm", daemon=True).start()
 
 
+_sentence_executor = None
+
+
+def _sentence_pool():
+    """Process-wide FIFO pool that voices sentences (sized to the CPU budget)."""
+    global _sentence_executor
+    with _kokoro_lock:
+        if _sentence_executor is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            workers = max(1, int(os.environ.get(
+                "KOKORO_SENTENCE_WORKERS", os.environ.get("TTS_WORKERS", "2")
+            )))
+            _sentence_executor = ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="narrator"
+            )
+        return _sentence_executor
+
+
 _take_cache: "Dict[Any, Any]" = {}
 _take_cache_lock = _threading.Lock()
 
@@ -499,12 +518,22 @@ def _kokoro_speech(speech_text: str, rate_scale: float):
     with _kokoro_lock:     # only the phonemizer (espeak-ng) is not thread-safe
         model = _kokoro()
         phonemes = [model.tokenizer.phonemize(item["text"], KOKORO_LANG) for item in plan]
+    def voice(item, ph):
+        # ONNX inference runs outside the lock, so sentences voice in parallel
+        audio, rate = model.create(ph, voice=KOKORO_VOICE, is_phonemes=True,
+                                   speed=max(0.5, min(2.0, KOKORO_SPEED * item["speed"] / rate_scale)))
+        return _trim(np.asarray(audio, dtype=np.float32), rate), rate
+
+    # Each sentence is an independent inference, so the takes are identical
+    # whether voiced one after another or side by side. Queueing sentences
+    # (not whole scenes) on one FIFO pool keeps every narrator thread busy:
+    # the opening scene gets all cores first, and the last scene of a job no
+    # longer runs on one core while the others idle.
+    futures = [_sentence_pool().submit(voice, item, ph) for item, ph in zip(plan, phonemes)]
     voiced, sr = [], 24000
-    for item, ph in zip(plan, phonemes):
-        # ONNX inference runs outside the lock, so scenes voice in parallel
-        audio, sr = model.create(ph, voice=KOKORO_VOICE, is_phonemes=True,
-                                 speed=max(0.5, min(2.0, KOKORO_SPEED * item["speed"] / rate_scale)))
-        voiced.append((_trim(np.asarray(audio, dtype=np.float32), sr), item["pause"]))
+    for item, future in zip(plan, futures):
+        audio, sr = future.result()
+        voiced.append((audio, item["pause"]))
     with _take_cache_lock:
         if len(_take_cache) > 32:
             _take_cache.clear()

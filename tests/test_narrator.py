@@ -37,3 +37,44 @@ def test_kokoro_is_the_narrator_when_its_files_exist(monkeypatch, tmp_path):
         assert "missing" in str(error)
     else:
         raise AssertionError("production must fail closed without the model")
+
+
+def test_sentences_voice_in_parallel_but_keep_their_order(monkeypatch):
+    import threading
+    import time
+
+    import numpy as np
+
+    import tts_engine
+
+    active, peak = [0], [0]
+    guard = threading.Lock()
+
+    class Tokenizer:
+        def phonemize(self, text, lang):
+            return text
+
+    class FakeKokoro:
+        tokenizer = Tokenizer()
+
+        def create(self, phonemes, voice, is_phonemes, speed):
+            with guard:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.05 if phonemes.startswith("One") else 0.01)
+            with guard:
+                active[0] -= 1
+            return np.full(2400, 0.5 + len(phonemes) / 1000, dtype=np.float32), 24000
+
+    monkeypatch.setattr(tts_engine, "_kokoro", lambda: FakeKokoro())
+    monkeypatch.setattr(tts_engine, "_sentence_executor", None)
+    monkeypatch.setenv("KOKORO_SENTENCE_WORKERS", "2")
+    tts_engine._take_cache.clear()
+    text = "One long opening sentence here. Two. Three is a little longer. Four ends it."
+    voiced, sr = tts_engine._kokoro_speech(text, 1.0)
+    plan = tts_engine.prosody_plan(tts_engine.speech_prep(text))
+    assert peak[0] == 2
+    assert [round(float(audio.max()), 3) for audio, _ in voiced] == [
+        round(0.5 + len(item["text"]) / 1000, 3) for item in plan
+    ]
+    assert [pause for _, pause in voiced] == [item["pause"] for item in plan]

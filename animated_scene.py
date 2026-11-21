@@ -1219,9 +1219,12 @@ def render_animated_segment(
             caption_chunks_for_scene, _drawtext_filter, _music_filter,
             _captions_enabled,
         )
+        # Convert each distinct frame to YUV once, then let fps= repeat it.
+        # Converting after fps= redid the colour conversion for every repeated
+        # frame; the encoded stream is bit-identical either way.
         vf = (
-            f"fps={fps},scale={_VW}:{_VH}:force_original_aspect_ratio=decrease,"
-            f"pad={_VW}:{_VH}:(ow-iw)/2:(oh-ih)/2:white,format=yuv420p"
+            f"scale={_VW}:{_VH}:force_original_aspect_ratio=decrease,"
+            f"pad={_VW}:{_VH}:(ow-iw)/2:(oh-ih)/2:white,format=yuv420p,fps={fps}"
         )
         if stage_camera and total > 1.2:
             # Scenes dip briefly through the page colour instead of cutting.
