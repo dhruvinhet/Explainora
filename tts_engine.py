@@ -370,6 +370,10 @@ def _kokoro():
         options = ort.SessionOptions()
         if KOKORO_THREADS > 0:
             options.intra_op_num_threads = KOKORO_THREADS
+        # The narrator shares a small host with frame rasterizers and FFmpeg:
+        # idle ONNX threads must sleep, not spin, or they burn the cores the
+        # other stages need.
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         session = ort.InferenceSession(KOKORO_MODEL, options, providers=["CPUExecutionProvider"])
         _kokoro_model = Kokoro.from_session(session, KOKORO_VOICES)
     return _kokoro_model

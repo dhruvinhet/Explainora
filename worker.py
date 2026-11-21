@@ -32,7 +32,13 @@ from supabase_store import supabase_store
 
 POLL_SECONDS = max(0.5, float(os.environ.get("WORKER_POLL_SECONDS", "2")))
 HEARTBEAT_SECONDS = max(10, int(os.environ.get("WORKER_HEARTBEAT_SECONDS", "30")))
-STALE_AFTER_SECONDS = max(60, int(os.environ.get("WORKER_STALE_AFTER_SECONDS", "300")))
+# A running job's owner heartbeats every HEARTBEAT_SECONDS; three missed beats
+# mean the owner died (crash, OOM kill, host restart). Every idle worker sweeps
+# for such jobs each RECOVER_EVERY_SECONDS and requeues them (or fails them
+# with a clear message once max_attempts is used up), so no job can sit in
+# "running" forever after its worker dies.
+STALE_AFTER_SECONDS = max(60, int(os.environ.get("WORKER_STALE_AFTER_SECONDS", "90")))
+RECOVER_EVERY_SECONDS = max(10, int(os.environ.get("WORKER_RECOVER_EVERY_SECONDS", "30")))
 WORKER_ID = os.environ.get(
     "WORKER_ID", f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 )
@@ -162,11 +168,16 @@ def main() -> None:
     prewarm_narrator()
     from asset_library import warm as warm_media_gate
     warm_media_gate()
-    try:
-        supabase_store.recover_stale_jobs(STALE_AFTER_SECONDS)
-    except Exception:
-        pass
+    last_recovery = 0.0
     while not _stop.is_set():
+        if time.monotonic() - last_recovery >= RECOVER_EVERY_SECONDS:
+            last_recovery = time.monotonic()
+            try:
+                recovered = supabase_store.recover_stale_jobs(STALE_AFTER_SECONDS)
+                if recovered:
+                    LOGGER.warning("stale_jobs_recovered", extra={"count": recovered})
+            except Exception:  # noqa: BLE001 - retried on the next sweep
+                pass
         try:
             _touch_health("idle")
             worked = run_once()

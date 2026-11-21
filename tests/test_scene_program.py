@@ -101,6 +101,17 @@ class SceneProgramTests(unittest.TestCase):
         self.assertFalse(has_scene_program({"scene": "not a dict"}))
         self.assertEqual(compile_scene_program(None), {})
 
+    def test_picture_only_program_counts_when_its_picture_is_offered(self):
+        # A scene that is just the offered drawing used to read as "missing
+        # scene program": the check ran without the offered candidates.
+        plan = {"scene": {"layout": "center", "parts": [
+            {"id": "pic", "kind": "media", "use": "d1", "label": "GPS satellite",
+             "callouts": [{"text": "solar panel"}]}]}}
+        media = [{"id": "d1", "kind": "drawing", "source": "drawing", "title": "GPS satellite",
+                  "labels": [], "credit": {}}]
+        self.assertFalse(has_scene_program(plan))
+        self.assertTrue(has_scene_program(plan, media))
+
     def test_random_programs_never_overlap_or_overflow(self):
         rng = random.Random(1234)
         rejected = 0

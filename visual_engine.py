@@ -2235,7 +2235,7 @@ Only visualize the main idea of THIS scene.
             # Hybrid issue 3: rich free-form plans are the quality-first
             # default. A semantic storyboard is compiled only when explicitly
             # returned for a genuinely structured scene.
-            if has_scene_program(raw_plan):
+            if has_scene_program(raw_plan, media):
                 raw_plan["scene"] = picture_first(raw_plan.get("scene"), media, text)
                 compiled_plan = compile_scene_program(
                     raw_plan.get("scene"), beats,
@@ -2651,17 +2651,6 @@ def _media_crop(raw: Any) -> Optional[List[float]]:
     return [x0, y0, x1, y1] if x1 - x0 > 0.05 and y1 - y0 > 0.05 else None
 
 
-def lottie_frame(anim: Any, frame_num: int, size: Tuple[int, int], crop: Optional[List[float]]):
-    """One Lottie frame filling ``size``, cut to the animation's used area."""
-    if not crop:
-        return anim.render_pillow_frame(frame_num=frame_num, width=size[0], height=size[1])
-    fw = max(1, int(round(size[0] / (crop[2] - crop[0]))))
-    fh = max(1, int(round(size[1] / (crop[3] - crop[1]))))
-    full = anim.render_pillow_frame(frame_num=frame_num, width=fw, height=fh)
-    x0, y0 = int(round(crop[0] * fw)), int(round(crop[1] * fh))
-    return full.crop((x0, y0, x0 + size[0], y0 + size[1]))
-
-
 def _media_still_href(media: Dict[str, Any]) -> str:
     """A data URI still of the picture (cairosvg refuses file:// images)."""
     import base64
@@ -2669,15 +2658,18 @@ def _media_still_href(media: Dict[str, Any]) -> str:
     cache = Path(media["path"] + ".still.jpg")
     if not cache.is_file():
         if media["kind"] == "lottie":
-            from rlottie_python import LottieAnimation
-            anim = LottieAnimation.from_file(media["path"])
-            frames = max(1, int(anim.lottie_animation_get_totalframe()))
-            w, h = anim.lottie_animation_get_size()
+            from lottie_isolated import render as render_lottie   # rlottie crashes on some files
+
             side = 720
-            frame = lottie_frame(anim, frames // 2, (side, max(1, int(side * media["h"] / max(1, media["w"])))),
-                                 media.get("crop"))
-            plate = Image.new("RGBA", frame.size, (255, 255, 255, 255))
-            plate.alpha_composite(frame)
+            png = media["path"] + ".still.png"
+            result = render_lottie([{"kind": "still", "path": media["path"], "out": png, "width": side,
+                                     "height": max(1, int(side * media["h"] / max(1, media["w"]))),
+                                     "crop": media.get("crop")}])[0]
+            if result.get("error"):
+                raise RuntimeError(f"Lottie still failed: {result['error']}")
+            with Image.open(png) as frame:
+                plate = Image.new("RGBA", frame.size, (255, 255, 255, 255))
+                plate.alpha_composite(frame.convert("RGBA"))
             plate.convert("RGB").save(cache, quality=88)
         else:
             with Image.open(media["path"]) as image:

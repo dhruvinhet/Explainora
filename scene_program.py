@@ -612,8 +612,20 @@ def enforce_sources(prog: Dict[str, Any], source_text: str) -> Tuple[Dict[str, A
     return out, removed
 
 
-def has_scene_program(plan: Any) -> bool:
-    return isinstance(plan, dict) and bool(sanitize_program(plan.get("scene")))
+def has_scene_program(plan: Any, media: Optional[List[Dict[str, Any]]] = None) -> bool:
+    """True when the plan carries a usable scene program.
+
+    ``media`` are the candidates offered to the planner: a picture part is
+    only valid against them, so a picture-only scene must be checked with the
+    same candidates the compiler will use (without them it reads as empty).
+    """
+    if not isinstance(plan, dict):
+        return False
+    _MEDIA.candidates = list(media or [])
+    try:
+        return bool(sanitize_program(plan.get("scene")))
+    finally:
+        _MEDIA.candidates = []
 
 
 # ---------------------------------------------------------------------------

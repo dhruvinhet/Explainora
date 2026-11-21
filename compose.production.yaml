@@ -31,8 +31,22 @@ x-app: &app
     SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:?Set SUPABASE_SECRET_KEY in .env}
     MEDIA_SIGNING_KEY: ${MEDIA_SIGNING_KEY:?Set MEDIA_SIGNING_KEY in .env}
     ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?Set ALLOWED_ORIGINS in .env}
-    MAX_VISUAL_WORKERS: "8"
-    SCENE_WORKERS: "8"
+    # Tuned on the 2-OCPU Ampere host (measured, 120 s videos): Kokoro needs
+    # ~2 CPU-s per spoken second, so CPU is the limit. Three scene workers keep
+    # the LLM calls overlapped without thrashing the rasterizers; two
+    # single-threaded narrators use both cores better than one two-threaded
+    # one; one voiced take per scene (pause re-timing still fits length).
+    # Real-media search is off: its CLIP gate timed out on every scene here
+    # (11-33 s stall, zero pictures) and LottieFiles input crashed rlottie.
+    MAX_VISUAL_WORKERS: "3"
+    SCENE_WORKERS: "3"
+    TTS_WORKERS: "2"
+    KOKORO_THREADS: "1"
+    TTS_FIT_MAX_PASSES: "1"
+    MEDIA_ASSETS: "0"
+    # Cerebras allows 5 director calls/min per key; the 6th call of a job
+    # waited ~55 s. Overflow sends only that call to Groq (same model).
+    CAPACITY_OVERFLOW_PROVIDER: groq
   volumes:
     - render-work:/app/work
     - render-outputs:/app/outputs

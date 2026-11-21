@@ -418,44 +418,54 @@ def _lottie_search(query: str, limit: int = 8) -> List[Dict[str, Any]]:
     return out
 
 
-def _lottie_preview(item: Dict[str, Any]):
-    """Download, validate and render the middle frame of a Lottie file."""
-    from PIL import Image
-    path = _fetch_file(item["json"], f"lottie_{item['key']}.json", limit=MAX_LOTTIE_BYTES + 200_000)
-    data = json.loads(path.read_text(encoding="utf-8"))
+def _lottie_fetch(item: Dict[str, Any]) -> Optional[Path]:
+    """Download and validate one Lottie file (None when unusable)."""
+    try:
+        path = _fetch_file(item["json"], f"lottie_{item['key']}.json", limit=MAX_LOTTIE_BYTES + 200_000)
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
     if any(isinstance(a, dict) and a.get("p") and not a.get("layers") for a in data.get("assets") or []):
-        raise ValueError("embedded raster images")
-    from rlottie_python import LottieAnimation
-    anim = LottieAnimation.from_data(path.read_text(encoding="utf-8"))
-    frames = int(anim.lottie_animation_get_totalframe())
-    fps = float(anim.lottie_animation_get_framerate() or 30.0)
-    w, h = anim.lottie_animation_get_size()
-    if frames < 2 or not w or not h or not 0.4 <= w / h <= 2.5:
-        raise ValueError("unusable animation")
-    side = 224
-    sh = max(1, int(side * h / w))
-    # LottieFiles canvases carry wide empty margins: the picture box is cut to
-    # the area the animation actually uses over its whole loop
-    box = None
-    for k in range(8):
-        alpha = anim.render_pillow_frame(frame_num=int(k * (frames - 1) / 7), width=side, height=sh).getchannel("A")
-        b = alpha.point(lambda v: 255 if v > 24 else 0).getbbox()
-        if b:
-            box = b if box is None else (min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3]))
-    if box is None:
-        raise ValueError("empty animation")
-    pad = 0.06 * max(box[2] - box[0], box[3] - box[1])
-    crop = [max(0.0, (box[0] - pad) / side), max(0.0, (box[1] - pad) / sh),
-            min(1.0, (box[2] + pad) / side), min(1.0, (box[3] + pad) / sh)]
-    cw, ch = (crop[2] - crop[0]) * w, (crop[3] - crop[1]) * h
-    if not 0.35 <= cw / max(1.0, ch) <= 2.8:
-        raise ValueError("unusable shape")
-    frame = anim.render_pillow_frame(frame_num=frames // 2, width=side, height=sh)
-    plate = Image.new("RGBA", frame.size, (255, 255, 255, 255))
-    plate.alpha_composite(frame)
-    item.update({"path": str(path), "frames": frames, "fps": fps, "width": int(round(cw)), "height": int(round(ch)),
-                 "crop": [round(v, 4) for v in crop]})
-    return plate.convert("RGB").crop((int(crop[0] * side), int(crop[1] * sh), int(crop[2] * side), int(crop[3] * sh)))
+        return None     # embedded raster images
+    return path
+
+
+def _lottie_previews(items: List[Dict[str, Any]], paths: List[Optional[Path]], deadline: float) -> List[Any]:
+    """Middle-frame previews (cropped to the used area) of the downloaded files.
+
+    rlottie runs in a child process (lottie_isolated): some third-party files
+    segfault it, and that must cost one candidate, never the render worker.
+    """
+    from PIL import Image
+
+    from lottie_isolated import render as render_lottie
+
+    previews: List[Any] = [None] * len(items)
+    todo = [i for i, path in enumerate(paths) if path is not None]
+    if not todo:
+        return previews
+    tasks = [{"kind": "preview", "path": str(paths[i]), "out": str(paths[i]) + ".preview.png"} for i in todo]
+    results = render_lottie(tasks, timeout=max(2.0, deadline - time.time()))
+    for i, task, result in zip(todo, tasks, results):
+        if result.get("error"):
+            continue
+        item, box = items[i], result["box"]
+        side, sh = result["size"]
+        w, h = result["width"], result["height"]
+        pad = 0.06 * max(box[2] - box[0], box[3] - box[1])
+        crop = [max(0.0, (box[0] - pad) / side), max(0.0, (box[1] - pad) / sh),
+                min(1.0, (box[2] + pad) / side), min(1.0, (box[3] + pad) / sh)]
+        cw, ch = (crop[2] - crop[0]) * w, (crop[3] - crop[1]) * h
+        if not 0.35 <= cw / max(1.0, ch) <= 2.8:
+            continue    # unusable shape
+        with Image.open(task["out"]) as frame:
+            plate = Image.new("RGBA", frame.size, (255, 255, 255, 255))
+            plate.alpha_composite(frame.convert("RGBA"))
+        item.update({"path": str(paths[i]), "frames": result["frames"], "fps": result["fps"],
+                     "width": int(round(cw)), "height": int(round(ch)), "crop": [round(v, 4) for v in crop]})
+        previews[i] = plate.convert("RGB").crop((int(crop[0] * side), int(crop[1] * sh),
+                                                 int(crop[2] * side), int(crop[3] * sh)))
+    return previews
 
 
 # ---------------------------------------------------------------------------
@@ -571,16 +581,12 @@ def _commons_candidates(target: str, deadline: float, context: str = "") -> List
 def _lottie_candidates(target: str, deadline: float, context: str = "") -> List[Dict[str, Any]]:
     items = _lottie_search(target)
 
-    def preview(item):
-        if time.time() > deadline:
-            return None
-        try:
-            return _lottie_preview(item)
-        except Exception:  # noqa: BLE001
-            return None
+    def fetch(item):
+        return None if time.time() > deadline else _lottie_fetch(item)
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        previews = list(pool.map(preview, items))
+        paths = list(pool.map(fetch, items))
+    previews = _lottie_previews(items, paths, deadline) if time.time() < deadline else [None] * len(items)
     # LottieFiles names are terse ("rocket", "flow-1"): one shared word suffices,
     # the picture gate does the real check
     passed = _gate(target, items, previews, 0.01, GATE_MIN_P_LOTTIE, context)[:1]
