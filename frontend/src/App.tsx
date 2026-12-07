@@ -1,5 +1,6 @@
 import { useLayoutEffect, type ReactNode } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation, useParams } from 'react-router-dom'
+import { ChatWidget } from './components/ChatWidget'
 import { Header } from './components/Header'
 import { ProductionProvider } from './components/ProductionProvider'
 import { useProduction } from './hooks/useProduction'
@@ -85,7 +86,7 @@ function AppRoutes() {
       <Route path="/auth" element={<Auth />} />
       <Route path="/auth/forgot" element={<ForgotPassword />} />
       <Route path="/auth/recovery" element={<ResetPassword />} />
-      <Route path="/checkout" element={<Checkout />} />
+      <Route path="/checkout" element={<RequireAuth><Checkout /></RequireAuth>} />
       <Route path="/privacy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsOfService />} />
       <Route path="/refunds" element={<RefundPolicy />} />
@@ -110,7 +111,13 @@ function AppRoutes() {
 }
 
 function App() {
-  return <><PlanThemeSync /><ProductionProvider><AppRoutes /></ProductionProvider></>
+  return (
+    <>
+      <PlanThemeSync />
+      <ProductionProvider><AppRoutes /></ProductionProvider>
+      <ChatWidget />
+    </>
+  )
 }
 
 export default App

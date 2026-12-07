@@ -8,6 +8,7 @@ import type {
   VideoDetail,
   VideoSummary,
 } from './types'
+import type { PaidPlan } from './plans'
 import { getAccessToken, isSupabaseConfigured } from './supabase'
 
 export const BACKEND_PATHS = {
@@ -57,10 +58,13 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiRequest<T>(
+  path: string,
+  { allowAnonymous = false, ...init }: RequestInit & { allowAnonymous?: boolean } = {},
+): Promise<T> {
   const headers = new Headers(init.headers)
   const accessToken = await getAccessToken()
-  if (isSupabaseConfigured && !accessToken) {
+  if (isSupabaseConfigured && !accessToken && !allowAnonymous) {
     throw new ApiError(401, { error: 'Please sign in before using the studio.' })
   }
   if (accessToken && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${accessToken}`)
@@ -79,6 +83,39 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
   if (!response.ok) throw new ApiError(response.status, payload)
   return payload as T
+}
+
+export type ChatAction = 'sign_up' | 'sign_in' | 'reset_password' | 'account' | 'plans' | 'studio' | 'library' | 'refund' | 'support'
+
+export interface ChatReply {
+  topic: string | null
+  reply: string
+  actions: ChatAction[]
+  draftSubject?: string
+}
+
+export function sendSupportMessage(message: string, previousTopic: string | null) {
+  return apiRequest<ChatReply>('/chat', {
+    method: 'POST',
+    allowAnonymous: true,
+    body: JSON.stringify({ message, previousTopic }),
+    signal: AbortSignal.timeout(15000),
+  })
+}
+
+export interface AccountQuota {
+  planId: 'free' | 'pro' | 'pro_ultra'
+  limit: number
+  remaining: number
+  resetsAt: string | null
+}
+
+export async function getAccountQuota() {
+  const { quota } = await apiRequest<{ quota: AccountQuota | null }>('/account/quota', {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(10000),
+  })
+  return quota
 }
 
 interface RawScene {
@@ -247,7 +284,7 @@ export function getVideo(id: string): Promise<VideoDetail> {
   return apiRequest<VideoDetail>(`/videos/${encodeURIComponent(id)}`)
 }
 
-export function startBillingCheckout(plan: 'Pro' | 'Pro Ultra') {
+export function startBillingCheckout(plan: PaidPlan) {
   return apiRequest<{ checkout_url: string }>('/billing/checkout', {
     method: 'POST',
     body: JSON.stringify({ plan: plan === 'Pro Ultra' ? 'pro_ultra' : 'pro' }),

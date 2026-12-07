@@ -1,4 +1,5 @@
 from urllib.parse import urlsplit
+from unittest.mock import MagicMock
 
 import app as app_module
 from supabase_store import SupabaseStore
@@ -74,6 +75,45 @@ def test_billing_endpoint_never_changes_a_plan_without_provider_confirmation(mon
     )
     assert response.status_code == 503
     assert response.get_json()["code"] == "billing_not_configured"
+
+
+def test_account_quota_requires_auth_and_uses_the_authenticated_account(monkeypatch):
+    store = app_module.supabase_store
+    monkeypatch.setattr(store, "enabled", True)
+    monkeypatch.setattr(store, "authenticate", lambda authorization: (
+        ("user-a", None) if authorization == "Bearer valid" else (None, "Authentication required")
+    ))
+    quota_status = MagicMock(return_value={"plan_id": "pro", "used": 3, "limit": 10, "reset_at": "2027-01-15T00:00:00+00:00"})
+    monkeypatch.setattr(store, "quota_status", quota_status)
+    client = app_module.app.test_client()
+
+    assert client.get("/api/account/quota").status_code == 401
+    quota_status.assert_not_called()
+    response = client.get("/api/account/quota?user_id=user-b", headers={"Authorization": "Bearer valid"})
+    quota_status.assert_called_once_with("user-a", refresh_period=False)
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.get_json()["quota"] == {
+        "planId": "pro", "limit": 10, "remaining": 7, "resetsAt": "2027-01-15T00:00:00+00:00",
+    }
+
+
+def test_reading_expired_quota_does_not_change_the_period():
+    store = SupabaseStore()
+    store.enabled = True
+    store.client = MagicMock()
+    profiles = MagicMock()
+    catalog = MagicMock()
+    store.client.table.side_effect = {"profiles": profiles, "plan_catalog": catalog}.__getitem__
+    profiles.select.return_value.eq.return_value.single.return_value.execute.return_value.data = {
+        "current_plan_id": "free", "videos_used": 5, "plan_reset_at": "2000-01-01T00:00:00+00:00",
+    }
+    catalog.select.return_value.eq.return_value.single.return_value.execute.return_value.data = {"video_limit": 5}
+
+    result = store.quota_status("user-a", refresh_period=False)
+
+    assert result["used"] == 0 and result["limit"] == 5
+    assert result["reset_at"] is None
+    profiles.update.assert_not_called()
 
 
 def test_source_document_refuses_local_only_fallback(monkeypatch, tmp_path):

@@ -1,8 +1,10 @@
 import type { Session, User } from '@supabase/supabase-js'
 import { useSyncExternalStore } from 'react'
+import { getAccountQuota } from './api'
+import type { PlanName } from './plans'
 import { isSupabaseConfigured, supabase } from './supabase'
 
-export type PlanName = 'Free' | 'Pro' | 'Pro Ultra'
+export type { PlanName } from './plans'
 
 export interface AuthUser {
   id?: string
@@ -118,6 +120,18 @@ export function useAuthUser() {
 
 export function useAuthReady() {
   return useSyncExternalStore(subscribe, () => authReady, () => !supabase)
+}
+
+export async function refreshAuthPlan() {
+  const user = readUser()
+  if (!supabase || !user?.id) return null
+  const quota = await getAccountQuota()
+  const current = readUser()
+  if (!current || current.id !== user.id) return null
+  if (!quota) throw new Error('Could not check the current plan.')
+  const plan = normalizePlan(quota.planId)
+  if (plan !== current.plan) publishUser({ ...current, plan })
+  return { userId: user.id, plan, quota }
 }
 
 export function usePasswordRecoveryReady() {

@@ -1,17 +1,14 @@
 import { useState } from 'react'
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { useAuthUser, type AuthUser } from '../../lib/auth'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { useAuthUser } from '../../lib/auth'
+import { canUpgradeTo, checkoutPath, PLAN_DETAILS, type PlanName } from '../../lib/plans'
 import styles from './Plans.module.css'
-
-type PlanName = AuthUser['plan']
 
 interface Plan {
   name: PlanName
   tag: string
-  price: string
   period: string
   description: string
-  limit: string
   reset: string
   className: string
   stamp: string
@@ -22,38 +19,32 @@ const plans: Plan[] = [
   {
     name: 'Free',
     tag: 'Starter',
-    price: '0',
     period: 'forever',
     description: 'A focused starting point for turning occasional questions into visual explanations.',
-    limit: '5 videos',
     reset: 'until plan reset',
     className: styles.free,
     stamp: 'Free',
-    features: ['Videos up to 2 minutes', '5 videos until plan reset', 'Standard video quality', 'Personal video library', 'Shareable exports'],
+    features: ['Standard video quality', 'Personal video library', 'Shareable exports'],
   },
   {
     name: 'Pro',
     tag: 'Popular',
-    price: '19',
     period: 'per month',
     description: 'More room to create, with priority processing and richer exports for regular use.',
-    limit: '10 videos',
     reset: 'until token reset',
     className: styles.pro,
     stamp: 'Popular',
-    features: ['Videos up to 4 minutes', '10 videos until token reset', 'High-quality exports', 'Priority generation', 'Everything in Free'],
+    features: ['High-quality exports', 'Priority generation', 'Everything in Free'],
   },
   {
     name: 'Pro Ultra',
     tag: 'Maximum',
-    price: '39',
     period: 'per month',
     description: 'The highest-capacity plan for ambitious explainers and rapid creative workflows.',
-    limit: '20 videos',
     reset: 'until token reset',
     className: styles.ultra,
     stamp: 'Ultra',
-    features: ['Videos up to 6 minutes', '20 videos until token reset', 'Premium video quality', 'Fastest render priority', 'Everything in Pro'],
+    features: ['Premium video quality', 'Fastest render priority', 'Everything in Pro'],
   },
 ]
 
@@ -73,16 +64,13 @@ function DotPattern() {
 export function Plans() {
   const user = useAuthUser()
   const navigate = useNavigate()
-  const location = useLocation()
-  const upgradedTo = (location.state as { upgradedTo?: PlanName } | null)?.upgradedTo
-  const [notice, setNotice] = useState(upgradedTo ? `Payment confirmed. Your ${upgradedTo} plan is active.` : '')
+  const [notice, setNotice] = useState('')
   if (!user) return <Navigate replace to="/auth" />
 
   const choosePlan = (plan: PlanName) => {
     if (plan === user.plan) return
-    const planRank: Record<PlanName, number> = { Free: 0, Pro: 1, 'Pro Ultra': 2 }
-    if (planRank[plan] > planRank[user.plan]) {
-      navigate(`/checkout?plan=${encodeURIComponent(plan)}`)
+    if (plan !== 'Free' && canUpgradeTo(user.plan, plan)) {
+      navigate(checkoutPath(plan))
       return
     }
     setNotice('Plan downgrades will be available through the verified billing portal once billing is configured.')
@@ -96,11 +84,11 @@ export function Plans() {
         <p>Pick the video allowance that fits your ideas. Prices are placeholders while billing is being connected.</p>
       </header>
 
-      {upgradedTo && <div className={styles.successBanner} role="status"><span>✓</span><div><strong>Upgrade complete</strong><p>Your payment was confirmed and {upgradedTo} is now active across Explainora.</p></div></div>}
-
       <div aria-label="Available plans" className={styles.plansGrid}>
         {plans.map((plan) => {
           const current = user.plan === plan.name
+          const { videos, minutes, price } = PLAN_DETAILS[plan.name]
+          const features = [`Videos up to ${minutes} minutes`, `${videos} videos ${plan.reset}`, ...plan.features]
           return (
             <article className={`${styles.card} ${plan.className} ${current ? styles.current : ''}`} key={plan.name}>
               <div aria-hidden="true" className={styles.cardPatternGrid} />
@@ -116,12 +104,12 @@ export function Plans() {
 
               <div className={styles.cardBody}>
                 <p className={styles.cardDescription}>{plan.description}</p>
-                <div className={styles.allowance}><strong>{plan.limit}</strong><span>{plan.reset}</span></div>
+                <div className={styles.allowance}><strong>{videos} videos</strong><span>{plan.reset}</span></div>
                 <div className={styles.featureGrid}>
-                  {plan.features.map((feature) => <div className={styles.featureItem} key={feature}><span className={styles.featureIcon}><CheckIcon /></span><span>{feature}</span></div>)}
+                  {features.map((feature) => <div className={styles.featureItem} key={feature}><span className={styles.featureIcon}><CheckIcon /></span><span>{feature}</span></div>)}
                 </div>
                 <div className={styles.cardActions}>
-                  <div className={styles.price}><span>$</span>{plan.price}<small>{plan.period}</small></div>
+                  <div className={styles.price}><span>$</span>{price}<small>{plan.period}</small></div>
                   <button aria-pressed={current} className={styles.cardButton} disabled={current} onClick={() => choosePlan(plan.name)} type="button">{current ? 'Current plan' : `Choose ${plan.name}`}</button>
                 </div>
               </div>

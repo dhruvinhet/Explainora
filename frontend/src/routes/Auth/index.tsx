@@ -20,7 +20,11 @@ export function Auth() {
         : ''
 
   const switchMode = (next: 'signin' | 'signup') => {
-    setSearchParams(next === 'signup' ? { mode: 'signup' } : {}, { replace: true })
+    const params = new URLSearchParams()
+    const returnTo = searchParams.get('returnTo')
+    if (returnTo) params.set('returnTo', returnTo)
+    if (next === 'signup') params.set('mode', 'signup')
+    setSearchParams(params, { replace: true })
     setSubmitting(false)
   }
 
@@ -47,8 +51,8 @@ export function Auth() {
         setSubmitting(false)
         return
       }
-      const returnTo = searchParams.get('returnTo')
-      const safeReturnTo = returnTo?.startsWith('/app') ? returnTo : '/app'
+      const returnTo = searchParams.get('returnTo') ?? ''
+      const safeReturnTo = /^\/(?:app(?:[/?#]|$)|checkout(?:[?#]|$))/.test(returnTo) ? returnTo : '/app'
       window.setTimeout(() => navigate(safeReturnTo), 420)
     } catch (authError) {
       setError(authError instanceof Error ? authError.message : 'Authentication failed. Please try again.')
