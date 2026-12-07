@@ -43,7 +43,7 @@ export function Footer() {
           </div>
           <div>
             <h5>Help</h5>
-            <Link to="/support">Support</Link><a href="mailto:support@explainora.dev">Email us</a><Link to="/app/account">My account</Link>
+            <Link to="/support">Support</Link><a href="mailto:dhruvin1309@gmail.com">Email us</a><Link to="/app/account">My account</Link>
           </div>
           <div>
             <h5>Legal</h5>

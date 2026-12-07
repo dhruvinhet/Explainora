@@ -33,7 +33,7 @@ export function LandingFooter() {
       <footer className={styles.footer}>
         <div className="shell">
           <div className={styles.footerGrid}>
-            <div className={styles.footerBrand}><Link to="/"><span>E</span><b>EXPLAINORA</b></Link><p>Ideas, made visible.</p><div className={styles.socials}><Link to="/support" aria-label="Contact Explainora support">?</Link><a href="mailto:support@explainora.dev" aria-label="Email Explainora support">@</a></div></div>
+            <div className={styles.footerBrand}><Link to="/"><span>E</span><b>EXPLAINORA</b></Link><p>Ideas, made visible.</p><div className={styles.socials}><Link to="/support" aria-label="Contact Explainora support">?</Link><a href="mailto:dhruvin1309@gmail.com" aria-label="Email Explainora support">@</a></div></div>
             <div><h3>Product</h3><Link to="/app">New video</Link><Link to="/app/videos">My videos</Link><a href="#features">Features</a></div>
             <div><h3>Explore</h3><a href="#how">How it works</a><a href="#examples">Examples</a><Link to="/app/videos">Video library</Link></div>
             <div><h3>Legal & help</h3><Link to="/support">Support</Link><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><Link to="/refunds">Refunds</Link></div>

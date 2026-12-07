@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import styles from './Legal.module.css'
 
-export const SUPPORT_EMAIL = 'support@explainora.dev'
+export const SUPPORT_EMAIL = 'dhruvin1309@gmail.com'
 const LAST_UPDATED = '30 August 2026'
 
 type LegalPageProps = {

@@ -14,7 +14,7 @@ def test_public_policy_routes_are_registered():
 def test_public_policies_cover_product_specific_data_flows():
     policies = (FRONTEND / "routes" / "Legal" / "index.tsx").read_text(encoding="utf-8")
     for expected in (
-        "support@explainora.dev",
+        "dhruvin1309@gmail.com",
         "Supabase",
         "Oracle Cloud",
         "Cloudflare",
