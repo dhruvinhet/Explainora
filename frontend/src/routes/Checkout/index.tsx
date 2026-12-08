@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { BrandLink } from '../../components/BrandLink'
 import { useAuthUser } from '../../lib/auth'
 import { startBillingCheckout } from '../../lib/api'
 import { canUpgradeTo, PLAN_DETAILS } from '../../lib/plans'
@@ -37,7 +38,7 @@ export function Checkout() {
     <main className={`${styles.page} ${styles[color]}`}>
       <div aria-hidden="true" className={styles.grid} />
       <header className={styles.header}>
-        <Link className={styles.brand} to="/app/plans"><span>E</span><strong>EXPLAINORA PAY</strong></Link>
+        <BrandLink aria-label="Explainora, return to plans" to="/app/plans" />
         <span>SECURE CHECKOUT</span>
       </header>
 

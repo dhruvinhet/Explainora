@@ -31,6 +31,7 @@
 .btn-primary:active,.btn-ghost:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--brutal-blue)}
 .right{margin-left:auto;display:flex;gap:10px}
 .copied{color:var(--success)}
+.export-error{margin-top:10px;color:var(--danger);font-size:13.5px}
 
 .scenes-section{border-top:none;padding:var(--s7) 0 0}
 .sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--s6);margin-bottom:var(--s5)}

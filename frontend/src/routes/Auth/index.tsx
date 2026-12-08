@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { BrandLink } from '../../components/BrandLink'
 import { signIn, signUp } from '../../lib/auth'
 import styles from './Auth.module.css'
 
@@ -64,7 +65,7 @@ export function Auth() {
     <main className={styles.page}>
       <div className={styles.grid} aria-hidden="true" />
       <header className={styles.header}>
-        <Link className={styles.brand} to="/" aria-label="Explainora home"><span>E</span><strong>EXPLAINORA</strong></Link>
+        <BrandLink />
         <Link className={styles.back} to="/">← Back to home</Link>
       </header>
 

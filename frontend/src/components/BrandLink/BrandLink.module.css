@@ -1,0 +1,7 @@
+.link{display:inline-flex;align-items:center;flex:none;width:max-content;min-height:44px}
+
+/* Frame the artwork at (20, 21) inside the original 611 × 160 image. */
+.artwork{position:relative;display:block;overflow:hidden;height:var(--brand-height,36px);aspect-ratio:586/116;mix-blend-mode:multiply}
+.artwork img{position:absolute;display:block;max-width:none;width:auto;height:calc(100% * 160 / 116);top:calc(-100% * 21 / 116);left:calc(var(--brand-height,36px) * -20 / 116)}
+
+@media(max-width:480px){.compact{aspect-ratio:1}}

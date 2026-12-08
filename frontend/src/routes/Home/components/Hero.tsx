@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { exampleThumbnails } from '../../../assets/examples'
 import { useCountUp } from '../../../hooks'
-import { ArtMarkup } from './ArtMarkup'
 import styles from '../Home.module.css'
 
 type DotGridStyle = CSSProperties & {
@@ -74,7 +74,7 @@ export function Hero() {
 
         <div className={styles.proof}>
           <div className={styles['proof-media']}>
-            <ArtMarkup artKey="parse" className={styles['proof-art']} />
+            <img alt="" decoding="async" src={exampleThumbnails.compiler} />
             <div className={styles['proof-bar']} />
           </div>
           <div className={styles['proof-foot']}>

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ButtonLink } from '../../../components/Button/Button'
 import { AccountMenu } from '../../../components/AccountMenu'
+import { BrandLink } from '../../../components/BrandLink'
 import { useMagnetic, useScrollProgress } from '../../../hooks'
 import { useAuthUser } from '../../../lib/auth'
 import styles from './Nav.module.css'
@@ -58,6 +59,12 @@ export function LandingNav() {
   const menuRef = useRef<HTMLButtonElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
 
+  const returnHome = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return
+    setOpen(false)
+    window.scrollTo({ top: 0 })
+  }
+
   useEffect(() => {
     const close = () => setOpen(false)
     window.addEventListener('resize', close)
@@ -82,10 +89,7 @@ export function LandingNav() {
   return (
     <header className={`${styles.nav} ${stuck ? styles.stuck : ''}`}>
       <div className={`shell ${styles.inner}`}>
-        <Link className={styles.brand} ref={brandRef} to="/" aria-label="Explainora home">
-          <span className={styles.mark}>E</span>
-          <span>EXPLAINORA</span>
-        </Link>
+        <BrandLink ref={brandRef} onClick={returnHome} />
         <div className={styles.desktopNav}>
           <AnimatedSectionIndicator active={active} />
           <AccountMenu signInClassName={styles.authLink} />

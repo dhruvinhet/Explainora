@@ -1,4 +1,5 @@
 import { useEffect, type CSSProperties } from 'react'
+import groundEffectPoster from '../../../assets/examples/ground-effect.png'
 import { Paper } from '../../../components/Paper/Paper'
 import { useReveal, useSpotlight } from '../../../hooks'
 import styles from '../Sections.module.css'
@@ -54,16 +55,7 @@ export function Showcase() {
           <div className={styles.renderArrow} aria-hidden="true"><b>→</b><span className="hand">Explainora renders it</span></div>
           <article className={styles.renderedCard} ref={renderedSpotlight}>
             <div className={styles.renderedMedia}>
-              <svg viewBox="0 0 360 210" aria-hidden="true">
-                <path d="M27 158h306" stroke="#151515" strokeWidth="2" />
-                <path d="M70 145c0-12 8-19 20-19h24l14-27h55l12 27h57l20-10h30v29z" fill="#edf1fc" stroke="#151515" strokeWidth="2.3" strokeLinejoin="round" />
-                <circle cx="112" cy="145" r="17" fill="#fff" stroke="#151515" strokeWidth="2.3" /><circle cx="112" cy="145" r="5" fill="#151515" />
-                <circle cx="267" cy="145" r="17" fill="#fff" stroke="#151515" strokeWidth="2.3" /><circle cx="267" cy="145" r="5" fill="#151515" />
-                <g fill="none" stroke="#315fda" strokeWidth="2" strokeLinecap="round" strokeDasharray="13 8"><path d="M22 151h50c44 0 63-11 105-11s72 11 116 11h44"/><path d="M22 143h50c42 0 64-8 105-8s75 8 116 8h44" opacity=".55" /></g>
-                <path d="M181 45v35m-8-10 8 10 8-10" fill="none" stroke="#151515" strokeWidth="2" strokeLinecap="round" />
-                <text x="181" y="32" textAnchor="middle" fontFamily="Inter" fontSize="12" fontWeight="700" fill="#151515">low pressure pulls down</text>
-                <text x="181" y="188" textAnchor="middle" fontFamily="Inter" fontSize="11" fill="#6f6f6a">air accelerates beneath the floor</text>
-              </svg>
+              <img alt="Side view of an F1 car with the floor, rear wing, and front wing labeled" decoding="async" loading="lazy" src={groundEffectPoster} />
             </div>
             <div className={styles.renderedCaption}><b className="mono">04</b><div><strong>Ground effect</strong><p>Air accelerates beneath the floor, lowering pressure and pulling the car toward the track.</p></div></div>
           </article>

@@ -1805,6 +1805,38 @@ def video_detail(job_id: str):
     return jsonify(_manifest_video_detail(job_id, manifest))
 
 
+@app.get("/api/videos/<job_id>/download")
+def video_download(job_id: str):
+    user_id, denied = _authorized_job(job_id)
+    if denied:
+        return denied
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", job_id):
+        return jsonify({"error": "video not found"}), 404
+
+    if supabase_store.enabled:
+        try:
+            row = supabase_store.video_record(user_id, job_id)
+            if not row:
+                return jsonify({"error": "video not found"}), 404
+            download_url = supabase_store.signed_storage_url(
+                "video-assets", row.get("video_storage_path"),
+                download_name=f"explainora-{job_id}.mp4",
+            )
+        except Exception as exc:
+            app.logger.error("Unable to prepare export for %s: %s", job_id, type(exc).__name__)
+            download_url = None
+        if not download_url:
+            return jsonify({"error": "Video export is temporarily unavailable."}), 503
+    else:
+        if not re.fullmatch(r"[0-9a-f]{12}", job_id) or not (OUTPUT_DIR / job_id / "final.mp4").is_file():
+            return jsonify({"error": "video not found"}), 404
+        download_url = _signed_media_url(f"/outputs/{job_id}/final.mp4") + "&download=1"
+
+    response = jsonify(download_url=download_url)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.get("/api/account/quota")
 def account_quota():
     user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
@@ -2696,7 +2728,11 @@ def output_file(job_id: str, filename: str):
     directory = (OUTPUT_DIR / job_id).resolve()
     if not directory.is_dir():
         return jsonify({"error": "job output not found"}), 404
-    return send_from_directory(directory, filename, as_attachment=False)
+    download = filename == "final.mp4" and request.args.get("download") == "1"
+    return send_from_directory(
+        directory, filename, as_attachment=download,
+        download_name=f"explainora-{job_id}.mp4" if download else None,
+    )
 
 
 # Backward-compatible single-scene endpoint from your original app.

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { getVideo, listVideos } from '../../lib/api'
+import { ApiError, getVideo, getVideoDownloadUrl, listVideos } from '../../lib/api'
 import type { VideoDetail as VideoDetailData, VideoSummary } from '../../lib/types'
 import { AiLoader } from '../../components/AiLoader/AiLoader'
 import { Button, ButtonLink } from '../../components/Button/Button'
@@ -37,6 +37,8 @@ export function VideoDetail() {
   const [swapping, setSwapping] = useState(false)
   const [linkedScene, setLinkedScene] = useState<number | null>(null)
   const [copied, setCopied] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
 
   useEffect(() => {
     let current = true
@@ -125,6 +127,20 @@ export function VideoDetail() {
     copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
   }
 
+  const exportMp4 = async () => {
+    setExportError('')
+    setExporting(true)
+    try {
+      window.location.assign(await getVideoDownloadUrl(id))
+    } catch (reason) {
+      setExportError(reason instanceof ApiError
+        ? reason.message
+        : 'Could not start the download. Please try again.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   if (error) return (
     <section className={`shell ${styles.state}`} aria-label="Video detail error">
       <div><div className="eyebrow">Unable to load video</div><h1>{error}</h1><ButtonLink className={styles['btn-primary']} to="/app/videos">Back to library</ButtonLink></div>
@@ -188,9 +204,10 @@ export function VideoDetail() {
           <Button className={styles['btn-ghost']} onClick={() => navigate(`/app?prompt=${encodeURIComponent(video.title)}`)} variant="ghost">⧉ Duplicate</Button>
           <div className={styles.right}>
             <Button className={`${styles['btn-ghost']} ${copied ? styles.copied : ''}`} onClick={copyLink} variant="ghost">{copied ? '✓ Copied' : '⇗ Copy link'}</Button>
-            <ButtonLink arrow className={styles['btn-primary']} download to={video.videoUrl}>Export MP4</ButtonLink>
+            <Button arrow className={styles['btn-primary']} disabled={exporting} onClick={() => void exportMp4()}>{exporting ? 'Preparing download…' : 'Export MP4'}</Button>
           </div>
         </div>
+        {exportError && <p className={styles['export-error']} role="alert">{exportError}</p>}
 
         <div className={styles['scenes-section']}>
           <div className={styles['sec-head']}><h2>Scenes</h2><p className="mono">{video.scenes.length} chapters</p></div>

@@ -284,6 +284,14 @@ export function getVideo(id: string): Promise<VideoDetail> {
   return apiRequest<VideoDetail>(`/videos/${encodeURIComponent(id)}`)
 }
 
+export async function getVideoDownloadUrl(id: string): Promise<string> {
+  const { download_url } = await apiRequest<{ download_url: string }>(`/videos/${encodeURIComponent(id)}/download`, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000),
+  })
+  return download_url
+}
+
 export function startBillingCheckout(plan: PaidPlan) {
   return apiRequest<{ checkout_url: string }>('/billing/checkout', {
     method: 'POST',

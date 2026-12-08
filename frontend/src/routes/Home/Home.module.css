@@ -31,8 +31,7 @@
 /* hero proof card */
 .proof{border-radius:var(--r-lg);overflow:hidden;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-lg);opacity:0;transform:translateY(18px)}
 .hero:global(.is-go) .proof{animation:var(--kf-word-in) 700ms var(--ease-out) 700ms forwards}
-.proof-media{aspect-ratio:16/10;background:var(--surface);position:relative;display:grid;place-items:center;border-bottom:1px solid var(--border)}
-.proof-art{display:contents}
+.proof-media{aspect-ratio:16/10;background:#f8fafb;position:relative;display:grid;place-items:center;border-bottom:1px solid var(--border)}
 .proof-bar{position:absolute;left:0;bottom:0;height:2px;background:var(--accent);width:0;animation:var(--kf-loopbar) 8s linear infinite}
 .proof-foot{display:flex;align-items:center;gap:10px;padding:12px 14px;font-size:13px;font-weight:600}
 .play-chip{width:26px;height:26px;border-radius:50%;background:var(--text);color:#fff;display:grid;place-items:center;font-size:9px;flex:none}
@@ -118,8 +117,8 @@
 .vcard::before{content:'';position:absolute;inset:0;z-index:2;pointer-events:none;opacity:0;transition:opacity var(--d3);
   background:radial-gradient(320px circle at var(--cx,50%) var(--cy,50%),var(--accent-a08),transparent 65%)}
 .vcard{display:flex;flex-direction:column}
-.vcard .media{position:relative;background:var(--surface);border-bottom:1px solid var(--border);display:grid;place-items:center;overflow:hidden;aspect-ratio:16/9;flex:none}
-.vcard .media svg{width:88%;height:auto;max-height:86%}
+.vcard .media{position:relative;background:#f8fafb;border-bottom:1px solid var(--border);display:grid;place-items:center;overflow:hidden;aspect-ratio:16/9;flex:none}
+.proof-media>img,.vcard .media>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .playline{position:absolute;left:0;bottom:0;height:2px;background:var(--accent);width:0;transition:width .2s linear}
 .dur-pill{position:absolute;right:10px;bottom:10px;z-index:3;background:rgba(21,21,21,.72);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#fff;font-size:11px;font-weight:600;padding:4px 8px;border-radius:6px;font-family:var(--mono)}
 .play-btn{position:absolute;left:14px;bottom:14px;z-index:3;width:48px;height:48px;border-radius:50%;background:rgba(255,255,255,.9);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);box-shadow:var(--shadow-md);display:grid;place-items:center;transition:transform var(--d3) var(--ease-spring)}
