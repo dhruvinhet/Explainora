@@ -41,9 +41,9 @@
 .exampleGrid:global(.is-in) .exampleCard{opacity:1;transform:none}.exampleGrid:global(.is-in) .exampleSide .exampleCard:first-child{transition-delay:110ms}.exampleGrid:global(.is-in) .exampleSide .exampleCard:last-child{transition-delay:220ms}
 .exampleCard::before{content:'';position:absolute;inset:0;z-index:2;pointer-events:none;opacity:0;background:radial-gradient(330px circle at var(--cx,50%) var(--cy,50%),var(--accent-a08),transparent 66%);transition:opacity var(--d3) var(--ease-out)}
 .exampleCard::after{content:'';position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--accent);transform:scaleX(0);transform-origin:left;transition:transform 3s linear;z-index:4}
-.exampleMedia{position:relative;min-height:160px;display:grid;place-items:center;overflow:hidden;background:var(--surface);border-bottom:2px solid #c3c6ce;border-radius:18px 18px 0 0;flex:1}
+.exampleMedia{position:relative;min-height:160px;display:grid;place-items:center;overflow:hidden;background:#f8fafb;border-bottom:2px solid #c3c6ce;border-radius:18px 18px 0 0;flex:1}
 .exampleBig .exampleMedia{aspect-ratio:16/10;min-height:360px}
-.exampleMedia>svg{width:88%;height:88%}
+.exampleMedia>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .exampleVideo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transform:scale(1.02);pointer-events:none;transition:opacity var(--d3) var(--ease-out),transform var(--d4) var(--ease-out)}
 .play{position:absolute;left:15px;bottom:14px;width:42px;height:42px;border:3px solid var(--text);border-radius:0;background:var(--text);color:#fff;display:grid;place-items:center;padding-left:2px;font-size:11px;box-shadow:4px 4px 0 var(--brutal-blue)}
 .duration{position:absolute;right:14px;bottom:15px;padding:5px 8px;border:2px solid var(--text);border-radius:0;background:var(--text);color:#fff;font-family:var(--mono);font-size:10.5px}
@@ -67,8 +67,8 @@
 .renderArrow b{clip-path:inset(0 calc((1 - var(--resolve)) * 100%) 0 0)}.renderArrow span{clip-path:inset(0 calc((1 - var(--resolve)) * 100%) 0 0)}
 .renderedCard{overflow:hidden;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--shadow-sm);opacity:calc(.25 + (var(--resolve) * .75));transform:translateX(calc((1 - var(--resolve)) * 28px)) scale(calc(.96 + (var(--resolve) * .04)));transition:none;position:relative}
 .renderedCard::before{content:'';position:absolute;inset:0;z-index:2;pointer-events:none;opacity:0;background:radial-gradient(320px circle at var(--cx,50%) var(--cy,50%),var(--accent-a08),transparent 68%);transition:opacity var(--d3) var(--ease-out)}
-.renderedMedia{aspect-ratio:16/10;display:grid;place-items:center;border-bottom:1px solid var(--border)}
-.renderedMedia svg{width:92%;height:92%}
+.renderedMedia{position:relative;aspect-ratio:16/10;background:#f8fafc;border-bottom:1px solid var(--border)}
+.renderedMedia>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .renderedCaption{padding:17px 19px 20px;display:flex;gap:13px}.renderedCaption>b{color:var(--accent);font-size:12px;padding-top:2px}.renderedCaption strong{font-size:15px}.renderedCaption p{margin-top:5px;color:var(--text-secondary);font-size:12.5px;line-height:1.55}
 
 .featuresGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s5)}
@@ -95,7 +95,7 @@
 .footerGrid>div:not(.footerBrand){display:flex;flex-direction:column;align-items:flex-start;gap:9px}
 .footerGrid h3{padding:4px 7px;background:var(--text);color:#fff;font:700 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;margin-bottom:7px;transform:rotate(-1deg)}
 .footerGrid a{font-size:13.5px;color:var(--text-secondary);transition:transform var(--d2) var(--ease-out),color var(--d2) var(--ease-out)}
-.footerBrand>a{display:flex;align-items:center;gap:10px;font-size:14px;letter-spacing:.02em}.footerBrand>a span{width:30px;height:30px;border-radius:0;display:grid;place-items:center;background:var(--text);color:#fff;box-shadow:3px 3px 0 var(--brutal-blue)}.footerBrand p{margin-top:13px;color:var(--text-tertiary);font-size:13.5px}
+.footerBrand p{margin-top:13px;color:var(--text-tertiary);font-size:13.5px}
 .socials{display:flex;gap:10px;margin-top:17px}.socials a{width:30px;height:30px!important;border:2px solid var(--text);border-radius:0;display:grid!important;place-items:center!important;font:700 10px var(--mono)!important;background:var(--surface);box-shadow:2px 2px 0 var(--brutal-blue)}
 .legal{min-height:68px;border-top:2px solid var(--text);display:flex;align-items:center;justify-content:space-between;gap:var(--s5);color:var(--text-tertiary);font-size:12px}
 .legal span:last-child{display:flex;align-items:center}.legal i{position:relative;width:7px;height:7px;border-radius:50%;background:var(--success);margin-right:8px}.legal i::after{content:'';position:absolute;inset:-4px;border-radius:50%;border:1px solid var(--success);animation:status-ping 2s var(--ease-out) infinite}
@@ -103,9 +103,8 @@
 .footerWordmark:global(.is-in){opacity:1;transform:translateY(var(--footer-shift,0px))}
 
 @media(hover:hover){
-  .exampleGrid:global(.is-in) .exampleCard:hover{box-shadow:10px 5px 18px rgba(49,95,218,.30);border-color:var(--accent)}.exampleCard:hover::before,.featureCard:hover::before,.renderedCard:hover::before{opacity:1}.exampleCard:hover::after{transform:scaleX(1)}.exampleCard:hover .exampleBody strong::after{transform:translateX(0)}.exampleCard:hover .cardButton{opacity:1;transform:translate(-50%,50%)}.exampleCard:hover .exampleVideo{opacity:1;transform:none}.exampleCard:hover .exampleMedia>svg{opacity:0;transform:scale(1.025)}
+  .exampleGrid:global(.is-in) .exampleCard:hover{box-shadow:10px 5px 18px rgba(49,95,218,.30);border-color:var(--accent)}.exampleCard:hover::before,.featureCard:hover::before,.renderedCard:hover::before{opacity:1}.exampleCard:hover::after{transform:scaleX(1)}.exampleCard:hover .exampleBody strong::after{transform:translateX(0)}.exampleCard:hover .cardButton{opacity:1;transform:translate(-50%,50%)}.exampleCard:hover .exampleVideo{opacity:1;transform:none}
   .renderedCard:hover{box-shadow:var(--shadow-lg);transform:translateY(-4px) scale(1)}
-  .exampleMedia>svg{transition:opacity var(--d3) var(--ease-out),transform 3s var(--ease-out)}
   .featureCard:hover{transform:translateY(-4px)!important;box-shadow:var(--shadow-lg);border-color:var(--border-strong)}
   .ctaButton:hover::before{transform:translateX(475%) skewX(-18deg)}
   .footerGrid a:hover{transform:translateX(5px);color:var(--text)}

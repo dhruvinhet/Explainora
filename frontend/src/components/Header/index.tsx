@@ -7,6 +7,7 @@ import {
 } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useMagnetic, useScrollProgress } from '../../hooks'
+import { BrandLink } from '../BrandLink'
 import { Button } from '../Button/Button'
 import { AccountMenu } from '../AccountMenu'
 import styles from './Header.module.css'
@@ -25,7 +26,7 @@ export function Header({ jobActive, jobScene, jobProgress }: HeaderProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const { stuck, progress } = useScrollProgress()
-  const brandMarkRef = useMagnetic<HTMLSpanElement>(0.35)
+  const brandRef = useMagnetic<HTMLAnchorElement>(0.16, 48)
   const navRef = useRef<HTMLElement>(null)
   const pillRef = useRef<HTMLSpanElement>(null)
   const newVideoRef = useRef<HTMLAnchorElement>(null)
@@ -77,10 +78,7 @@ export function Header({ jobActive, jobScene, jobProgress }: HeaderProps) {
   return (
     <header className={topbarClassName}>
       <div className={`shell ${styles['topbar-in']}`}>
-        <Link className={styles.brand} to="/app">
-          <span className={styles['brand-mark']} ref={brandMarkRef}>S</span>
-          <span>EXPLAINORA</span>
-        </Link>
+        <BrandLink compactOnSmallScreen ref={brandRef} />
 
         <span className={jobPillClassName}>
           <span

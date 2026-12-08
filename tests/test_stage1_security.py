@@ -19,6 +19,7 @@ def test_private_job_asset_and_log_routes_require_authentication(monkeypatch):
         f"/api/logs/{JOB_ID}",
         f"/api/logs/{JOB_ID}/calls",
         f"/api/logs/{JOB_ID}/download",
+        f"/api/videos/{JOB_ID}/download",
         f"/media/jobs/{JOB_ID}/scenes/0.png",
         f"/outputs/{JOB_ID}/final.mp4",
         f"/segments/{JOB_ID}/stream.mp4",
@@ -37,11 +38,54 @@ def test_private_job_routes_hide_resources_owned_by_someone_else(monkeypatch):
         lambda _authorization: ("user-a", None),
     )
     monkeypatch.setattr(app_module.supabase_store, "owns_job", lambda _user, _job: False)
-    response = app_module.app.test_client().get(
-        f"/outputs/{JOB_ID}/final.mp4",
-        headers={"Authorization": "Bearer valid"},
-    )
-    assert response.status_code == 404
+    client = app_module.app.test_client()
+    for path in (f"/outputs/{JOB_ID}/final.mp4", f"/api/videos/{JOB_ID}/download"):
+        response = client.get(path, headers={"Authorization": "Bearer valid"})
+        assert response.status_code == 404
+
+
+def test_local_video_export_serves_mp4_as_attachment(monkeypatch, tmp_path):
+    store = app_module.supabase_store
+    monkeypatch.setattr(store, "enabled", False)
+    monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path)
+    output_dir = tmp_path / JOB_ID
+    output_dir.mkdir()
+    original = b"\x00\x00\x00\x18ftypmp42"
+    (output_dir / "final.mp4").write_bytes(original)
+    client = app_module.app.test_client()
+
+    response = client.get(f"/api/videos/{JOB_ID}/download")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    with client.get(response.get_json()["download_url"]) as download:
+        assert download.mimetype == "video/mp4"
+        assert download.headers["Content-Disposition"] == f"attachment; filename=explainora-{JOB_ID}.mp4"
+        assert download.data == original
+    with client.get(f"/outputs/{JOB_ID}/final.mp4") as playback:
+        assert playback.headers["Content-Disposition"] == "inline; filename=final.mp4"
+
+
+def test_hosted_video_export_requests_a_signed_attachment(monkeypatch):
+    path = f"user-a/videos/{JOB_ID}/final.mp4"
+    signed_url = f"https://storage.example.test/video?token=test&download=explainora-{JOB_ID}.mp4"
+    storage_client = MagicMock()
+    sign = storage_client.storage.from_.return_value.create_signed_url
+    sign.return_value = {"signedURL": signed_url}
+    store = SupabaseStore()
+    store.client = storage_client
+    store.enabled = True
+    monkeypatch.setattr(app_module, "supabase_store", store)
+    monkeypatch.setattr(store, "authenticate", lambda _authorization: ("user-a", None))
+    monkeypatch.setattr(store, "owns_job", lambda user_id, job_id: (user_id, job_id) == ("user-a", JOB_ID))
+    record = MagicMock(return_value={"video_storage_path": path})
+    monkeypatch.setattr(store, "video_record", record)
+
+    response = app_module.app.test_client().get(f"/api/videos/{JOB_ID}/download")
+    assert response.status_code == 200
+    assert response.get_json() == {"download_url": signed_url}
+    record.assert_called_once_with("user-a", JOB_ID)
+    storage_client.storage.from_.assert_called_once_with("video-assets")
+    sign.assert_called_once_with(path, 900, options={"download": f"explainora-{JOB_ID}.mp4"})
 
 
 def test_expiring_media_signature_is_accepted_without_bearer_token(monkeypatch):

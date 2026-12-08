@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { BrandLink } from '../../components/BrandLink'
 import styles from './Legal.module.css'
 
 export const SUPPORT_EMAIL = 'dhruvin1309@gmail.com'
@@ -22,7 +23,7 @@ function LegalPage({ eyebrow, title, summary, children }: LegalPageProps) {
   return <main className={styles.page}>
     <div className={styles.grid} aria-hidden="true" />
     <header className={styles.header}>
-      <Link className={styles.brand} to="/" aria-label="Explainora home"><span>E</span><strong>EXPLAINORA</strong></Link>
+      <BrandLink />
       <nav aria-label="Policy navigation"><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><Link to="/refunds">Refunds</Link><Link to="/support">Support</Link></nav>
     </header>
     <div className={`shell ${styles.layout}`}>

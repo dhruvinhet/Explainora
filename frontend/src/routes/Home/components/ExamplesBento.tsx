@@ -5,16 +5,15 @@ import {
   type RefObject,
 } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { exampleThumbnails } from '../../../assets/examples'
 import { useReveal, useSpotlight } from '../../../hooks'
-import { ArtMarkup } from './ArtMarkup'
-import type { ArtKey } from '../../../assets/art'
 import styles from '../Home.module.css'
 
 interface ExampleCardProps {
-  artKey: ArtKey
   category: string
   duration: string
   meta: string
+  thumbnail: string
   title: string
   big?: boolean
   delay: number
@@ -29,10 +28,10 @@ function mergeRefs<T>(...refs: RefObject<T>[]) {
 }
 
 function ExampleCard({
-  artKey,
   category,
   duration,
   meta,
+  thumbnail,
   title,
   big = false,
   delay,
@@ -75,7 +74,7 @@ function ExampleCard({
       tabIndex={0}
     >
       <div className={styles.media}>
-        <ArtMarkup artKey={artKey} />
+        <img alt="" decoding="async" loading="lazy" src={thumbnail} />
         <span
           className={styles['play-btn']}
           style={big ? undefined : { width: 40, height: 40 }}
@@ -110,29 +109,29 @@ export function ExamplesBento() {
         </div>
         <div className={styles.bento}>
           <ExampleCard
-            artKey="nn"
             big
             category="Example · AI"
             delay={90}
             duration="1:32"
             meta="9 scenes · Beginner · Clean diagrams"
+            thumbnail={exampleThumbnails.neural}
             title="How do neural networks learn?"
           />
           <div className={styles['bento-side']}>
             <ExampleCard
-              artKey="parse"
               category="Example · Computer science"
               delay={180}
               duration="2:11"
               meta="9 scenes · Beginner"
+              thumbnail={exampleThumbnails.compiler}
               title="How does a compiler understand code?"
             />
             <ExampleCard
-              artKey="moon"
               category="Example · Science"
               delay={270}
               duration="2:05"
               meta="7 scenes · Beginner"
+              thumbnail={exampleThumbnails.moon}
               title="Why doesn't the Moon fall onto Earth?"
             />
           </div>

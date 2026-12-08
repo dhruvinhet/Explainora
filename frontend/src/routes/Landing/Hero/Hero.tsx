@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { exampleThumbnails } from '../../../assets/examples'
 import { useCountUp, useMagnetic } from '../../../hooks'
 import { Button, ButtonLink } from '../../../components/Button/Button'
 import styles from './Hero.module.css'
@@ -12,47 +13,6 @@ const DEMOS: ReadonlyArray<{ question: string; kind: DemoKind; duration: string 
   { question: 'How does a compiler understand code?', kind: 'compiler', duration: '2:11' },
   { question: "Why doesn't the Moon fall to Earth?", kind: 'moon', duration: '2:05' },
 ]
-
-export function DemoArt({ kind }: { kind: DemoKind }) {
-  if (kind === 'compiler') return (
-    <svg viewBox="0 0 360 200" aria-hidden="true">
-      <g fontFamily="Inter" fill="none" strokeLinecap="round">
-        <rect x="26" y="66" width="92" height="62" rx="9" fill="#f1f1ed" stroke="#d2d2cc" />
-        <rect x="144" y="42" width="72" height="34" rx="8" fill="#edf1fc" stroke="#315fda" />
-        <rect x="144" y="86" width="72" height="34" rx="8" fill="#edf1fc" stroke="#315fda" />
-        <rect x="244" y="66" width="90" height="62" rx="9" fill="#fff" stroke="#151515" />
-        <path d="M118 97h20m78 0h22M289 79v18m0 0-20 17m20-17 20 17" stroke="#151515" strokeWidth="1.6" />
-        <text x="72" y="102" textAnchor="middle" fill="#151515" fontSize="13" fontFamily="JetBrains Mono">x = a+b</text>
-        <text x="180" y="63" textAnchor="middle" fill="#315fda" fontSize="11">TOKENS</text>
-        <text x="180" y="107" textAnchor="middle" fill="#315fda" fontSize="11">PARSER</text>
-        <text x="289" y="151" textAnchor="middle" fill="#6f6f6a" fontSize="11">syntax tree</text>
-      </g>
-    </svg>
-  )
-  if (kind === 'moon') return (
-    <svg viewBox="0 0 360 200" aria-hidden="true">
-      <ellipse cx="174" cy="102" rx="132" ry="66" fill="none" stroke="#d2d2cc" strokeDasharray="6 7" />
-      <circle cx="174" cy="102" r="43" fill="#edf1fc" stroke="#151515" strokeWidth="2" />
-      <circle cx="306" cy="102" r="14" fill="#fff" stroke="#151515" strokeWidth="2" />
-      <path d="M290 102h-28m8-7-8 7 8 7M306 83V59m-7 9 7-9 7 9" fill="none" stroke="#315fda" strokeWidth="2" strokeLinecap="round" />
-      <text x="174" y="107" textAnchor="middle" fill="#151515" fontFamily="Inter" fontSize="13" fontWeight="700">Earth</text>
-      <text x="254" y="121" textAnchor="middle" fill="#6f6f6a" fontFamily="Inter" fontSize="11">gravity</text>
-    </svg>
-  )
-  return (
-    <svg viewBox="0 0 360 200" aria-hidden="true">
-      <path d="M24 146h312" stroke="#d2d2cc" strokeWidth="2" />
-      <path d="M68 135c0-13 8-21 21-21h22l14-28h56l12 28h58l21-10h30v31z" fill="#edf1fc" stroke="#151515" strokeWidth="2.5" strokeLinejoin="round" />
-      <circle cx="111" cy="135" r="19" fill="#fff" stroke="#151515" strokeWidth="2.5" /><circle cx="111" cy="135" r="6" fill="#151515" />
-      <circle cx="267" cy="135" r="19" fill="#fff" stroke="#151515" strokeWidth="2.5" /><circle cx="267" cy="135" r="6" fill="#151515" />
-      <g fill="none" stroke="#315fda" strokeWidth="2" strokeLinecap="round" strokeDasharray="15 9">
-        <path d="M18 62h55c30 0 38-16 66-16" /><path d="M18 82h50c26 0 34-11 58-11" /><path d="M18 103h44" />
-      </g>
-      <path d="M182 30v39m-8-11 8 11 8-11" fill="none" stroke="#151515" strokeWidth="2.3" strokeLinecap="round" />
-      <text x="182" y="22" textAnchor="middle" fill="#151515" fontFamily="Inter" fontSize="12" fontWeight="700">downforce</text>
-    </svg>
-  )
-}
 
 export function LandingHero() {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -168,7 +128,7 @@ export function LandingHero() {
                 <small>Building the visual explanation…</small>
               </div>
               <div className={styles.scene} data-active={phase === 'ready'} aria-hidden={phase !== 'ready'}>
-                <DemoArt kind={demo.kind} />
+                <img alt="" decoding="async" src={exampleThumbnails[demo.kind]} />
                 <button aria-label="Play sample explanation" className={styles.play} disabled={!demoVideo} onClick={openVideoDemo} type="button">▶</button>
                 <span className={styles.duration}>{demo.duration}</span>
                 {phase === 'ready' && <svg className={styles.cursor} viewBox="0 0 24 28" aria-hidden="true"><path d="M3 2v20l5.4-5.1 4.2 8.5 4-2-4.1-8.1H20z" /></svg>}

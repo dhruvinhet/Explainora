@@ -1,7 +1,8 @@
 import { type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { exampleThumbnails } from '../../../assets/examples'
 import { useReveal, useSpotlight } from '../../../hooks'
-import { DemoArt, type DemoKind } from '../Hero/Hero'
+import type { DemoKind } from '../Hero/Hero'
 import styles from '../Sections.module.css'
 
 const EXAMPLES: ReadonlyArray<{ title: string; category: string; duration: string; kind: DemoKind }> = [
@@ -67,7 +68,7 @@ function ExampleCard({ title, category, duration, kind, big = false, to }: typeo
   return (
     <Link className={`${styles.exampleCard} ${big ? styles.exampleBig : ''}`} onClick={openWithTransition} onPointerEnter={playPreview} onPointerLeave={stopPreview} onPointerMove={tilt} ref={spotlight} style={{ viewTransitionName: transitionName } as CSSProperties} to={to}>
       <span className={styles.exampleMedia}>
-        <DemoArt kind={kind} />
+        <img alt="" decoding="async" loading="lazy" src={exampleThumbnails[kind]} />
         <span className={styles.play}>▶</span>
         <span className={styles.duration}>{duration}</span>
       </span>

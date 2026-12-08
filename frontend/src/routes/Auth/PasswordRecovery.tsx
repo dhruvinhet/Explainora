@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { BrandLink } from '../../components/BrandLink'
 import { auditPasswordResetRequest, recordPasswordResetComplete } from '../../lib/api'
 import {
   clearAuthUser,
@@ -13,7 +14,7 @@ function RecoveryShell({ children }: { children: React.ReactNode }) {
   return <main className={styles.page}>
     <div className={styles.grid} aria-hidden="true" />
     <header className={styles.header}>
-      <Link className={styles.brand} to="/"><span>E</span><strong>EXPLAINORA</strong></Link>
+      <BrandLink />
       <Link className={styles.back} to="/auth">← Back to sign in</Link>
     </header>
     <div className={`shell ${styles.recoveryLayout}`}>{children}</div>

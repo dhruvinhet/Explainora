@@ -544,12 +544,17 @@ class SupabaseStore:
             list(pool.map(lambda pair: upload_one(*pair), enumerate(scenes)))
         return uploaded
 
-    def signed_storage_url(self, bucket: str, storage_path: Optional[str], expires_in: int = 900) -> Optional[str]:
+    def signed_storage_url(
+        self, bucket: str, storage_path: Optional[str], expires_in: int = 900,
+        *, download_name: Optional[str] = None,
+    ) -> Optional[str]:
         """Return a short-lived URL for a private object without exposing the service key."""
         if not self.client or not storage_path:
             return None
         try:
-            result = self.client.storage.from_(bucket).create_signed_url(storage_path, expires_in)
+            result = self.client.storage.from_(bucket).create_signed_url(
+                storage_path, expires_in, options={"download": download_name} if download_name else None,
+            )
             if isinstance(result, dict):
                 signed = result.get("signedURL") or result.get("signedUrl") or result.get("signed_url")
                 if isinstance(signed, str) and signed.startswith("/"):

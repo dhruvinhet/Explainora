@@ -7,8 +7,6 @@
 .topbar.is-stuck{box-shadow:0 4px 0 var(--brutal-blue)}
 .topbar-in{display:flex;align-items:center;gap:var(--s5);height:72px;transition:height var(--d3) var(--ease-out)}
 .topbar.is-stuck .topbar-in{height:60px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.02em;font-size:14px}
-.brand-mark{width:30px;height:30px;border-radius:0;background:var(--text);color:#fff;display:grid;place-items:center;font-size:15px;font-weight:800;box-shadow:3px 3px 0 var(--brutal-blue);will-change:transform;transition:transform var(--d2) var(--ease-out)}
 .nav{margin-left:auto;position:relative;display:flex;align-items:center;gap:2px}
 .nav a{position:relative;z-index:1;padding:0 14px;height:38px;display:flex;align-items:center;font-size:14px;font-weight:700;color:var(--text-secondary);border-radius:0;transition:color var(--d2) var(--ease-out)}
 .nav a.is-active{color:var(--text);font-weight:600}
@@ -25,17 +23,15 @@
 .mini-ring::after{content:'';position:absolute;inset:4px;background:var(--surface);border-radius:50%}
 
 @media(hover:hover){
-  .brand:hover .brand-mark{transform:rotate(-3deg)}
   .hdr-cta:hover{transform:translate(-1px,-1px);box-shadow:6px 6px 0 var(--brutal-blue)}
   .job-pill:hover{box-shadow:5px 5px 0 var(--brutal-blue);transform:translate(-1px,-1px)}
 }
 @media(hover:none){
-  .brand:active .brand-mark{transform:rotate(-3deg)}
   .job-pill:active{transform:scale(.985)}
 }
 
 @media(max-width:720px){
   .nav .kbd,.hdr-cta,.job-pill{display:none}
-  .brand>span:last-child{display:none}
   .nav a{padding:0 10px;font-size:13px}
 }
+@media(max-width:360px){.topbar-in{gap:12px}.nav a{padding:0 8px}}
