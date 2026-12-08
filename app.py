@@ -81,6 +81,7 @@ from animated_scene import (
 from visual_quality import CandidateRegistry, semantic_fallback_plan
 from run_log import log_local_transform
 from supabase_store import supabase_store
+from chat_api import chat_api
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -168,6 +169,7 @@ MAX_SCRIPT_REVISIONS = int(
 
 app = Flask(__name__, template_folder="templates")
 install_request_logging(app)
+app.register_blueprint(chat_api)
 
 APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
 IS_PRODUCTION = APP_ENV == "production"
@@ -1801,6 +1803,27 @@ def video_detail(job_id: str):
     if manifest is None:
         return jsonify({"error": "video not found"}), 404
     return jsonify(_manifest_video_detail(job_id, manifest))
+
+
+@app.get("/api/account/quota")
+def account_quota():
+    user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
+    if auth_error:
+        return jsonify({"error": auth_error}), _auth_error_status(auth_error)
+    if not supabase_store.enabled:
+        return jsonify(quota=None)
+
+    status = supabase_store.quota_status(user_id, refresh_period=False)
+    if not status or status.get("error"):
+        return jsonify(error="Plan usage is temporarily unavailable."), 503
+    response = jsonify(quota={
+        "planId": status["plan_id"],
+        "limit": status["limit"],
+        "remaining": max(0, status["limit"] - status["used"]),
+        "resetsAt": status["reset_at"],
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/api/billing/checkout", methods=["POST"])

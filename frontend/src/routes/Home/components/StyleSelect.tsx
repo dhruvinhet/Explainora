@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import type { VisualStyle } from '../../../lib/videoDraft'
 import styles from '../Home.module.css'
-
-export type VisualStyle = 'Clean diagrams' | 'Whiteboard' | 'Blueprint'
 
 interface StyleSelectProps {
   value: VisualStyle

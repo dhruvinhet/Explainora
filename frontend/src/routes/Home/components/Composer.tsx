@@ -12,10 +12,12 @@ import { useGhostType, useMagnetic } from '../../../hooks'
 import { useProduction } from '../../../hooks/useProduction'
 import { startGeneration } from '../../../lib/api'
 import { useAuthUser, type PlanName } from '../../../lib/auth'
+import { PLAN_DETAILS } from '../../../lib/plans'
+import { AUDIENCE_OPTIONS, DURATION_OPTIONS, MAX_VIDEO_PROMPT_LENGTH, type VideoDraft, type VideoDuration, type VisualStyle } from '../../../lib/videoDraft'
 import { Button } from '../../../components/Button/Button'
 import type { Audience } from '../../../lib/types'
 import { SegmentedControl } from './SegmentedControl'
-import { StyleSelect, type VisualStyle } from './StyleSelect'
+import { StyleSelect } from './StyleSelect'
 import styles from '../Home.module.css'
 
 const GHOST_PROMPTS = [
@@ -33,29 +35,11 @@ const EXAMPLES = [
   { icon: '⟨⟩', label: 'How neural networks learn', prompt: 'How do neural networks learn?' },
 ] as const
 
-const DURATION_OPTIONS = [
-  { label: '2 min', value: 2 },
-  { label: '4 min', value: 4 },
-  { label: '6 min', value: 6 },
-] as const
-
-const PLAN_MAX_DURATION_MINUTES: Record<PlanName, 2 | 4 | 6> = {
-  Free: 2,
-  Pro: 4,
-  'Pro Ultra': 6,
-}
-
-const DURATION_UNLOCK_PLAN: Record<2 | 4 | 6, PlanName> = {
+const DURATION_UNLOCK_PLAN: Record<VideoDuration, PlanName> = {
   2: 'Free',
   4: 'Pro',
   6: 'Pro Ultra',
 }
-
-const AUDIENCE_OPTIONS = [
-  { label: 'Beginner', value: 'beginner' },
-  { label: 'Intermediate', value: 'intermediate' },
-  { label: 'Developer', value: 'developer' },
-] as const
 
 const FORECAST = {
   2: ['8 scenes', '6 min', '2:00'],
@@ -63,12 +47,15 @@ const FORECAST = {
   6: ['21 scenes', '15 min', '6:00'],
 } as const
 
-export function Composer() {
+export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
   const navigate = useNavigate()
   const user = useAuthUser()
   const { trackJob } = useProduction()
   const [searchParams] = useSearchParams()
-  const initialPrompt = searchParams.get('prompt')?.slice(0, 500) ?? ''
+  const initialPrompt = studioDraft?.prompt ?? searchParams.get('prompt')?.slice(0, MAX_VIDEO_PROMPT_LENGTH) ?? ''
+  const hasStudioDraft = Boolean(studioDraft)
+  const maxDuration = PLAN_DETAILS[user?.plan ?? 'Free'].minutes
+  const initialDuration = studioDraft && studioDraft.duration <= maxDuration ? studioDraft.duration : 2
   const composerRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const sourceInputRef = useRef<HTMLInputElement>(null)
@@ -77,17 +64,16 @@ export function Composer() {
   const generateRef = useMagnetic<HTMLButtonElement>(0.18, 90, 1)
   const { ghostHtml, onRealInput } = useGhostType(GHOST_PROMPTS)
   const [prompt, setPrompt] = useState(initialPrompt)
-  const [duration, setDuration] = useState<2 | 4 | 6>(2)
-  const [audience, setAudience] = useState<Audience>('beginner')
-  const [visualStyle, setVisualStyle] = useState<VisualStyle>('Clean diagrams')
-  const [forecast, setForecast] = useState<readonly [string, string, string]>(FORECAST[2])
+  const [duration, setDuration] = useState<VideoDuration>(initialDuration)
+  const [audience, setAudience] = useState<Audience>(studioDraft?.audience ?? 'beginner')
+  const [visualStyle, setVisualStyle] = useState<VisualStyle>(studioDraft?.style ?? 'Clean diagrams')
+  const [forecast, setForecast] = useState<readonly [string, string, string]>(FORECAST[initialDuration])
   const [forecastMorphing, setForecastMorphing] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [flashing, setFlashing] = useState(false)
   const [starting, setStarting] = useState(false)
   const [sourceFile, setSourceFile] = useState<File | undefined>()
   const [error, setError] = useState('')
-  const maxDuration = PLAN_MAX_DURATION_MINUTES[user?.plan ?? 'Free']
   const durationOptions = useMemo(() => DURATION_OPTIONS.map((option) => {
     const disabled = option.value > maxDuration
     return {
@@ -124,9 +110,12 @@ export function Composer() {
       if (!textarea) return
       textarea.style.height = 'auto'
       textarea.style.height = `${Math.min(200, textarea.scrollHeight)}px`
+      if (hasStudioDraft) {
+        composerRef.current?.scrollIntoView({ block: 'center', behavior: 'instant' })
+      }
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [initialPrompt, onRealInput])
+  }, [hasStudioDraft, initialPrompt, onRealInput])
 
   const handlePromptChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const nextPrompt = event.target.value
@@ -135,7 +124,7 @@ export function Composer() {
     autoGrow()
   }
 
-  const handleDurationChange = (nextDuration: 2 | 4 | 6) => {
+  const handleDurationChange = (nextDuration: VideoDuration) => {
     setDuration(nextDuration)
     setForecastMorphing(true)
     window.setTimeout(() => {
@@ -239,7 +228,7 @@ export function Composer() {
           <textarea
             aria-label="What do you want to understand?"
             className={styles.prompt}
-            maxLength={500}
+            maxLength={MAX_VIDEO_PROMPT_LENGTH}
             onChange={handlePromptChange}
             onKeyDown={handleKeyDown}
             ref={textareaRef}
@@ -256,7 +245,7 @@ export function Composer() {
             className={styles.counter}
             style={{ color: prompt.length > 450 ? 'var(--danger)' : undefined }}
           >
-            <span>{prompt.length}</span>/500
+            <span>{prompt.length}</span>/{MAX_VIDEO_PROMPT_LENGTH}
           </div>
         </div>
 
