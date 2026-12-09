@@ -14,7 +14,7 @@ const EXAMPLES: ReadonlyArray<{ title: string; category: string; duration: strin
 export function LandingExamples() {
   const reveal = useReveal<HTMLDivElement>()
   return (
-    <section className={styles.section} id="examples">
+    <section className={`${styles.section} ${styles.fit}`} id="examples">
       <div className="shell">
         <div className={styles.sectionHead}>
           <div className="eyebrow">Examples</div>

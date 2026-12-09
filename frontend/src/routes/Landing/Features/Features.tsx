@@ -25,7 +25,7 @@ export function Features() {
   const styleSpotlight = useSpotlight<HTMLElement>()
   const [skin, setSkin] = useState<'ocean' | 'forest' | 'sunset'>('ocean')
   return (
-    <section className={styles.section} id="features">
+    <section className={`${styles.section} ${styles.fit}`} id="features">
       <div className="shell">
         <div className={styles.sectionHead}>
           <div className="eyebrow">Built for clarity</div>

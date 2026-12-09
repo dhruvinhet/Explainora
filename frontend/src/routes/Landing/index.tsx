@@ -1,4 +1,5 @@
 import { ButtonLink } from '../../components/Button/Button'
+import { DemoVideo } from './DemoVideo/DemoVideo'
 import { LandingExamples } from './Examples/Examples'
 import { Features } from './Features/Features'
 import { LandingFooter } from './Footer/Footer'
@@ -8,14 +9,16 @@ import { LandingNav } from './Nav/Nav'
 import { Showcase } from './Showcase/Showcase'
 import { TrustStrip } from './TrustStrip/TrustStrip'
 import navStyles from './Nav/Nav.module.css'
+import styles from './Sections.module.css'
 
 export function Landing() {
   return (
     <>
       <LandingNav />
-      <main>
+      <main className={styles.landing}>
         <LandingHero />
         <TrustStrip />
+        <DemoVideo />
         <HowItWorks />
         <LandingExamples />
         <Showcase />

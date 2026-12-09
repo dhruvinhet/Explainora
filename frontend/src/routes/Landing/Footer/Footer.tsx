@@ -1,4 +1,3 @@
-import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { BrandLink } from '../../../components/BrandLink'
 import { ButtonLink } from '../../../components/Button/Button'
@@ -9,19 +8,6 @@ export function LandingFooter() {
   const wordmark = useReveal<HTMLDivElement>()
   const ctaReveal = useReveal<HTMLDivElement>()
   const ctaRef = useMagnetic<HTMLAnchorElement>(.18, 70, 1)
-
-  useEffect(() => {
-    const mark = wordmark.ref.current
-    if (!mark) return
-    const update = () => {
-      const bounds = mark.getBoundingClientRect()
-      const progress = Math.min(1, Math.max(0, (window.innerHeight - bounds.top) / (window.innerHeight * .45)))
-      mark.style.setProperty('--footer-shift', `${Math.round((1 - progress) * 34)}px`)
-    }
-    update()
-    window.addEventListener('scroll', update, { passive: true })
-    return () => window.removeEventListener('scroll', update)
-  }, [wordmark.ref])
 
   return (
     <>

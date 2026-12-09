@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } fr
 import { exampleThumbnails } from '../../../assets/examples'
 import { useCountUp, useMagnetic } from '../../../hooks'
 import { Button, ButtonLink } from '../../../components/Button/Button'
+import { SAMPLE_VIDEO } from '../sampleVideo'
 import styles from './Hero.module.css'
 
 type DemoPhase = 'typing' | 'generating' | 'ready'
@@ -20,14 +21,7 @@ export function LandingHero() {
   const [phase, setPhase] = useState<DemoPhase>(reduced ? 'ready' : 'typing')
   const [typed, setTyped] = useState(reduced ? DEMOS[DEMOS.length - 1].question : '')
   const [generation, setGeneration] = useState(reduced ? 100 : 0)
-  const publicDemoUrl = String(import.meta.env.VITE_PUBLIC_DEMO_URL || '').trim()
-  const publicDemoPoster = String(import.meta.env.VITE_PUBLIC_DEMO_POSTER_URL || '').trim()
-  const publicDemoTitle = String(import.meta.env.VITE_PUBLIC_DEMO_TITLE || '').trim()
-  const demoVideo = publicDemoUrl ? {
-    poster: publicDemoPoster || undefined,
-    title: publicDemoTitle || 'How binary search finds an answer',
-    url: publicDemoUrl,
-  } : null
+  const demoVideo = { poster: SAMPLE_VIDEO.poster, title: `${SAMPLE_VIDEO.prompt}?`, url: SAMPLE_VIDEO.url }
   const heroRef = useRef<HTMLElement>(null)
   const demoRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -43,7 +37,6 @@ export function LandingHero() {
   }
 
   const openVideoDemo = () => {
-    if (!demoVideo) return
     dialogRef.current?.showModal()
     // Keep play() in the original click activation. Deferring it to an
     // animation frame causes stricter mobile browsers to reject playback.
@@ -105,7 +98,7 @@ export function LandingHero() {
               <ButtonLink arrow className={styles.primary} ref={primaryRef} to="/app" viewTransition>Start explaining</ButtonLink>
               <small>~6 min · no editing</small>
             </div>
-            <Button className={styles.secondary} disabled={!demoVideo} onClick={openVideoDemo} variant="ghost">▶ <span>{demoVideo ? 'Watch a 30s demo' : 'Demo coming soon'}</span></Button>
+            <Button className={styles.secondary} onClick={openVideoDemo} variant="ghost">▶ <span>Watch a 30s demo</span></Button>
           </div>
           <div className={styles.trust}>
             <span className={styles.heroAvatars} aria-label="Used by thousands of curious learners"><b>AK</b><b>MJ</b><b>RS</b></span>
@@ -129,7 +122,7 @@ export function LandingHero() {
               </div>
               <div className={styles.scene} data-active={phase === 'ready'} aria-hidden={phase !== 'ready'}>
                 <img alt="" decoding="async" src={exampleThumbnails[demo.kind]} />
-                <button aria-label="Play sample explanation" className={styles.play} disabled={!demoVideo} onClick={openVideoDemo} type="button">▶</button>
+                <button aria-label="Play sample explanation" className={styles.play} onClick={openVideoDemo} type="button">▶</button>
                 <span className={styles.duration}>{demo.duration}</span>
                 {phase === 'ready' && <svg className={styles.cursor} viewBox="0 0 24 28" aria-hidden="true"><path d="M3 2v20l5.4-5.1 4.2 8.5 4-2-4.1-8.1H20z" /></svg>}
               </div>
@@ -141,11 +134,11 @@ export function LandingHero() {
           </div>
         </div>
       </div>
-      <a className={styles.scrollCue} href="#how"><span>Scroll to explore</span><i aria-hidden="true">↓</i></a>
+      <a className={styles.scrollCue} href="#sample"><span>Scroll to explore</span><i aria-hidden="true">↓</i></a>
       <dialog aria-labelledby="demo-video-title" className={styles.lightbox} onClick={(event) => { if (event.target === event.currentTarget) closeVideoDemo() }} onClose={() => { videoRef.current?.pause(); if (videoRef.current) videoRef.current.currentTime = 0 }} ref={dialogRef}>
         <div className={styles.lightboxCard}>
-          <div className={styles.lightboxHead}><div><span className="eyebrow">30 second demo</span><strong id="demo-video-title">{demoVideo?.title || 'Explainora explanation'}</strong></div><button aria-label="Close demo" onClick={closeVideoDemo} type="button">×</button></div>
-          {demoVideo && <video controls onTimeUpdate={(event) => { if (event.currentTarget.currentTime >= 30) event.currentTarget.pause() }} poster={demoVideo.poster} preload="metadata" ref={videoRef} src={demoVideo.url}>Your browser does not support video playback.</video>}
+          <div className={styles.lightboxHead}><div><span className="eyebrow">30 second demo</span><strong id="demo-video-title">{demoVideo.title}</strong></div><button aria-label="Close demo" onClick={closeVideoDemo} type="button">×</button></div>
+          <video controls playsInline poster={demoVideo.poster} preload="none" ref={videoRef} src={demoVideo.url}>Your browser does not support video playback.</video>
           <div className={styles.lightboxFoot}><span><i />Real video generated by Explainora</span><ButtonLink arrow to="/app" viewTransition>Make your own</ButtonLink></div>
         </div>
       </dialog>
