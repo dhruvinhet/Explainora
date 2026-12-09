@@ -36,7 +36,7 @@ export function Features() {
           {FEATURES.map((feature, index) => <FeatureCard feature={feature} index={index} key={feature.title} />)}
           <article className={`${styles.featureCard} ${styles.styleFeature}`} data-skin={skin} ref={styleSpotlight}>
             <div><span className={styles.category}>Interactive</span><h3>Choose your visual voice</h3><p>Preview a coherent art direction before Explainora renders the first scene.</p></div>
-            <div className={styles.stylePreview} aria-live="polite"><i /><b /><span /></div>
+            <div className={styles.stylePreview} aria-live="polite"><i /><span /><b /></div>
             <div className={styles.skinSwitch} aria-label="Preview style"><button aria-pressed={skin === 'ocean'} onClick={() => setSkin('ocean')} type="button">Ocean</button><button aria-pressed={skin === 'forest'} onClick={() => setSkin('forest')} type="button">Forest</button><button aria-pressed={skin === 'sunset'} onClick={() => setSkin('sunset')} type="button">Sunset</button></div>
           </article>
         </div>
