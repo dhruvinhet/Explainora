@@ -401,7 +401,7 @@ class SupabaseStore:
         """
         if not self.enabled:
             return None
-        allowed = {"status", "stage", "progress", "detail", "runtime_config", "llm_usage"}
+        allowed = {"status", "stage", "progress", "detail", "runtime_config", "llm_usage", "script"}
         row = {key: value for key, value in changes.items() if key in allowed and value is not None}
         if "error" in changes:
             # ``error=None`` clears a previous error; it must never be stored
@@ -763,7 +763,7 @@ class SupabaseStore:
 
     JOB_STATUS_SELECT = (
         "id,status,stage,progress,detail,error_message,prompt,audience,style,"
-        "requested_duration_seconds,created_at,"
+        "requested_duration_seconds,created_at,script,script_review,"
         "video_scenes!video_scenes_job_id_fkey(scene_index,title,narration,status,image_url,duration_seconds,scene_manifest),"
         "videos!videos_id_fkey(video_storage_path,duration_seconds,quality:manifest->quality)"
     )
@@ -785,6 +785,127 @@ class SupabaseStore:
         ).eq("user_id", user_id).in_("status", ["queued", "running"]).order(
             "created_at", desc=True
         ).execute()
+        return list(response.data or [])
+
+    # ------------------------------------------------------------------
+    # Script review (answer-first pipeline)
+    # ------------------------------------------------------------------
+
+    def set_script_review(self, user_id: Optional[str], job_id: str, review: Dict[str, Any]) -> bool:
+        """Record the owner's approval/edits while the job waits for them."""
+        if not self.enabled or not user_id:
+            return False
+        response = self.client.table("video_jobs").update({"script_review": review}).eq(  # type: ignore[union-attr]
+            "id", job_id
+        ).eq("user_id", user_id).eq("status", "running").eq("stage", "review").execute()
+        return bool(response.data)
+
+    def script_review(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """The owner's review for a job this worker renders (None if none yet)."""
+        if not self.enabled:
+            return None
+        response = self.client.table("video_jobs").select("script_review").eq(  # type: ignore[union-attr]
+            "id", job_id
+        ).maybe_single().execute()
+        row = response.data if response else None
+        review = (row or {}).get("script_review")
+        return review if isinstance(review, dict) else None
+
+    # ------------------------------------------------------------------
+    # Scene redos ("explain this part simpler")
+    # ------------------------------------------------------------------
+
+    def create_scene_redo(self, user_id: Optional[str], video_id: str, scene_index: int, redo_id: str) -> Dict[str, Any]:
+        if not self.enabled or not user_id:
+            return {"allowed": True, "local_mode": True, "id": redo_id}
+        response = self.client.rpc("create_scene_redo", {  # type: ignore[union-attr]
+            "p_user_id": user_id, "p_video_id": video_id, "p_scene_index": int(scene_index), "p_redo_id": redo_id,
+        }).execute()
+        data = response.data
+        if isinstance(data, list):
+            data = data[0] if data else None
+        return data if isinstance(data, dict) else {"allowed": False, "error": "Invalid redo response"}
+
+    def claim_scene_redo(self, worker_id: str) -> Optional[Dict[str, Any]]:
+        if not self.enabled:
+            return None
+        response = self.client.rpc("claim_scene_redo", {"p_worker_id": worker_id}).execute()  # type: ignore[union-attr]
+        data = response.data
+        if isinstance(data, list):
+            data = data[0] if data else None
+        return data if isinstance(data, dict) else None
+
+    def update_scene_redo(self, redo_id: str, changes: Dict[str, Any]) -> None:
+        if not self.enabled:
+            return
+        row = {k: v for k, v in changes.items() if k in {"status", "detail", "error_message"}}
+        if row.get("status") in {"completed", "failed"}:
+            row.update({"completed_at": _now(), "locked_by": None, "locked_at": None})
+        if row:
+            self._safe("update scene redo", lambda: self.client.table("scene_redos").update(row).eq(  # type: ignore[union-attr]
+                "id", redo_id).execute())
+
+    def scene_redos(self, user_id: Optional[str], video_id: str) -> List[Dict[str, Any]]:
+        if not self.enabled or not user_id:
+            return []
+        response = self._safe("list scene redos", lambda: self.client.table("scene_redos").select(  # type: ignore[union-attr]
+            "id,scene_index,status,detail,error_message,created_at,completed_at"
+        ).eq("video_id", video_id).eq("user_id", user_id).order("created_at", desc=True).limit(20).execute())
+        return list(getattr(response, "data", None) or [])
+
+    def replace_video_scene(
+        self, user_id: Optional[str], video_id: str, manifest: Dict[str, Any], scene: Dict[str, Any],
+    ) -> None:
+        """Publish a finished scene redo: new final video, manifest and scene row."""
+        if not self.enabled or not user_id:
+            return
+        output_dir = Path(os.environ.get("OUTPUT_DIR", Path(__file__).resolve().parent / "outputs")) / video_id
+        video_path = self._upload_file("video-assets", f"{user_id}/videos/{video_id}/final.mp4", output_dir / "final.mp4", "video/mp4")
+        manifest_path = self._upload_file("video-assets", f"{user_id}/videos/{video_id}/manifest.json", output_dir / "manifest.json", "application/json")
+        if not video_path or not manifest_path:
+            raise RuntimeError("Durable upload of the updated video failed")
+        self.upload_scene_images(user_id, video_id, [scene])
+        self.client.table("videos").update({  # type: ignore[union-attr]
+            "duration_seconds": float(manifest.get("final_duration_seconds") or 0),
+            "manifest": manifest,
+        }).eq("id", video_id).eq("user_id", user_id).execute()
+        self._safe("update redone scene", lambda: self.client.table("video_scenes").update({  # type: ignore[union-attr]
+            "title": str(scene.get("title") or ""),
+            "narration": str(scene.get("narration") or ""),
+            "duration_seconds": scene.get("duration_seconds"),
+        }).eq("job_id", video_id).eq("scene_index", int(scene["index"])).execute())
+
+    # ------------------------------------------------------------------
+    # Viewer feedback
+    # ------------------------------------------------------------------
+
+    def save_feedback(self, user_id: Optional[str], video_id: str, rating: int, unclear: Optional[str]) -> bool:
+        """Store the viewer's vote on their own video (one row per viewer)."""
+        if not self.enabled or not user_id:
+            return False
+        owned = self.client.table("videos").select("id").eq("id", video_id).eq(  # type: ignore[union-attr]
+            "user_id", user_id).maybe_single().execute()
+        if not (owned and owned.data):
+            return False
+        self.client.table("video_feedback").upsert({  # type: ignore[union-attr]
+            "video_id": video_id, "user_id": user_id, "rating": int(rating), "unclear": unclear,
+        }, on_conflict="video_id,user_id").execute()
+        return True
+
+    def feedback_for_video(self, user_id: Optional[str], video_id: str) -> Optional[Dict[str, Any]]:
+        if not self.enabled or not user_id:
+            return None
+        response = self._safe("read feedback", lambda: self.client.table("video_feedback").select(  # type: ignore[union-attr]
+            "rating,unclear,updated_at").eq("video_id", video_id).eq("user_id", user_id).maybe_single().execute())
+        return getattr(response, "data", None) if response else None
+
+    def feedback_records(self, limit: int = 200) -> List[Dict[str, Any]]:
+        """Newest feedback with its video's title (admin view)."""
+        if not self.enabled:
+            return []
+        response = self.client.table("video_feedback").select(  # type: ignore[union-attr]
+            "video_id,rating,unclear,created_at,updated_at,videos(title,audience,duration_seconds)"
+        ).order("updated_at", desc=True).limit(max(1, min(int(limit), 1000))).execute()
         return list(response.data or [])
 
     def claim_specific_job(self, job_id: str, worker_id: str) -> bool:
