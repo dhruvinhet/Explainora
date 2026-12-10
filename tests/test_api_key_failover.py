@@ -163,3 +163,14 @@ def test_every_llm_provider_has_a_bounded_timeout():
             provider=provider, model="m", api_key="test-key", base_url="https://example.invalid/v1",
             default_headers={}))
         assert client.timeout is not None and float(getattr(client.timeout, "read", client.timeout) or 0) <= 120
+
+
+def test_pooled_key_clients_have_a_bounded_timeout(monkeypatch):
+    import api_key_pool
+
+    monkeypatch.setenv("GROQ_API_KEYS", "gsk-test-a,gsk-test-b")
+    monkeypatch.setenv("CEREBRAS_API_KEYS", "csk-test-a")
+    for provider in ("groq", "cerebras"):
+        pool = api_key_pool.APIKeyPool(provider)
+        for entry in pool.entries():
+            assert float(getattr(entry.client.timeout, "read", entry.client.timeout) or 0) <= 120

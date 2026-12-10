@@ -55,6 +55,7 @@ from openai import OpenAI
 
 from llm_provider import (
     _DEFAULT_BASE_URLS,
+    client_timeout_seconds,
     estimate_message_tokens,
     fit_completion_token_budget,
     get_llm_config,
@@ -256,7 +257,8 @@ class APIKeyPool:
                         key=k,
                         # The pool owns retries and can move a stalled request
                         # to another key instead of retrying the same key.
-                        client=OpenAI(api_key=k, base_url=base, max_retries=0),
+                        client=OpenAI(api_key=k, base_url=base, max_retries=0,
+                                      timeout=client_timeout_seconds(self.provider)),
                     )
                 )
 

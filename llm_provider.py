@@ -160,6 +160,15 @@ def get_llm_config(role: str, provider: Optional[str] = None) -> LLMConfig:
     )
 
 
+def client_timeout_seconds(provider: str) -> float:
+    """Every provider client gets a bounded timeout (the client default is 10
+    minutes), so one stalled response cannot hold a render; callers retry or
+    fall back."""
+    if provider == "cerebras":
+        return max(5.0, float(os.environ.get("CEREBRAS_TIMEOUT_SECONDS", "30")))
+    return max(5.0, float(os.environ.get("LLM_TIMEOUT_SECONDS", "60")))
+
+
 def create_llm_client(config: LLMConfig) -> Optional[OpenAI]:
     if not config.api_key:
         return None
@@ -169,15 +178,7 @@ def create_llm_client(config: LLMConfig) -> Optional[OpenAI]:
         "base_url": config.base_url,
         "max_retries": 0,
     }
-    # Every provider gets a bounded timeout (the client default is 10 minutes),
-    # so one stalled response cannot hold a render; callers retry or fall back.
-    if config.provider == "cerebras":
-        kwargs["timeout"] = max(
-            5.0,
-            float(os.environ.get("CEREBRAS_TIMEOUT_SECONDS", "30")),
-        )
-    else:
-        kwargs["timeout"] = max(5.0, float(os.environ.get("LLM_TIMEOUT_SECONDS", "60")))
+    kwargs["timeout"] = client_timeout_seconds(config.provider)
     if config.default_headers:
         kwargs["default_headers"] = config.default_headers
     return OpenAI(**kwargs)
