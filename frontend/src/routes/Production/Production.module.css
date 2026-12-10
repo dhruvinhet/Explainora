@@ -84,6 +84,8 @@
 .planning-row{margin:8px;padding:12px;border-radius:9px;background:var(--surface-muted);color:var(--text-tertiary);font-size:12.5px}
 .error-panel{display:flex;align-items:center;justify-content:space-between;gap:var(--s5);padding:var(--s5) var(--s6);background:rgba(183,68,50,.06);border-bottom:1px solid rgba(183,68,50,.16);color:var(--danger)}
 .error-panel p{margin-top:4px;color:var(--text-secondary);font-size:13px}
+.tracking-panel{padding:var(--s4) var(--s6);background:rgba(43,89,195,.06);border-bottom:1px solid rgba(43,89,195,.18);color:var(--text)}
+.tracking-panel p{margin-top:4px;color:var(--text-secondary);font-size:13px}
 
 @media(hover:hover){
   .btn-ghost:hover{border-color:var(--text);color:var(--text);box-shadow:5px 5px 0 var(--brutal-blue);transform:translate(-1px,-1px)}

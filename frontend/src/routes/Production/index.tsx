@@ -56,7 +56,7 @@ export function Production() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const jobId = searchParams.get('job') || sessionStorage.getItem('simi_last_job_id') || ''
-  const { job, trackJob } = useProduction()
+  const { job, trackJob, trackingIssue } = useProduction()
   const [requestError, setRequestError] = useState('')
   const [retrying, setRetrying] = useState(false)
   const [confirmCancel, setConfirmCancel] = useState(false)
@@ -131,7 +131,8 @@ export function Production() {
     ? Math.max(0.08, ((displayPercent / 100) * scenes.length) % 1)
     : 0
   const failed = job?.status === 'error'
-  const visibleError = job?.error || requestError
+  const visibleError = job?.error || requestError || (trackingIssue?.fatal ? trackingIssue.message : '')
+  const reconnecting = !failed && job?.status !== 'done' && trackingIssue && !trackingIssue.fatal
 
   return (
     <section aria-label="Production room">
@@ -163,6 +164,16 @@ export function Production() {
               <small>{formatElapsed(job?.elapsedSec ?? 0)} elapsed</small>
             </div>
           </div>
+
+          {reconnecting && (
+            <div className={styles['tracking-panel']} role="status" aria-live="polite">
+              <b>Reconnecting to your render…</b>
+              <p>
+                Status updates are temporarily unavailable ({trackingIssue.message}). Your video keeps rendering;
+                {' '}retrying in {trackingIssue.retryInSec ?? 2}s.
+              </p>
+            </div>
+          )}
 
           {visibleError && (
             <div className={styles['error-panel']} role="alert">

@@ -250,35 +250,104 @@ export function cancelGeneration(id: string) {
   )
 }
 
+/** A problem keeping a job's status up to date (null once it recovers). */
+export interface TrackingIssue {
+  message: string
+  /** The job cannot be tracked any more (signed out, not found). */
+  fatal: boolean
+  /** Seconds until the next attempt for a temporary failure. */
+  retryInSec?: number
+}
+
+export const JOB_POLL_VISIBLE_MS = 2000
+export const JOB_POLL_HIDDEN_MS = 10000
+const JOB_POLL_MAX_BACKOFF_MS = 30000
+
+function isFatalTrackingError(error: unknown) {
+  return error instanceof ApiError && [401, 403, 404].includes(error.status)
+}
+
+function retryAfterMs(error: unknown) {
+  if (!(error instanceof ApiError) || typeof error.payload !== 'object' || error.payload === null) return 0
+  const seconds = Number((error.payload as { retry_after_seconds?: unknown }).retry_after_seconds)
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0
+}
+
+/**
+ * Poll a job until it finishes. Temporary failures (network errors, 5xx,
+ * 429) never stop tracking: they are reported and retried with exponential
+ * backoff while the render keeps running server-side. Only 401/403/404 end
+ * the subscription. Polling slows down while the tab is hidden.
+ */
 export function subscribeJob(
   id: string,
   onUpdate: (job: Job) => void,
-  onError?: (error: unknown) => void,
+  onTrackingIssue?: (issue: TrackingIssue | null) => void,
 ) {
   let stopped = false
+  let inFlight = false
+  let failures = 0
   let timer: number | undefined
   let controller: AbortController | undefined
 
+  const schedule = (delay: number) => {
+    if (stopped) return
+    if (timer !== undefined) window.clearTimeout(timer)
+    timer = window.setTimeout(() => void poll(), delay)
+  }
+  const regularDelay = () => (document.visibilityState === 'hidden' ? JOB_POLL_HIDDEN_MS : JOB_POLL_VISIBLE_MS)
+
   const poll = async () => {
+    timer = undefined
+    inFlight = true
     controller = new AbortController()
     try {
       const raw = await apiRequest<RawJob>(`/jobs/${encodeURIComponent(id)}`, {
         signal: controller.signal,
+        cache: 'no-store',
       })
       if (stopped) return
+      if (failures) {
+        failures = 0
+        onTrackingIssue?.(null)
+      }
       const job = normalizeJob(raw, id)
       onUpdate(job)
       if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') return
+      schedule(regularDelay())
     } catch (error) {
       if (stopped || (error instanceof DOMException && error.name === 'AbortError')) return
-      onError?.(error)
+      const message = error instanceof Error ? error.message : 'Render status is temporarily unavailable.'
+      if (isFatalTrackingError(error)) {
+        onTrackingIssue?.({ message, fatal: true })
+        return
+      }
+      failures += 1
+      const delay = Math.max(
+        retryAfterMs(error),
+        Math.min(JOB_POLL_MAX_BACKOFF_MS, JOB_POLL_VISIBLE_MS * 2 ** (failures - 1)),
+      )
+      onTrackingIssue?.({ message, fatal: false, retryInSec: Math.round(delay / 1000) })
+      schedule(delay)
+    } finally {
+      inFlight = false
     }
-    if (!stopped) timer = window.setTimeout(poll, 1000)
   }
+
+  const onVisibility = () => {
+    // Catch up immediately when the tab becomes visible again (not while
+    // backing off from failures).
+    if (document.visibilityState === 'visible' && !inFlight && failures === 0 && timer !== undefined) {
+      window.clearTimeout(timer)
+      void poll()
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibility)
 
   void poll()
   return () => {
     stopped = true
+    document.removeEventListener('visibilitychange', onVisibility)
     controller?.abort()
     if (timer !== undefined) window.clearTimeout(timer)
   }
