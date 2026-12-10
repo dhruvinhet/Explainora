@@ -49,10 +49,24 @@ def test_small_miss_is_closed_by_pauses_without_a_new_voice(fake_voice, monkeypa
 
 
 def test_wrong_estimate_is_corrected_by_a_measured_revoice(fake_voice, monkeypatch, tmp_path):
+    # The revoice needs a second pass; pin it so the result does not depend
+    # on the TTS_FIT_MAX_PASSES of the machine running the tests.
+    monkeypatch.setattr(tts_engine, "TTS_FIT_MAX_PASSES", 2)
     monkeypatch.setattr(duration_calibrator, "estimate_text_seconds", lambda text, profile=None: 14.0)
     fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 11.0)
     assert fit["passes"] == 2
     assert abs(fit["duration_seconds"] - 11.0) <= 0.33
+
+
+def test_one_pass_setting_never_revoices(fake_voice, monkeypatch, tmp_path):
+    # Oracle runs with TTS_FIT_MAX_PASSES=1: a wrong estimate is narrowed with
+    # pauses only and the single voiced take is kept.
+    monkeypatch.setattr(tts_engine, "TTS_FIT_MAX_PASSES", 1)
+    monkeypatch.setattr(duration_calibrator, "estimate_text_seconds", lambda text, profile=None: 14.0)
+    fit = tts_engine.synthesize_to_duration("x", tmp_path / "a.wav", 11.0)
+    assert fit["passes"] == 1
+    assert len({rate for rate, _pause in fake_voice}) == 1
+    assert float((tmp_path / "a.wav").read_text()) == pytest.approx(fit["duration_seconds"])
 
 
 def test_rate_stays_in_a_natural_range(fake_voice, tmp_path):
