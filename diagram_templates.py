@@ -907,7 +907,6 @@ def _keyterm(data: Dict[str, Any], d: Diagram, box) -> None:
             return _appear(frag, p, x + chip_w / 2, y + chip_h / 2, rise=8)
 
         d.elements.append(Element(f"symbol_{i}", symbol["label"], chip))
-    del first
 
 
 def _stat(data: Dict[str, Any], d: Diagram, box) -> None:

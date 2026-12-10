@@ -365,11 +365,16 @@ def run(payload: Dict[str, Any], *, job_id: str, job_dir: Path, output_dir: Path
 
 
 def transcript(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Video-time transcript: one entry per scene with absolute word times."""
+    """Video-time transcript: one entry per scene with absolute word times and
+    the caption lines ([start, end) word ranges) used for burnt-in captions, so
+    player captions follow exactly the same timings and line breaks."""
+    from scene_renderer import caption_lines
+
     out = []
     for record in records:
         offset = float(record.get("start_seconds") or 0.0)
         out.append({
+            "lines": [list(line) for line in caption_lines(record.get("words") or [])],
             "scene_index": record["index"],
             "title": record["title"],
             "start_seconds": round(offset, 3),

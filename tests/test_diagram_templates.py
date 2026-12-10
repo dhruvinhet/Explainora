@@ -115,3 +115,15 @@ def test_headings_use_their_cue_when_said_and_otherwise_follow_their_content():
     assert schedule["starts"]["left_title"] == pytest.approx(words[0]["start"])      # said: its own cue
     assert schedule["starts"]["right_title"] == pytest.approx(schedule["starts"]["right_point_0"] - 0.4)
     assert schedule["missed"] == []
+
+
+def test_keyterm_with_formula_and_symbols_draws_every_symbol():
+    data = dt.validate_visual("keyterm", {
+        "term": "Compound interest", "definition": "Interest on interest.", "formula": "A = P(1 + r)^t",
+        "symbols": [{"symbol": "P", "label": "principal"}, {"symbol": "r", "label": "rate"}],
+    })
+    diagram = dt.build_diagram("keyterm", data, "A title", dt.THEMES["clean"])
+    assert [e.id for e in diagram.elements] == ["term", "formula", "symbol_0", "symbol_1"]
+    assert dt.spoken_labels("keyterm", data) == ["Compound interest", "principal", "rate"]
+    svg = diagram.frame({e.id: 1.0 for e in diagram.elements}, "formula")
+    assert "principal" in svg and "rate" in svg
