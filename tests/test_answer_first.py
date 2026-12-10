@@ -182,6 +182,16 @@ def test_a_review_without_a_complete_fact_check_is_sent_back():
     assert answer["fact_check"]["counts"]["verified"] == 2
 
 
+def test_an_unbalanced_fact_check_keeps_the_corrected_answer_not_the_draft():
+    corrected = dict(FACT_ANSWER, title="Corrected title")
+    incomplete = {"calculations": [], "issues": ["fixed a date"], "claims": CLAIMS, "answer": corrected}
+    call = fake_call({"answer_draft": [ANSWER], "answer_review": [dict(incomplete) for _ in range(3)]})
+    answer = aw.write_answer("q", "beginner", 60, call_json=call)
+    assert answer["title"] == "Corrected title" and answer["reviewed"] is True
+    assert answer["fact_check"]["complete"] is False and "2023" in answer["fact_check"]["unresolved"]
+    assert answer["numbers"] == []  # nothing unconfirmed is promoted
+
+
 # ----------------------------------------------------------------------------
 # storyboard
 # ----------------------------------------------------------------------------

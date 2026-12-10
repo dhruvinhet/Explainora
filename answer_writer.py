@@ -352,6 +352,9 @@ def check_claims(claims: Any, answer: Dict[str, Any],
         for digits in range(0, 4):
             computed.update(number_tokens(f"{round(value, digits):.{digits}f}"))
             computed.update(number_tokens(f"{round(100 * value, digits):.{digits}f}%"))
+    # The inputs of a worked calculation are assumed values: fine where the
+    # text presents them as an assumption, like any illustrative value.
+    assumed |= {n for calc in calculations or [] for n in number_tokens(calc.get("expression"))}
     # An assumed value is acceptable only where the text presents it as an
     # assumption: a worked example that says so, or a sentence that does.
     example = str(answer.get("example") or "")
@@ -444,30 +447,55 @@ def write_answer(
     draft_raw = call(WRITER_SYSTEM_PROMPT, request, 6000, "answer_draft", job_id, valid_answer, 3)
     draft = normalize_answer(draft_raw, limits)
 
+    last: Dict[str, Any] = {}
+
     def valid_review(data: Dict[str, Any]) -> None:
         calculations = check_calculations(data.get("calculations"))
-        check_claims(data.get("claims"), normalize_answer(data.get("answer"), limits), calculations)
+        corrected = normalize_answer(data.get("answer"), limits)
+        # Remember the newest corrected answer whose arithmetic is right.
+        last.update(answer=corrected, calculations=calculations, data=data)
+        check_claims(data.get("claims"), corrected, calculations)
 
-    try:
-        review = call(CRITIC_SYSTEM_PROMPT, {**request, "draft": draft}, 9000, "answer_review", job_id, valid_review, 3)
-        answer = normalize_answer(review["answer"], limits)
-        calculations = check_calculations(review.get("calculations"))
-        facts = check_claims(review.get("claims"), answer, calculations)
-        answer["numbers"] = facts["numbers"]
-        issues = review.get("issues")
+    def finish(answer: Dict[str, Any], data: Dict[str, Any], calculations: List[Dict[str, Any]],
+               facts: Optional[Dict[str, Any]], unresolved: Optional[str]) -> Dict[str, Any]:
+        issues = data.get("issues")
         issues = issues if isinstance(issues, list) else [issues] if issues else []
         answer["issues_fixed"] = [_clean(i, 300) for i in issues if _clean(i, 300)][:12]
         answer["calculations"] = calculations
-        answer["fact_check"] = {"claims": facts["claims"], "counts": facts["counts"]}
+        # Key numbers only ever hold facts confirmed with high confidence.
+        answer["numbers"] = facts["numbers"] if facts else []
+        claims = data.get("claims") if isinstance(data.get("claims"), list) else []
+        answer["fact_check"] = {
+            "claims": facts["claims"] if facts else [
+                {"claim": _clean(c.get("claim"), 300), "status": str(c.get("status") or ""),
+                 "confidence": str(c.get("confidence") or "")} for c in claims[:80] if isinstance(c, dict)],
+            "counts": facts["counts"] if facts else None,
+            "complete": unresolved is None,
+            "unresolved": unresolved,
+        }
         answer["reviewed"] = True
-    except Exception as exc:  # noqa: BLE001 - a valid draft is still a complete answer
-        print(f"[answer] review failed, keeping the draft: {type(exc).__name__}: {str(exc)[:200]}")
-        answer = dict(draft)
-        # Unchecked figures are not promoted as key numbers.
-        answer["numbers"] = []
-        answer["issues_fixed"] = []
-        answer["calculations"] = []
-        answer["fact_check"] = None
-        answer["reviewed"] = False
+        return answer
+
+    try:
+        review = call(CRITIC_SYSTEM_PROMPT, {**request, "draft": draft}, 9000, "answer_review", job_id, valid_review, 3)
+        calculations = check_calculations(review.get("calculations"))
+        answer = normalize_answer(review["answer"], limits)
+        answer = finish(answer, review, calculations, check_claims(review.get("claims"), answer, calculations), None)
+    except Exception as exc:  # noqa: BLE001 - fall back to the best answer we have
+        if last.get("answer"):
+            # The editor's corrected answer is kept even when its claim ledger
+            # never fully balanced: its facts were reviewed and its arithmetic
+            # re-checked, which the draft's were not. The gap is recorded.
+            print(f"[answer] fact check incomplete, keeping the corrected answer: {str(exc)[:200]}")
+            answer = finish(dict(last["answer"]), last["data"], last["calculations"], None, str(exc)[:500])
+        else:
+            print(f"[answer] review failed, keeping the draft: {type(exc).__name__}: {str(exc)[:200]}")
+            answer = dict(draft)
+            # Unchecked figures are not promoted as key numbers.
+            answer["numbers"] = []
+            answer["issues_fixed"] = []
+            answer["calculations"] = []
+            answer["fact_check"] = None
+            answer["reviewed"] = False
     answer["markdown"] = answer_markdown(answer)
     return answer
