@@ -24,6 +24,7 @@ import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -140,6 +141,22 @@ def narrate(narration: str, wav: Path, *, job_id: Optional[str]) -> Dict[str, An
 # Rendering
 # ----------------------------------------------------------------------------
 
+# The length fit is optional polish: a rewrite that has not come back within
+# this many seconds (rate limits, a slow provider) is abandoned and the scene
+# renders with its first narration, so the fit can never stall a video.
+FIT_DEADLINE_SECONDS = max(5.0, float(os.environ.get("SCENE_FIT_DEADLINE_SECONDS", "40")))
+_fit_pool = None
+_fit_pool_lock = threading.Lock()
+
+
+def _fit_executor():
+    global _fit_pool
+    with _fit_pool_lock:
+        if _fit_pool is None:
+            _fit_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="length_fit")
+        return _fit_pool
+
+
 def _fit_to_allowance(scene: Dict[str, Any], voice: Dict[str, Any], wav: Path, *, job_id: str,
                       audience: str) -> Dict[str, Any]:
     """Rewrite and re-voice a scene whose speech misses its time allowance.
@@ -160,10 +177,13 @@ def _fit_to_allowance(scene: Dict[str, Any], voice: Dict[str, Any], wav: Path, *
     target_words = max(5, int(round(words / ratio)))
     fit = {"allow_seconds": round(allow, 2), "before_seconds": round(voice["seconds"], 2),
            "before_words": words, "target_words": target_words}
+    future = _fit_executor().submit(fit_scene_length, dict(scene), target_words, audience=audience, job_id=job_id)
     try:
-        narration = fit_scene_length(scene, target_words, audience=audience, job_id=job_id)
+        narration = future.result(timeout=FIT_DEADLINE_SECONDS)
     except Exception as exc:  # noqa: BLE001 - the scene still renders at its first length
-        scene["length_fit"] = {**fit, "result": "failed", "error": str(exc)[:200]}
+        future.cancel()
+        error = f"no rewrite within {FIT_DEADLINE_SECONDS:.0f}s" if isinstance(exc, FutureTimeout) else str(exc)
+        scene["length_fit"] = {**fit, "result": "failed", "error": error[:200]}
         return voice
     retry_wav = wav.with_name("narration.fit.wav")
     candidate = narrate(narration, retry_wav, job_id=job_id)

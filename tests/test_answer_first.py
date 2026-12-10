@@ -463,6 +463,24 @@ def test_a_scene_over_its_allowance_is_rewritten_and_revoiced(tmp_path, monkeypa
     assert ap._fit_to_allowance(edited, fitted, wav, job_id="j", audience="") is fitted
 
 
+def test_a_slow_length_fit_is_abandoned_at_its_deadline(tmp_path, monkeypatch, fake_tts):
+    import threading
+
+    import storyboard
+
+    scene = {"title": "T", "template": "keyterm", "visual": {"term": "balance", "definition": "d"},
+             "narration": " ".join(["the balance grows"] * 10), "allow_seconds": 5.0}
+    wav = tmp_path / "narration.wav"
+    voice = ap.narrate(scene["narration"], wav, job_id="j")
+    release = threading.Event()
+    monkeypatch.setattr(storyboard, "fit_scene_length", lambda *a, **k: release.wait(5) and "late")
+    monkeypatch.setattr(ap, "FIT_DEADLINE_SECONDS", 0.2)
+    assert ap._fit_to_allowance(scene, voice, wav, job_id="j", audience="") is voice
+    release.set()
+    assert scene["length_fit"]["result"] == "failed" and "within" in scene["length_fit"]["error"]
+    assert scene["narration"].startswith("the balance grows the balance")
+
+
 def test_repair_salvages_drawable_data_before_any_fallback():
     s = {"title": "HTTPS", "narration": "HTTPS means the URL and the cookies are encrypted.", "template": "keyterm",
          "visual": {"term": "HTTPS", "definition": "HTTP inside TLS.", "symbols": [{"symbol": "URL", "label": "the URL"}]}}
