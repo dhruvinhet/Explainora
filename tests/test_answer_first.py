@@ -219,13 +219,29 @@ def test_repair_trims_unsaid_items_or_falls_back():
 def test_build_storyboard_repairs_then_reports(monkeypatch):
     bad = good_storyboard()
     bad["scenes"][1]["narration"] = "First the bank adds money, then it grows again the next year." + FILLER
-    call = fake_call({"storyboard": [{"storyboard": bad}], "storyboard_repair": [good_storyboard()]})
+    relabelled = good_storyboard()
+    relabelled["scenes"][1] = dict(bad["scenes"][1], visual={"steps": [{"label": "bank adds money"}, {"label": "grows again"}]})
+    call = fake_call({"storyboard": [{"storyboard": bad}], "storyboard_repair": [relabelled]})
     result = sb.build_storyboard(ANSWER, "q", "beginner", 56, call_json=call)
     assert call.calls == ["storyboard", "storyboard_repair"]
     assert result["quality"]["first_pass_scenes_with_problems"] >= 1
     assert result["quality"]["repairs"] == []
+    assert [s["visual"]["steps"][0]["label"] for s in result["scenes"][1:2]] == ["bank adds money"]
     assert [s["index"] for s in result["scenes"]] == list(range(len(result["scenes"])))
     assert all("marked_narration" not in s and "[[" not in s["narration"] for s in result["scenes"])
+
+
+def test_an_unsaid_label_is_never_fixed_by_splicing_it_into_the_narration():
+    bad = good_storyboard()
+    natural = "First the bank adds money, then it grows again the next year." + FILLER
+    bad["scenes"][1]["narration"] = natural
+    spliced = good_storyboard()
+    spliced["scenes"][1]["narration"] = ("First the bank adds money, interest is added, then it grows again, "
+                                         "interest earns interest, the next year." + FILLER)
+    call = fake_call({"storyboard": [bad], "storyboard_repair": [spliced, spliced]})
+    result = sb.build_storyboard(ANSWER, "q", "beginner", 56, call_json=call)
+    assert result["scenes"][1]["narration"] == natural
+    assert {r["scene"] for r in result["quality"]["repairs"]} == {2}
 
 
 def test_build_storyboard_keeps_best_and_marks_unsynced_when_repair_fails():

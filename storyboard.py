@@ -80,11 +80,15 @@ Return exactly one JSON object:
 REPAIR_SYSTEM_PROMPT = """You are fixing a storyboard for a narrated explainer video. Each scene has narration and a
 diagram from a fixed template library; the problems found by an automatic checker are listed.
 Narration marks each diagram label with double square brackets, e.g. "the [[chip flips the wave]]", and the
-label must be exactly the marked phrase. Fix every listed problem with the smallest change. For a label that
-is not said, prefer changing the LABEL to a 1-4 word phrase the narration already says (and mark it); only
-reword the narration when no phrase fits, and keep it natural, grammatical speech - never paste a label into a
-sentence where it does not belong; shorten or correct diagram data
-that cannot be drawn; adjust narration length when the word count is off. Keep scenes without problems unchanged.
+label must be exactly the marked phrase. Fix every listed problem with the smallest change:
+- A label that is not said: the diagram follows the narration. Change the LABEL (and its detail if needed) to a
+  1-4 word phrase the narration already says with the same meaning, and mark that phrase. If no phrase fits,
+  remove that item from the diagram or choose a template that fits what is said. Do NOT edit the narration
+  for this: the narration of a scene whose only problems are unsaid labels is kept exactly as it is.
+- A diagram that cannot be drawn: shorten or correct its data.
+- Length or coverage problems: rewrite whole sentences so they read as natural, grammatical speech, and mark
+  the labels in the new sentences.
+Keep scenes without problems unchanged.
 Return the complete storyboard at the top level, in the same shape:
 {"title": "...", "scenes": [{"title": "...", "narration": "...", "template": "...", "visual": {...},
   "covers": [...], "key_terms": [...]}]}
@@ -167,7 +171,7 @@ def check_scene(scene: Any, budget: Dict[str, Any]) -> Tuple[Optional[Dict[str, 
                   "covers": covers, "key_terms": key_terms, "marked_narration": marked}
     unsaid = unsaid_labels(normalized)
     if unsaid:
-        problems.append("these diagram labels are not said in the narration: " + "; ".join(f'"{u}"' for u in unsaid))
+        problems.append(_LABEL_PROBLEM + " in the narration: " + "; ".join(f'"{u}"' for u in unsaid))
     if template != "keyterm" and len(dt.spoken_labels(template, visual)) < 2:
         problems.append("diagram needs at least 2 labelled elements (or use keyterm for a single definition)")
     return normalized, problems
@@ -314,6 +318,27 @@ def _for_model(result: Dict[str, Any]) -> Dict[str, Any]:
     return {"title": result["title"], "scenes": scenes}
 
 
+_LABEL_PROBLEM = "these diagram labels are not said"
+
+
+def _pin_narration(fixed: Any, before: Dict[str, Any]) -> Any:
+    """Keep the narration of scenes whose only problems were unsaid labels.
+
+    Such a scene is fixed by changing its diagram to match what is said, never
+    by splicing a label into a sentence, so the repaired narration is ignored."""
+    scenes = fixed.get("scenes") if isinstance(fixed, dict) else None
+    if not isinstance(scenes, list) or len(scenes) != len(before["scenes"]):
+        return fixed
+    pinned = []
+    for index, scene in enumerate(scenes):
+        problems = before["scene_problems"].get(index) or []
+        if isinstance(scene, dict) and problems and all(p.startswith(_LABEL_PROBLEM) for p in problems):
+            previous = before["scenes"][index]
+            scene = dict(scene, narration=previous.get("marked_narration") or previous["narration"])
+        pinned.append(scene)
+    return dict(fixed, scenes=pinned)
+
+
 def build_storyboard(
     answer: Dict[str, Any],
     prompt: str,
@@ -344,7 +369,7 @@ def build_storyboard(
         except Exception as exc:  # noqa: BLE001 - keep the best version so far
             print(f"[storyboard] repair round {rounds} failed: {type(exc).__name__}: {str(exc)[:200]}")
             break
-        candidate = check_storyboard(_unwrap(fixed), answer, budget)
+        candidate = check_storyboard(_pin_narration(_unwrap(fixed), best), answer, budget)
         if _problem_count(candidate) <= _problem_count(best):
             best = candidate
     scenes, repairs = [], []
