@@ -58,15 +58,14 @@ Rules:
 - Vary the diagrams: no template may be used for more than 40% of the scenes. Most ideas fit more than one
   structure (a mechanism can be a process, a cycle or parts; a contrast is a comparison; numbers are a chart
   or stat; history is a timeline), so pick the one that shows each idea best and keep the video varied.
-- Write each scene's narration first and mark every phrase that will be a diagram label with double square
-  brackets, then copy the marked phrases into the diagram exactly as written. Example narration:
-  "First the [[microphone listens]] to the engine hum. Then the [[chip flips the wave]]." gives step labels
-  "microphone listens" and "chip flips the wave". Every label (step/part/stage/event/bar/series/stat labels,
-  comparison points, the key term, symbol meanings) must be a marked 1-4 word phrase of its scene's narration,
-  in the order spoken: each label appears on screen at the moment it is said. Headings (comparison titles,
-  the parts object, the cycle center, the verdict) appear with their content and need not be said.
-  The narration must still read as natural, grammatical speech. Details (max 110 characters) may add a fact
-  that agrees with the narration.
+- The narration comes first and is never bent to fit a diagram. Write each scene as natural, grammatical
+  spoken sentences with no markup, as a teacher would say it aloud. Only then draw the diagram: every label
+  (step/part/stage/event/bar/series/stat labels, comparison points, the key term, symbol meanings) is a 1-4
+  word caption made of words the narration already says, in the order they are said, so each label appears on
+  screen at the moment it is said. If a label cannot be taken from the narration as written, change the label
+  or drop that item; never add words to a sentence, repeat a phrase or reorder a sentence just to make a label
+  fit. Headings (comparison titles, the parts object, the cycle center, the verdict) appear with their content
+  and need not be said. Details (max 110 characters) may add a fact that agrees with the narration.
 - A scene's diagram shows the inside of its one idea: its 2-6 stages, parts, sides, events or numbers.
   Never draw a single box: a process needs at least 2 steps, a cycle 3 stages. Use keyterm only for a
   definition or formula.
@@ -83,15 +82,17 @@ Return exactly one JSON object:
 
 REPAIR_SYSTEM_PROMPT = """You are fixing a storyboard for a narrated explainer video. Each scene has narration and a
 diagram from a fixed template library; the problems found by an automatic checker are listed.
-Narration marks each diagram label with double square brackets, e.g. "the [[chip flips the wave]]", and the
-label must be exactly the marked phrase. Fix every listed problem with the smallest change:
-- A label that is not said: the diagram follows the narration. Change the LABEL (and its detail if needed) to a
-  1-4 word phrase the narration already says with the same meaning, and mark that phrase. If no phrase fits,
-  remove that item from the diagram or choose a template that fits what is said. Do NOT edit the narration
-  for this: the narration of a scene whose only problems are unsaid labels is kept exactly as it is.
+The narration is never edited to fit a label: the diagram follows the narration. A label is a 1-4 word
+caption made of words the narration already says, in the order said. Fix every listed problem with the
+smallest change:
+- A label that is not said: change the LABEL (and its detail if needed) to a 1-4 word caption taken from the
+  narration as written, with the same meaning. If no part of the narration says it, remove that item from the
+  diagram or choose a template that fits what is said. Do NOT edit the narration for this, and never add,
+  repeat or reorder words in a sentence so that a label is said: the narration of a scene whose only
+  problems are unsaid labels is kept exactly as it is.
 - A diagram that cannot be drawn: shorten or correct its data.
-- Length or coverage problems: rewrite whole sentences so they read as natural, grammatical speech, and mark
-  the labels in the new sentences. To lengthen, say more of what the answer itself explains (its steps,
+- Length or coverage problems: rewrite whole sentences as natural, grammatical speech with no markup, whatever
+  that does to the labels (labels that are then not said are fixed by changing or dropping the label). To lengthen, say more of what the answer itself explains (its steps,
   example, analogy, key terms) in more detail; never add claims, qualifiers or filler the answer does not
   contain, and never drop a qualifier the answer has ("in healthy people", "usually", "about").
 Keep scenes without problems unchanged.
@@ -427,21 +428,38 @@ _LABEL_PROBLEM = "these diagram labels are not said"
 
 
 def _pin_narration(fixed: Any, before: Dict[str, Any]) -> Any:
-    """Keep the narration of scenes whose only problems were unsaid labels.
+    """Never let a repair edit narration to fit a diagram label.
 
-    Such a scene is fixed by changing its diagram to match what is said, never
-    by splicing a label into a sentence, so the repaired narration is ignored."""
+    A scene whose only problems were unsaid labels keeps its narration exactly
+    (the label is changed or dropped instead). A scene rewritten for another
+    reason (length, coverage) goes back to its previous narration when the
+    rewrite made one of its previously unsaid labels said, since that is a
+    label spliced into a sentence."""
     scenes = fixed.get("scenes") if isinstance(fixed, dict) else None
     if not isinstance(scenes, list) or len(scenes) != len(before["scenes"]):
         return fixed
     pinned = []
     for index, scene in enumerate(scenes):
+        previous = before["scenes"][index]
         problems = before["scene_problems"].get(index) or []
-        if isinstance(scene, dict) and problems and all(p.startswith(_LABEL_PROBLEM) for p in problems):
-            previous = before["scenes"][index]
-            scene = dict(scene, narration=previous.get("marked_narration") or previous["narration"])
+        if isinstance(scene, dict) and problems:
+            keep = False
+            if all(p.startswith(_LABEL_PROBLEM) for p in problems):
+                keep = True
+            elif any(p.startswith(_LABEL_PROBLEM) for p in problems):
+                words = _words(strip_marks(scene.get("narration")))
+                keep = any(find_phrase(words, label) is not None for label in _unsaid_or_none(previous))
+            if keep:
+                scene = dict(scene, narration=previous.get("marked_narration") or previous["narration"])
         pinned.append(scene)
     return dict(fixed, scenes=pinned)
+
+
+def _unsaid_or_none(scene: Dict[str, Any]) -> List[str]:
+    try:
+        return unsaid_labels(scene)
+    except Exception:  # noqa: BLE001 - a scene whose diagram cannot be read has no labels to compare
+        return []
 
 
 def build_storyboard(
@@ -519,9 +537,10 @@ explained more simply. Rewrite that one scene for them.
   Define any technical term in plain words the moment it is used.
 - Similar length: keep the narration within the given word range.
 - The diagram must show what the narration explains, with fewer and plainer labels if that helps.
-  Mark every phrase that is a diagram label with double square brackets in the narration and copy it into the
-  diagram exactly as written (1-4 words, in the order spoken). Headings (comparison titles, the parts object,
-  the cycle center, the verdict) need not be said. A different template is fine if it shows the idea better.
+  Write the narration first as natural spoken sentences with no markup, then make every diagram label a 1-4
+  word caption of words the narration already says, in the order said; never bend a sentence to fit a label,
+  change the label instead. Headings (comparison titles, the parts object, the cycle center, the verdict) need
+  not be said. A different template is fine if it shows the idea better.
 
 """ + TEMPLATE_GUIDE + """
 

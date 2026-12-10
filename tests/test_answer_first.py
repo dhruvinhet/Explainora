@@ -257,6 +257,34 @@ def test_an_unsaid_label_is_never_fixed_by_splicing_it_into_the_narration():
     assert {r["scene"] for r in result["quality"]["repairs"]} == {2}
 
 
+def test_a_rewrite_for_length_never_splices_an_unsaid_label_into_a_sentence():
+    # The scene has an unsaid label AND another problem (too short), so the model may rewrite its
+    # narration; if the rewrite makes the unsaid label said it is a splice and the old narration stays.
+    budget = sb.scene_budget(56)
+    low = budget["scene_words_range"][0]
+    natural = "First the bank adds money, then it grows again."
+    assert len(natural.split()) < low
+    bad = good_storyboard()
+    bad["scenes"][1]["narration"] = natural
+    before = sb.check_storyboard(bad, ANSWER, budget)
+    kinds = before["scene_problems"][1]
+    assert any(p.startswith(sb._LABEL_PROBLEM) for p in kinds) and len(kinds) > 1
+    spliced = good_storyboard()
+    spliced["scenes"][1]["narration"] = ("First the bank adds money, interest is added, then it grows again, "
+                                         "interest earns interest." + FILLER)
+    assert sb._pin_narration(spliced, before)["scenes"][1]["narration"] == natural
+    honest = good_storyboard()
+    honest["scenes"][1]["narration"] = "First the bank adds money to the balance, then it grows again the next year." + FILLER
+    assert sb._pin_narration(honest, before)["scenes"][1]["narration"] == honest["scenes"][1]["narration"]
+
+
+def test_prompts_ask_for_narration_first_and_no_markup():
+    for prompt in (sb.STORYBOARD_SYSTEM_PROMPT, sb.REPAIR_SYSTEM_PROMPT, sb.SIMPLIFY_SYSTEM_PROMPT):
+        assert "[[" not in prompt and "double square" not in prompt
+        assert "narration" in prompt and "label" in prompt
+    assert "never bent to fit" in sb.STORYBOARD_SYSTEM_PROMPT or "never bend" in sb.STORYBOARD_SYSTEM_PROMPT
+
+
 def test_build_storyboard_keeps_best_and_marks_unsynced_when_repair_fails():
     bad = good_storyboard()
     bad["scenes"][1]["narration"] = "First the bank adds money to the balance, then it grows again the next year." + FILLER
