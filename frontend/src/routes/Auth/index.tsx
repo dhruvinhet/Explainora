@@ -18,7 +18,9 @@ export function Auth() {
       ? 'Password changed. Sign in again to continue.'
       : searchParams.get('account') === 'deleted'
         ? 'Your account and private data were permanently deleted.'
-        : ''
+        : searchParams.get('account') === 'deletion-pending'
+          ? 'Your account deletion has started and will finish automatically within a few minutes.'
+          : ''
 
   const switchMode = (next: 'signin' | 'signup') => {
     const params = new URLSearchParams()

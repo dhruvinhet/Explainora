@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { cancelGeneration, startGeneration } from '../../lib/api'
-import type { Audience, GenerationInput, Job, Scene } from '../../lib/types'
+import { cancelGeneration, retryGeneration } from '../../lib/api'
+import type { Scene } from '../../lib/types'
 import { useProduction } from '../../hooks/useProduction'
 import { PencilLoader } from '../../components/ui/PencilLoader'
 import { Button } from '../../components/Button/Button'
@@ -52,23 +52,6 @@ function currentScene(scenes: Scene[]) {
     ?? [...scenes].reverse().find((scene) => scene.status === 'done')
 }
 
-function retryInput(job: Job): GenerationInput {
-  const stored = sessionStorage.getItem('simi_generation_input')
-  if (stored) {
-    try {
-      return JSON.parse(stored) as GenerationInput
-    } catch {
-      // Fall through to the job payload reconstructed by the API.
-    }
-  }
-  return {
-    prompt: job.prompt,
-    audience: job.audience as Audience,
-    style: formatStyle(job.style),
-    durationSec: job.durationSec,
-  }
-}
-
 export function Production() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -106,7 +89,6 @@ export function Production() {
         if (sessionStorage.getItem('simi_last_job_id') === jobId) {
           sessionStorage.removeItem('simi_last_job_id')
         }
-        sessionStorage.removeItem('simi_generation_input')
         navigate('/app', { replace: true })
       } catch (error) {
         setRequestError(error instanceof Error ? error.message : 'Could not cancel generation.')
@@ -123,7 +105,9 @@ export function Production() {
     setRetrying(true)
     setRequestError('')
     try {
-      const { id } = await startGeneration(retryInput(job))
+      // The server re-runs this job's own stored request (prompt, settings
+      // and attached document), never a draft from another tab or job.
+      const { id } = await retryGeneration(job.id)
       sessionStorage.setItem('simi_last_job_id', id)
       trackJob(id)
       navigate(`/app/create?job=${encodeURIComponent(id)}`, { replace: true })

@@ -27,6 +27,10 @@ except ImportError:  # Allows the existing local-only app to start before instal
 LOGGER = logging.getLogger(__name__)
 
 
+class AccountDeletionIncomplete(RuntimeError):
+    """Deletion started (the account is locked) but did not finish yet."""
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -277,7 +281,13 @@ class SupabaseStore:
         return paths
 
     def delete_account(self, user_id: str) -> List[str]:
-        """Remove private objects then hard-delete Auth; database rows cascade."""
+        """Remove private objects then hard-delete Auth; database rows cascade.
+
+        Every step after ``prepare_account_deletion`` is idempotent. If one of
+        them fails the profile stays marked pending and
+        ``AccountDeletionIncomplete`` is raised; ``resume_pending_account_deletions``
+        later repeats the remaining steps.
+        """
         if not self.client:
             raise RuntimeError("Account service is unavailable")
         try:
@@ -286,14 +296,45 @@ class SupabaseStore:
             if "active_jobs" in str(exc).lower():
                 raise RuntimeError("active_jobs") from exc
             raise
-        job_ids = self.account_job_ids(user_id)
-        for bucket in ("avatars", "source-documents", "video-assets"):
-            storage = self.client.storage.from_(bucket)
-            paths = self._storage_paths_below(bucket, user_id)
-            for start in range(0, len(paths), 100):
-                storage.remove(paths[start:start + 100])
-        self.client.auth.admin.delete_user(user_id, should_soft_delete=False)
+        try:
+            job_ids = self.account_job_ids(user_id)
+            for bucket in ("avatars", "source-documents", "video-assets"):
+                storage = self.client.storage.from_(bucket)
+                paths = self._storage_paths_below(bucket, user_id)
+                for start in range(0, len(paths), 100):
+                    storage.remove(paths[start:start + 100])
+            try:
+                self.client.auth.admin.delete_user(user_id, should_soft_delete=False)
+            except Exception as exc:
+                # A retry after a successful Auth delete finds no user: done.
+                if getattr(exc, "status", None) != 404 and "not found" not in str(exc).lower():
+                    raise
+        except Exception as exc:
+            LOGGER.error("Account deletion incomplete; it will be resumed: %s", type(exc).__name__)
+            raise AccountDeletionIncomplete() from exc
         return job_ids
+
+    def pending_account_deletions(self, older_than_seconds: int = 600, limit: int = 20) -> List[str]:
+        """Accounts whose deletion started but did not finish."""
+        if not self.enabled:
+            return []
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max(60, older_than_seconds))).isoformat()
+        response = self.client.table("profiles").select("id").eq(  # type: ignore[union-attr]
+            "account_deletion_pending", True
+        ).or_(
+            f"account_deletion_requested_at.is.null,account_deletion_requested_at.lt.{cutoff}"
+        ).limit(limit).execute()
+        return [str(row["id"]) for row in (response.data or []) if row.get("id")]
+
+    def resume_pending_account_deletions(self, older_than_seconds: int = 600) -> List[str]:
+        """Finish interrupted deletions; returns the removed accounts' job ids."""
+        removed_job_ids: List[str] = []
+        for user_id in self.pending_account_deletions(older_than_seconds):
+            try:
+                removed_job_ids.extend(self.delete_account(user_id))
+            except Exception as exc:  # noqa: BLE001 - retried on the next sweep
+                LOGGER.error("Resuming account deletion failed: %s", type(exc).__name__)
+        return removed_job_ids
 
     def create_job(self, user_id: Optional[str], job_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         if not self.enabled or not user_id:
@@ -741,6 +782,16 @@ class SupabaseStore:
             return None
         body = self.client.storage.from_("source-documents").download(row["storage_path"])
         return str(row.get("original_filename") or "source.txt"), bytes(body)
+
+    def source_document(self, user_id: Optional[str], document_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """The caller's own stored source document (id and name), if it still exists."""
+        if not self.enabled or not user_id or not document_id:
+            return None
+        response = self.client.table("source_documents").select(  # type: ignore[union-attr]
+            "id,original_filename"
+        ).eq("id", document_id).eq("user_id", user_id).maybe_single().execute()
+        row = response.data if response else None
+        return row or None
 
     def delete_source_document(self, user_id: Optional[str], document_id: Optional[str]) -> None:
         if not self.enabled or not user_id or not document_id:

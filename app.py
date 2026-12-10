@@ -2,6 +2,7 @@ import copy
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import shutil
@@ -20,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from flask import Flask, Response, g, jsonify, render_template, request, send_from_directory
 from flask_socketio import SocketIO, disconnect, join_room
+from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
 
 from observability import configure_logging, install_request_logging
@@ -81,7 +83,7 @@ from animated_scene import (
 )
 from visual_quality import CandidateRegistry, semantic_fallback_plan
 from run_log import log_local_transform
-from supabase_store import supabase_store
+from supabase_store import AccountDeletionIncomplete, supabase_store
 from chat_api import chat_api
 
 
@@ -455,10 +457,153 @@ def request_too_large(_error):
     return jsonify({"error": f"Upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit"}), 413
 
 
+def _is_api_request() -> bool:
+    return request.path == "/api" or request.path.startswith("/api/")
+
+
+@app.errorhandler(HTTPException)
+def api_http_error(error: HTTPException):
+    """Every /api error is JSON with the same shape: {"error", "code"}."""
+    if not _is_api_request():
+        return error
+    code = re.sub(r"[^a-z0-9]+", "_", str(error.name or "error").lower()).strip("_")
+    return jsonify({"error": error.description or error.name, "code": code}), error.code or 500
+
+
+@app.errorhandler(Exception)
+def api_unhandled_error(error: Exception):
+    if isinstance(error, HTTPException):
+        return api_http_error(error)
+    app.logger.error(
+        "Unhandled error on %s %s: %s", request.method, request.path, type(error).__name__,
+        exc_info=error,
+    )
+    if _is_api_request():
+        return jsonify({"error": "The server could not complete this request", "code": "internal_error"}), 500
+    return "Internal Server Error", 500
+
+
+def _json_object() -> Tuple[Dict[str, Any], Optional[Tuple[Any, int]]]:
+    """The request's JSON body as a dict; an empty body is ``{}``.
+
+    Anything else (malformed JSON, an array, a string, a number) is rejected
+    with a 400 instead of failing later on ``.get``.
+    """
+    if not request.get_data(cache=True):
+        return {}, None
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {}, (jsonify({"error": "Request body must be a JSON object", "code": "invalid_json"}), 400)
+    return data, None
+
+
+_TRUE_FORM_VALUES = {"1", "true", "yes", "on"}
+_FALSE_FORM_VALUES = {"0", "false", "no", "off", ""}
+VIDEO_QUALITY_MODES = {"fast", "balanced", "rich"}
+VIDEO_MODES = {"", "streaming", "stream", "batch"}
+MAX_AUDIENCE_CHARS = 80
+
+
+def _bool_field(value: Any) -> Optional[bool]:
+    """A JSON boolean or a form-style boolean string; ``ValueError`` otherwise."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _TRUE_FORM_VALUES:
+            return True
+        if normalized in _FALSE_FORM_VALUES:
+            return False
+    raise ValueError
+
+
+def _video_request_error(message: str, field: str) -> Tuple[Any, int]:
+    return jsonify({"error": message, "code": "invalid_request", "field": field}), 400
+
+
+def _validated_video_request(data: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Tuple[Any, int]]]:
+    """Validate every generation field once; returns normalized values."""
+    prompt = data.get("prompt", "")
+    if not isinstance(prompt, str):
+        return {}, _video_request_error("prompt must be text", "prompt")
+    prompt = prompt.strip()
+    if not prompt:
+        return {}, _video_request_error("prompt is required", "prompt")
+    if len(prompt) > MAX_PROMPT_CHARS:
+        return {}, _video_request_error(f"prompt must be at most {MAX_PROMPT_CHARS} characters", "prompt")
+
+    raw_duration = data.get("duration_seconds", 120)
+    try:
+        if isinstance(raw_duration, bool) or not isinstance(raw_duration, (int, float, str)):
+            raise ValueError
+        duration_seconds = float(raw_duration)
+    except (TypeError, ValueError):
+        return {}, _video_request_error("duration_seconds must be a number", "duration_seconds")
+    if not math.isfinite(duration_seconds) or duration_seconds < 20 or duration_seconds > MAX_VIDEO_DURATION_SECONDS:
+        return {}, _video_request_error(
+            f"duration_seconds must be between 20 and {MAX_VIDEO_DURATION_SECONDS}", "duration_seconds"
+        )
+
+    audience = data.get("audience", "general learner")
+    if audience is None or audience == "":
+        audience = "general learner"
+    if not isinstance(audience, str) or len(audience.strip()) > MAX_AUDIENCE_CHARS:
+        return {}, _video_request_error(
+            f"audience must be text of at most {MAX_AUDIENCE_CHARS} characters", "audience"
+        )
+
+    style = data.get("style", "")
+    if style is None:
+        style = ""
+    if not isinstance(style, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,40}", style.strip()):
+        return {}, _video_request_error("style must be a short style name", "style")
+
+    quality_mode = data.get("quality_mode") or "balanced"
+    if not isinstance(quality_mode, str) or quality_mode.strip().lower() not in VIDEO_QUALITY_MODES:
+        return {}, _video_request_error("quality_mode must be fast, balanced or rich", "quality_mode")
+
+    mode = data.get("mode", "")
+    if mode is None:
+        mode = ""
+    if not isinstance(mode, str) or mode.strip().lower() not in VIDEO_MODES:
+        return {}, _video_request_error("mode must be streaming or batch", "mode")
+
+    try:
+        captions = _bool_field(data.get("captions"))
+    except ValueError:
+        return {}, _video_request_error("captions must be true or false", "captions")
+    try:
+        sketch = bool(_bool_field(data.get("sketch", False)))
+    except ValueError:
+        return {}, _video_request_error("sketch must be true or false", "sketch")
+
+    source_document_id = data.get("source_document_id")
+    if source_document_id in (None, ""):
+        source_document_id = None
+    elif not isinstance(source_document_id, str) or not re.fullmatch(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", source_document_id
+    ):
+        return {}, _video_request_error("source_document_id is not a valid document id", "source_document_id")
+
+    return {
+        "prompt": prompt,
+        "duration_seconds": duration_seconds,
+        "audience": audience.strip() or "general learner",
+        "style": style.strip().lower(),
+        "quality_mode": quality_mode.strip().lower(),
+        "mode": mode.strip().lower(),
+        "captions": captions,
+        "sketch": sketch,
+        "source_document_id": source_document_id,
+    }, None
+
+
 @app.route("/api/account/password-reset-request", methods=["POST"])
 def account_password_reset_request():
     """Audit and rate-limit a recovery request without revealing account existence."""
-    data = request.get_json(silent=True) or {}
+    data, invalid = _json_object()
+    if invalid:
+        return invalid
     email = str(data.get("email") or "").strip().lower()
     if not email or len(email) > 320 or "@" not in email:
         return jsonify({"error": "Enter a valid email address"}), 400
@@ -494,7 +639,9 @@ def account_password_change():
         return jsonify({"error": error or "Authentication required"}), _auth_error_status(error)
     user_id = str(user.get("id") or "")
     email = str(user.get("email") or "")
-    data = request.get_json(silent=True) or {}
+    data, invalid = _json_object()
+    if invalid:
+        return invalid
     current_password = str(data.get("current_password") or "")
     new_password = str(data.get("new_password") or "")
     confirmation = str(data.get("new_password_confirmation") or "")
@@ -526,7 +673,9 @@ def account_delete():
         return jsonify({"error": error or "Authentication required"}), _auth_error_status(error)
     user_id = str(user.get("id") or "")
     email = str(user.get("email") or "")
-    data = request.get_json(silent=True) or {}
+    data, invalid = _json_object()
+    if invalid:
+        return invalid
     password = str(data.get("current_password") or "")
     if data.get("confirmation") != "DELETE MY ACCOUNT":
         return jsonify({"error": "Type DELETE MY ACCOUNT to confirm"}), 400
@@ -539,6 +688,15 @@ def account_delete():
         return jsonify({"error": reauth_error or "Current password is incorrect"}), _auth_error_status(reauth_error)
     try:
         job_ids = supabase_store.delete_account(user_id)
+    except AccountDeletionIncomplete:
+        # The account is locked and its deletion is resumed automatically by
+        # the render worker, so the user is told it is under way, not failed.
+        _audit_account_event(user_id, "account_deletion", "failed", {"resumable": True})
+        return jsonify({
+            "deleted": False,
+            "pending": True,
+            "message": "Your account deletion has started and will finish automatically within a few minutes.",
+        }), 202
     except RuntimeError as exc:
         if str(exc) == "active_jobs":
             _audit_account_event(user_id, "account_deletion", "blocked", {"reason": "active_jobs"})
@@ -1950,7 +2108,9 @@ def create_billing_checkout():
     _user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
     if auth_error:
         return jsonify({"error": auth_error}), _auth_error_status(auth_error)
-    data = request.get_json(silent=True) or {}
+    data, invalid = _json_object()
+    if invalid:
+        return invalid
     if data.get("plan") not in {"pro", "pro_ultra"}:
         return jsonify({"error": "Unknown paid plan"}), 400
     return jsonify({
@@ -1959,11 +2119,8 @@ def create_billing_checkout():
     }), 503
 
 
-@app.route("/api/videos", methods=["POST"])
-def create_video():
-    user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
-    if auth_error:
-        return jsonify({"error": auth_error}), _auth_error_status(auth_error)
+def _generation_blocked(user_id: Optional[str]) -> Optional[Tuple[Any, int]]:
+    """Admission checks shared by new videos and retries: provider, rate, quota."""
     from llm_provider import llm_configuration_readiness
 
     llm_readiness = llm_configuration_readiness()
@@ -1990,43 +2147,76 @@ def create_video():
     if quota and not quota.get("allowed"):
         status = 503 if quota.get("error") else 429
         return jsonify({"error": quota.get("error") or "Video limit reached", "quota": quota}), status
+    return None
+
+
+def _video_payload(
+    user_id: Optional[str],
+    fields: Dict[str, Any],
+    source_document_id: Optional[str],
+    source_text: str = "",
+    full_text: str = "",
+) -> Dict[str, Any]:
+    return {
+        "prompt": fields["prompt"],
+        "duration_seconds": fields["duration_seconds"],
+        "audience": fields["audience"],
+        "sketch": fields["sketch"],
+        "mode": "streaming" if _pick_streaming_mode(fields) else "batch",
+        "source_text": source_text or "",
+        "full_source_text": full_text or "",
+        "style": fields["style"],
+        "captions": fields["captions"],
+        # Feature E: token-economy quality dial (fast / balanced / rich).
+        # Fast mode switches the scene planner to the smaller 20b model and
+        # cuts the per-scene element budget; the director always stays on
+        # the strong 120b model.
+        "quality_mode": fields["quality_mode"],
+        "user_id": user_id,
+        "source_document_id": source_document_id,
+    }
+
+
+@app.route("/api/videos", methods=["POST"])
+def create_video():
+    user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
+    if auth_error:
+        return jsonify({"error": auth_error}), _auth_error_status(auth_error)
     # Accept both JSON bodies (existing clients) and multipart form uploads
     # (document attachments). Multipart fields arrive in request.form.
     is_multipart = request.content_type is not None and "multipart" in request.content_type
     if is_multipart:
-        data = dict(request.form)
+        data: Dict[str, Any] = request.form.to_dict()
         doc_file = request.files.get("document")
     else:
-        data = request.get_json(silent=True) or {}
+        data, invalid = _json_object()
+        if invalid:
+            return invalid
         doc_file = None
-    prompt = str(data.get("prompt", "")).strip()
-    if not prompt:
-        return jsonify({"error": "prompt is required"}), 400
-    if len(prompt) > MAX_PROMPT_CHARS:
-        return jsonify({"error": f"prompt must be at most {MAX_PROMPT_CHARS} characters"}), 400
-
-    try:
-        duration_seconds = float(data.get("duration_seconds", 120))
-    except (TypeError, ValueError):
-        return jsonify({"error": "duration_seconds must be a number"}), 400
-
-    if duration_seconds < 20 or duration_seconds > MAX_VIDEO_DURATION_SECONDS:
-        return jsonify({
-            "error": f"duration_seconds must be between 20 and {MAX_VIDEO_DURATION_SECONDS}"
-        }), 400
+    fields, invalid = _validated_video_request(data)
+    if invalid:
+        return invalid
+    has_upload = doc_file is not None and bool(getattr(doc_file, "filename", None))
+    if has_upload and fields["source_document_id"]:
+        return _video_request_error("Attach a new document or reuse an existing one, not both", "document")
+    blocked = _generation_blocked(user_id)
+    if blocked:
+        return blocked
 
     # ---- optional document input ---------------------------------------------
     source_text = ""
     full_text = ""
     source_document_id = None
-    if doc_file is not None and getattr(doc_file, "filename", None):
-        suffix = Path(str(doc_file.filename)).suffix.lower()
-        if suffix in {".txt", ".md", ".markdown", ".pdf", ".docx", ".pptx"}:
+    doc_path: Optional[Path] = None
+    try:
+        if has_upload:
+            suffix = Path(str(doc_file.filename)).suffix.lower()
+            if suffix not in {".txt", ".md", ".markdown", ".pdf", ".docx", ".pptx"}:
+                return jsonify({"error": f"unsupported document type: {suffix}"}), 400
             safe_name = secure_filename(str(doc_file.filename)) or f"source{suffix}"
             doc_path = DOC_UPLOAD_DIR / f"{uuid.uuid4().hex[:12]}{suffix}"
             doc_file.save(str(doc_path))
             if doc_path.stat().st_size > MAX_UPLOAD_BYTES:
-                doc_path.unlink(missing_ok=True)
                 return jsonify({"error": f"document must be no larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"}), 413
             # Full extraction (up to DOC_MAX_CHARS) feeds the per-scene
             # visual-planner excerpts; only a small TPM-safe anchor goes to
@@ -2042,37 +2232,99 @@ def create_video():
                 len(full_text),
             )
             if supabase_store.enabled and not source_document_id:
-                doc_path.unlink(missing_ok=True)
                 return jsonify({"error": "Document storage is temporarily unavailable"}), 503
             print(f"Document uploaded: {doc_file.filename} ({len(full_text)} chars; "
                   f"{len(source_text)} char anchor to director)")
-        else:
-            return jsonify({"error": f"unsupported document type: {suffix}"}), 400
+        elif fields["source_document_id"]:
+            # Edit / Duplicate reuse a document already stored for this user.
+            if not supabase_store.source_document(user_id, fields["source_document_id"]):
+                return jsonify({"error": "The attached document is no longer available"}), 404
+            source_document_id = fields["source_document_id"]
+    finally:
+        # The request's copy is only needed while it is parsed and stored;
+        # the durable copy lives in the private source-documents bucket.
+        if doc_path is not None:
+            doc_path.unlink(missing_ok=True)
 
+    payload = _video_payload(user_id, fields, source_document_id, source_text, full_text)
+    return _start_video_job(user_id, payload, discard_document_on_rejection=has_upload)
+
+
+@app.route("/api/jobs/<job_id>/retry", methods=["POST"])
+def retry_job(job_id: str):
+    """Start a new render from the exact stored request of a failed/canceled job."""
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        return jsonify({"error": "job not found"}), 404
+    user_id, denied = _authorized_job(job_id)
+    if denied:
+        return denied
+    if supabase_store.enabled:
+        try:
+            record = supabase_store.job_record(user_id, job_id)
+        except Exception as exc:
+            app.logger.error("Unable to load job %s for retry: %s", job_id, type(exc).__name__)
+            return jsonify({"error": "Job status is temporarily unavailable"}), 503
+        if not record:
+            return jsonify({"error": "job not found"}), 404
+        status = record.get("status")
+        stored = _stored_job_request(record)
+    else:
+        local_job = _get_job(job_id)
+        if not local_job:
+            return jsonify({"error": "job not found"}), 404
+        status = local_job.get("status")
+        stored = local_job.get("request_payload")
+    if status not in {"failed", "canceled"}:
+        return jsonify({"error": "Only a failed or canceled video can be retried", "status": status}), 409
+    if not isinstance(stored, dict):
+        return jsonify({"error": "The original request for this video is no longer available"}), 409
+    fields, invalid = _validated_video_request(stored)
+    if invalid:
+        return jsonify({"error": "The original request for this video can no longer be used"}), 409
+    source_document_id = fields["source_document_id"]
+    if source_document_id and supabase_store.enabled and not supabase_store.source_document(user_id, source_document_id):
+        return jsonify({"error": "The attached document is no longer available"}), 409
+    blocked = _generation_blocked(user_id)
+    if blocked:
+        return blocked
+    payload = _video_payload(
+        user_id, fields, source_document_id,
+        str(stored.get("source_text") or ""), str(stored.get("full_source_text") or ""),
+    )
+    return _start_video_job(user_id, payload, discard_document_on_rejection=False, retry_of=job_id)
+
+
+def _stored_job_request(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The request a durable job was created with (row columns are authoritative)."""
+    stored = record.get("request_payload")
+    request_data = dict(stored) if isinstance(stored, dict) else {}
+    request_data.update({
+        "prompt": record.get("prompt") or request_data.get("prompt") or "",
+        "audience": record.get("audience") or request_data.get("audience"),
+        "quality_mode": record.get("quality_mode") or request_data.get("quality_mode"),
+        "mode": record.get("mode") or request_data.get("mode"),
+        "source_document_id": record.get("source_document_id"),
+    })
+    if request_data.get("duration_seconds") in (None, ""):
+        request_data["duration_seconds"] = record.get("requested_duration_seconds")
+    if request_data.get("style") in (None, "") and record.get("style") not in (None, "default"):
+        request_data["style"] = record.get("style")
+    return request_data
+
+
+def _start_video_job(
+    user_id: Optional[str],
+    payload: Dict[str, Any],
+    *,
+    discard_document_on_rejection: bool,
+    retry_of: Optional[str] = None,
+):
+    """Reserve quota atomically, record the job, then queue or render it."""
     job_id = uuid.uuid4().hex[:12]
-    style = str(data.get("style", "")).strip().lower()
-
-    payload = {
-        "prompt": prompt,
-        "duration_seconds": duration_seconds,
-        "audience": data.get("audience", "general learner"),
-        "sketch": bool(data.get("sketch", False)),
-        "mode": "streaming" if _pick_streaming_mode(data) else "batch",
-        "source_text": source_text or "",
-        "full_source_text": full_text if full_text else "",
-        "style": style,
-        "captions": data.get("captions"),
-        # Feature E: token-economy quality dial (fast / balanced / rich).
-        # Fast mode switches the scene planner to the smaller 20b model and
-        # cuts the per-scene element budget; the director always stays on
-        # the strong 120b model.
-        "quality_mode": str(data.get("quality_mode") or "balanced").strip().lower(),
-        "user_id": user_id,
-        "source_document_id": source_document_id,
-    }
     reservation = supabase_store.create_job(user_id, job_id, payload)
     if not reservation.get("allowed", False):
-        supabase_store.delete_source_document(user_id, source_document_id)
+        if discard_document_on_rejection:
+            supabase_store.delete_source_document(user_id, payload.get("source_document_id"))
         status = 503 if reservation.get("error") else 429
         reason = reservation.get("reason")
         message = reservation.get("error") or {
@@ -2085,28 +2337,34 @@ def create_video():
             "quota": reservation,
         }), status
 
+    if not supabase_store.enabled:
+        # Local mode has no durable row; keep the request so Retry can reuse it.
+        with _jobs_lock:
+            _jobs.setdefault(job_id, {})["request_payload"] = dict(payload)
     _set_job(
         job_id,
         status="queued",
         stage="queued",
         progress=0,
         detail="Queued",
-        prompt=prompt,
-        audience=str(data.get("audience", "general learner")).strip().lower(),
-        style=style,
+        prompt=payload["prompt"],
+        audience=str(payload["audience"]).strip().lower(),
+        style=payload["style"],
         created_at=_utc_now_iso(),
         scenes=[],
-        target_duration_seconds=duration_seconds,
+        target_duration_seconds=payload["duration_seconds"],
         user_id=user_id,
     )
+    accepted: Dict[str, Any] = {
+        "job_id": job_id,
+        "status_url": f"/api/jobs/{job_id}",
+        "mode": payload["mode"],
+    }
+    if retry_of:
+        accepted["retry_of"] = retry_of
 
     if JOB_EXECUTION_MODE == "queue":
-        return jsonify({
-            "job_id": job_id,
-            "status_url": f"/api/jobs/{job_id}",
-            "mode": payload["mode"],
-            "queued": True,
-        }), 202
+        return jsonify({**accepted, "queued": True}), 202
 
     # Inline mode renders in this process, but the durable row was created as
     # "queued" like every other job. Claim it atomically first; if a queue
@@ -2117,23 +2375,50 @@ def create_video():
         app.logger.error("Inline job claim failed for %s: %s", job_id, type(exc).__name__)
         owned = False
     if not owned:
-        return jsonify({
-            "job_id": job_id,
-            "status_url": f"/api/jobs/{job_id}",
-            "mode": payload["mode"],
-            "queued": True,
-        }), 202
+        return jsonify({**accepted, "queued": True}), 202
 
-    thread = threading.Thread(
-        target=run_owned_job, args=(job_id, payload, INLINE_WORKER_ID), daemon=True
-    )
+    thread = threading.Thread(target=_run_inline_job, args=(job_id, payload), daemon=True)
     thread.start()
-    response = {"job_id": job_id, "status_url": f"/api/jobs/{job_id}", "mode": payload["mode"]}
     if payload["mode"] == "streaming" and ENABLE_STREAMING:
-        response.update({"mode": "streaming", "stream_url": f"/stream/{job_id}"})
+        accepted.update({"mode": "streaming", "stream_url": f"/stream/{job_id}"})
     else:
-        response["mode"] = "batch"
-    return jsonify(response), 202
+        accepted["mode"] = "batch"
+    return jsonify(accepted), 202
+
+
+def _run_inline_job(job_id: str, payload: Dict[str, Any]) -> None:
+    """Inline-mode counterpart of the worker's claimed-job runner.
+
+    A job that reuses a stored document carries only its id; the text is
+    restored here with the worker's own hydration, never in the request.
+    """
+    downloaded_path: Optional[Path] = None
+    with _job_lease(job_id, INLINE_WORKER_ID):
+        try:
+            if payload.get("source_document_id") and not payload.get("full_source_text"):
+                from worker import _hydrate_payload
+
+                record = supabase_store.job_record(payload.get("user_id"), job_id)
+                if not record:
+                    raise RuntimeError("The job could not be loaded")
+                hydrated, downloaded_path = _hydrate_payload(record)
+                payload = {
+                    **payload,
+                    "source_text": hydrated["source_text"],
+                    "full_source_text": hydrated["full_source_text"],
+                }
+            run_owned_job(job_id, payload, INLINE_WORKER_ID)
+        except Exception as exc:  # noqa: BLE001 - recorded on the job
+            _set_job(
+                job_id,
+                status="failed",
+                stage="failed",
+                detail="Video generation failed",
+                error=str(exc),
+            )
+        finally:
+            if downloaded_path:
+                downloaded_path.unlink(missing_ok=True)
 
 
 INLINE_WORKER_ID = f"inline-{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -2825,7 +3110,9 @@ def generate_single_svg():
     if auth_error:
         return jsonify({"error": auth_error}), _auth_error_status(auth_error)
     try:
-        data = request.get_json(silent=True) or {}
+        data, invalid = _json_object()
+        if invalid:
+            return invalid
         text = str(data.get("text", "")).strip()
         sketch = bool(data.get("sketch", False))
         if not text:

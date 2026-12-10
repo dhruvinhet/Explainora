@@ -47,12 +47,12 @@ export function Account() {
     setDeletionError('')
     setDeleting(true)
     try {
-      await deleteAccount(
+      const result = await deleteAccount(
         String(data.get('deletePassword') || ''),
         String(data.get('deleteConfirmation') || ''),
       )
       await clearDeletedAuthUser()
-      navigate('/auth?account=deleted', { replace: true })
+      navigate(`/auth?account=${result.pending ? 'deletion-pending' : 'deleted'}`, { replace: true })
     } catch (reason) {
       setDeletionError(reason instanceof Error ? reason.message : 'Account deletion could not be completed.')
       setDeleting(false)

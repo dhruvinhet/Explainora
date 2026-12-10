@@ -25,6 +25,7 @@ from app import (
     DOC_UPLOAD_DIR,
     _extract_document_text,
     _job_lease,
+    _remove_local_account_jobs,
     _set_job,
     run_owned_job,
 )
@@ -40,6 +41,9 @@ HEARTBEAT_SECONDS = max(10, int(os.environ.get("WORKER_HEARTBEAT_SECONDS", "30")
 # "running" forever after its worker dies.
 STALE_AFTER_SECONDS = max(60, int(os.environ.get("WORKER_STALE_AFTER_SECONDS", "90")))
 RECOVER_EVERY_SECONDS = max(10, int(os.environ.get("WORKER_RECOVER_EVERY_SECONDS", "30")))
+# Upload copies are request-scoped and deleted as soon as they are parsed; a
+# copy older than this was orphaned by a crashed process and is removed.
+STALE_UPLOAD_SECONDS = max(600, int(os.environ.get("WORKER_STALE_UPLOAD_SECONDS", "3600")))
 WORKER_ID = os.environ.get(
     "WORKER_ID", f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 )
@@ -165,6 +169,39 @@ def _run_claimed_job(job: dict, job_id: str) -> None:
         _touch_health("idle")
 
 
+def _remove_orphaned_uploads(now: float | None = None) -> int:
+    cutoff = (time.time() if now is None else now) - STALE_UPLOAD_SECONDS
+    removed = 0
+    for path in DOC_UPLOAD_DIR.glob("*"):
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _maintenance_sweep() -> None:
+    """Periodic recovery: stale jobs, interrupted account deletions, orphaned uploads."""
+    try:
+        recovered = supabase_store.recover_stale_jobs(STALE_AFTER_SECONDS)
+        if recovered:
+            LOGGER.warning("stale_jobs_recovered", extra={"count": recovered})
+    except Exception:  # noqa: BLE001 - retried on the next sweep
+        pass
+    try:
+        removed_job_ids = supabase_store.resume_pending_account_deletions()
+        if removed_job_ids:
+            _remove_local_account_jobs(removed_job_ids)
+    except Exception:  # noqa: BLE001 - retried on the next sweep
+        LOGGER.warning("account_deletion_resume_failed")
+    try:
+        _remove_orphaned_uploads()
+    except Exception:  # noqa: BLE001 - retried on the next sweep
+        pass
+
+
 def main() -> None:
     if not supabase_store.enabled:
         raise SystemExit("The durable worker requires Supabase server credentials")
@@ -179,12 +216,7 @@ def main() -> None:
     while not _stop.is_set():
         if time.monotonic() - last_recovery >= RECOVER_EVERY_SECONDS:
             last_recovery = time.monotonic()
-            try:
-                recovered = supabase_store.recover_stale_jobs(STALE_AFTER_SECONDS)
-                if recovered:
-                    LOGGER.warning("stale_jobs_recovered", extra={"count": recovered})
-            except Exception:  # noqa: BLE001 - retried on the next sweep
-                pass
+            _maintenance_sweep()
         try:
             _touch_health("idle")
             worked = run_once()

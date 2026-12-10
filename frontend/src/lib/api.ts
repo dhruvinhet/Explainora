@@ -235,6 +235,14 @@ export async function getJob(id: string): Promise<Job> {
   return normalizeJob(raw, id)
 }
 
+/** Re-run a failed or canceled job from the request stored with that job. */
+export async function retryGeneration(id: string): Promise<{ id: string }> {
+  const result = await apiRequest<{ job_id: string }>(`/jobs/${encodeURIComponent(id)}/retry`, {
+    method: 'POST',
+  })
+  return { id: result.job_id }
+}
+
 export function cancelGeneration(id: string) {
   return apiRequest<{ job_id: string; status: 'canceled' }>(
     `/jobs/${encodeURIComponent(id)}`,
@@ -327,7 +335,7 @@ export function changeAccountPassword(
 }
 
 export function deleteAccount(currentPassword: string, confirmation: string) {
-  return apiRequest<{ deleted: boolean }>('/account', {
+  return apiRequest<{ deleted: boolean; pending?: boolean; message?: string }>('/account', {
     method: 'DELETE',
     body: JSON.stringify({ current_password: currentPassword, confirmation }),
   })

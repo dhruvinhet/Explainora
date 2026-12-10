@@ -154,12 +154,6 @@ export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
       const { id } = await startGeneration(input)
       sessionStorage.setItem('simi_last_job_id', id)
       trackJob(id)
-      sessionStorage.setItem('simi_generation_input', JSON.stringify({
-        prompt: cleanPrompt,
-        audience,
-        style: visualStyle,
-        durationSec: duration * 60,
-      }))
       navigate(`/app/create?job=${encodeURIComponent(id)}`)
     } catch (generationError) {
       setError(generationError instanceof Error ? generationError.message : 'Could not start generation.')
