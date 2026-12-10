@@ -1,0 +1,11 @@
+rater_id,question,clarity_A,clarity_B,correctness_A,correctness_B,recall_correct,preference(A/B/none),unclear_A,unclear_B
+,1,,,,,,,,
+,2,,,,,,,,
+,3,,,,,,,,
+,4,,,,,,,,
+,5,,,,,,,,
+,6,,,,,,,,
+,7,,,,,,,,
+,8,,,,,,,,
+,9,,,,,,,,
+,10,,,,,,,,
