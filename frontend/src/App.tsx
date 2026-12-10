@@ -111,11 +111,13 @@ function AppRoutes() {
 }
 
 function App() {
+  const user = useAuthUser()
   return (
     <>
       <PlanThemeSync />
       <ProductionProvider><AppRoutes /></ProductionProvider>
-      <ChatWidget />
+      {/* A new identity (sign-in, sign-out, account switch) gets a fresh chat. */}
+      <ChatWidget key={user?.id ?? user?.email ?? 'signed-out'} />
     </>
   )
 }

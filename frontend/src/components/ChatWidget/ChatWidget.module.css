@@ -3,6 +3,9 @@
   --dock-offset: 0px;
   --launcher-size: 46px;
   --launcher-shift: 10px;
+  /* Room for the sticky site header (72px plus its shadow), so the open
+     panel never covers the navigation or the mobile menu button. */
+  --top-clearance: 80px;
   position: fixed;
   z-index: 90;
   right: calc(var(--inset) + env(safe-area-inset-right));
@@ -48,7 +51,7 @@
   flex-direction: column;
   width: min(370px, calc(100vw - 2 * var(--inset) - env(safe-area-inset-right) - env(safe-area-inset-left)));
   height: 480px;
-  max-height: calc(100dvh - var(--launcher-size) - var(--dock-offset) - 2 * var(--inset) - var(--panel-gap) - env(safe-area-inset-bottom));
+  max-height: calc(100dvh - var(--top-clearance) - var(--launcher-size) - var(--dock-offset) - var(--inset) - var(--panel-gap) - env(safe-area-inset-bottom));
   border: 2px solid var(--text);
   background: var(--surface);
   box-shadow: var(--brutal-shadow-sm), var(--shadow-lg);
@@ -85,7 +88,22 @@
   border-bottom: 2px solid var(--text);
 }
 
-.header h2 { font-size: 16px; }
+.header h2 { flex: 1; min-width: 0; font-size: 16px; }
+
+.close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 2px solid var(--text);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.close:hover { background: var(--accent-soft); }
+
+.close > svg { width: 18px; height: 18px; }
 
 .mark {
   --book-mascot-width: 42px;

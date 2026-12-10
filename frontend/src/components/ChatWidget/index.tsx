@@ -95,14 +95,23 @@ function ChatAnswer({ answer, currentPlan, quota, question, pending, onAsk, onNa
   )
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/**
+ * Mounted once per signed-in identity (App keys it by user), so a
+ * conversation never survives sign-out or a switch to another account.
+ */
 export function ChatWidget() {
   const { pathname } = useLocation()
   const user = useAuthUser()
   const quickQuestions = ['Help me make a video', user ? 'What is my plan?' : 'How do I sign up?', 'Which plan should I choose?']
-  const [open, setOpen] = useState(false)
+  // The panel belongs to the page it was opened on, so navigating closes it.
+  const [openedOn, setOpenedOn] = useState<string | null>(null)
+  const open = openedOn === pathname
   const [draft, setDraft] = useState('')
   const [messages, setMessages] = useState<Message[]>([])
   const [pending, setPending] = useState(false)
+  const widgetRef = useRef<HTMLElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const launcherRef = useRef<HTMLButtonElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
@@ -120,15 +129,44 @@ export function ChatWidget() {
     if (open && log) log.scrollTop = log.scrollHeight
   }, [messages, open, pending])
 
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      setOpenedOn(null)
+      launcherRef.current?.focus({ preventScroll: true })
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (!widgetRef.current?.contains(event.target as Node)) setOpenedOn(null)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [open])
+
   function closeChat() {
-    setOpen(false)
+    setOpenedOn(null)
     launcherRef.current?.focus({ preventScroll: true })
   }
 
-  function handleEscape(event: KeyboardEvent) {
-    if (open && event.key === 'Escape') {
-      event.stopPropagation()
-      closeChat()
+  // Keep Tab and Shift+Tab inside the open panel; the in-panel close button
+  // and Escape are the ways out.
+  function trapFocus(event: KeyboardEvent<HTMLElement>) {
+    if (event.key !== 'Tab' || !panelRef.current) return
+    const focusable = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE))
+    if (focusable.length === 0) return
+    const first = focusable[0]
+    const last = focusable[focusable.length - 1]
+    const active = document.activeElement
+    if (event.shiftKey && (active === first || active === panelRef.current)) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault()
+      first.focus()
     }
   }
 
@@ -168,11 +206,12 @@ export function ChatWidget() {
   }
 
   return (
-    <aside aria-label="Explainora support" className={`${styles.widget} ${pathname === '/' ? styles.aboveDock : ''}`} onKeyDown={handleEscape}>
-      <section aria-hidden={!open} aria-labelledby="support-chat-title" className={`${styles.panel} ${open ? styles.panelOpen : ''}`} id="support-chat" ref={panelRef} role="dialog" tabIndex={-1}>
+    <aside aria-label="Explainora support" className={`${styles.widget} ${pathname === '/' ? styles.aboveDock : ''}`} ref={widgetRef}>
+      <section aria-hidden={!open} aria-labelledby="support-chat-title" aria-modal={open} className={`${styles.panel} ${open ? styles.panelOpen : ''}`} id="support-chat" onKeyDown={trapFocus} ref={panelRef} role="dialog" tabIndex={-1}>
         <header className={styles.header}>
           <span className={styles.mark}><BookMascot /></span>
           <h2 id="support-chat-title">{botName} is here to help</h2>
+          <button aria-label="Close help chat" className={styles.close} onClick={closeChat} type="button"><CloseIcon /></button>
         </header>
         <div aria-label="Chat messages" className={styles.log} ref={logRef} role="log" tabIndex={0}>
           <p className={styles.assistantMessage}>Hi, I’m {botName}. What can I help you with?</p>
@@ -203,7 +242,7 @@ export function ChatWidget() {
           <p id="support-chat-note">Keep passwords and payment details out of chat.</p>
         </form>
       </section>
-      <button aria-controls="support-chat" aria-expanded={open} aria-label={open ? 'Close help chat' : 'Open help chat'} className={styles.launcher} onClick={open ? closeChat : () => setOpen(true)} ref={launcherRef} type="button">
+      <button aria-controls="support-chat" aria-expanded={open} aria-label={open ? 'Close help chat' : 'Open help chat'} className={styles.launcher} onClick={open ? closeChat : () => setOpenedOn(pathname)} ref={launcherRef} type="button">
         {open ? <CloseIcon /> : <BookMascot />}
       </button>
     </aside>
