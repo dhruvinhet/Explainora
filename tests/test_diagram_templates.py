@@ -127,3 +127,12 @@ def test_keyterm_with_formula_and_symbols_draws_every_symbol():
     assert dt.spoken_labels("keyterm", data) == ["Compound interest", "principal", "rate"]
     svg = diagram.frame({e.id: 1.0 for e in diagram.elements}, "formula")
     assert "principal" in svg and "rate" in svg
+
+
+def test_a_diagram_that_cannot_be_laid_out_is_a_visual_error(monkeypatch):
+    def broken(data, diagram, box):
+        raise ZeroDivisionError("layout")
+
+    monkeypatch.setitem(dt._BUILDERS, "process", broken)
+    with pytest.raises(dt.VisualError, match="cannot be drawn"):
+        dt.validate_visual("process", SAMPLES["process"])

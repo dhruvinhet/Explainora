@@ -123,6 +123,20 @@ def _number(value: Any, where: str) -> float:
 
 
 def validate_visual(template: str, data: Any) -> Dict[str, Any]:
+    """Normalized template data that is known to draw (with and without
+    captions), or ``VisualError`` describing what is wrong."""
+    normalized = _normalize_visual(template, data)
+    for captions in (False, True):
+        try:
+            build_diagram(template, normalized, "", THEMES["clean"], captions=captions)
+        except VisualError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any layout failure means "cannot be drawn"
+            raise VisualError(f"{template} diagram cannot be drawn: {type(exc).__name__}: {exc}") from exc
+    return normalized
+
+
+def _normalize_visual(template: str, data: Any) -> Dict[str, Any]:
     """Normalized template data, or ``VisualError`` describing what is wrong."""
     if template not in TEMPLATES:
         raise VisualError(f"unknown template {template!r}; use one of {', '.join(TEMPLATES)}")
