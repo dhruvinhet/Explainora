@@ -157,3 +157,30 @@ def test_cards_carry_their_colour_and_icon():
     svg = diagram.frame({e.id: 1.0 for e in diagram.elements}, None)
     assert 'url(#dots)' in svg and dt.THEMES["clean"]["palette"][0] in svg
     assert 'stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6' in svg  # the "rise" icon
+
+
+def test_hung_scene_encode_is_killed_and_retried_once(tmp_path, monkeypatch):
+    import subprocess
+
+    import scene_renderer as sr
+
+    output = tmp_path / "segment.mp4"
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(kwargs["timeout"])
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        output.write_bytes(b"mp4")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(sr.subprocess, "run", fake_run)
+    assert sr._encode(["ffmpeg"], output, sr.encode_timeout(10)) == 2
+    assert calls == [sr.encode_timeout(10)] * 2
+    assert sr.encode_timeout(10) < sr.encode_timeout(30) < 300
+
+    calls.clear()
+    monkeypatch.setattr(sr.subprocess, "run", lambda cmd, **kw: (calls.append(1), subprocess.CompletedProcess(cmd, 1, "", "boom"))[1])
+    with pytest.raises(sr.SceneRenderError, match="after 2 attempts"):
+        sr._encode(["ffmpeg"], tmp_path / "other.mp4", 5)
+    assert len(calls) == 2

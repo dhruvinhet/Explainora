@@ -18,7 +18,9 @@ stream-copied together by ``IncrementalVideoAssembler``.
 from __future__ import annotations
 
 import json
+import logging
 import math
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -32,6 +34,13 @@ from word_timing import find_phrase
 SCENE_TAIL_SECONDS = 0.6      # hold the finished diagram briefly after speech
 CAPTION_MAX_WORDS = 9         # words per caption line
 CAPTION_MAX_SECONDS = 4.0     # never keep one caption line up longer than this
+# A scene encode normally takes a few seconds. One that runs far past this is
+# hung (a stuck ffmpeg, a starved CPU) and is killed and tried once more, so a
+# single bad encode cannot stall a whole video for minutes.
+ENCODE_TIMEOUT_BASE_SECONDS = max(10.0, float(os.environ.get("SCENE_ENCODE_TIMEOUT_SECONDS", "45")))
+ENCODE_TIMEOUT_PER_SECOND = 2.0
+ENCODE_ATTEMPTS = 2
+LOGGER = logging.getLogger(__name__)
 
 
 class SceneRenderError(RuntimeError):
@@ -189,6 +198,31 @@ def _rasterize(svg: str, path: Path) -> None:
                      output_width=VIDEO_WIDTH, output_height=VIDEO_HEIGHT)
 
 
+def encode_timeout(duration: float) -> float:
+    """Seconds one scene encode may take before it counts as hung."""
+    return round(ENCODE_TIMEOUT_BASE_SECONDS + ENCODE_TIMEOUT_PER_SECOND * max(0.0, duration), 1)
+
+
+def _encode(cmd: List[str], output: Path, timeout: float) -> int:
+    """Run the encode, killing and retrying it once if it fails or hangs.
+
+    Returns the number of attempts used; raises SceneRenderError when every
+    attempt failed."""
+    problem = ""
+    for attempt in range(1, ENCODE_ATTEMPTS + 1):
+        output.unlink(missing_ok=True)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            problem = f"Scene encode took longer than {timeout:.0f}s"
+        else:
+            if result.returncode == 0 and output.is_file():
+                return attempt
+            problem = f"Scene encode failed: {result.stderr.strip()[-400:]}"
+        LOGGER.warning("scene_encode_retry", extra={"attempt": attempt, "problem": problem[:200]})
+    raise SceneRenderError(problem + f" (after {ENCODE_ATTEMPTS} attempts)")
+
+
 def render_scene(
     *,
     template: str,
@@ -249,9 +283,7 @@ def render_scene(
         "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "1",
         str(output),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    if result.returncode != 0 or not output.is_file():
-        raise SceneRenderError(f"Scene encode failed: {result.stderr.strip()[-400:]}")
+    attempts = _encode(cmd, output, encode_timeout(duration))
     shutil.rmtree(frames_dir, ignore_errors=True)
     element_times = {
         element.id: round(schedule["starts"][element.id], 3) for element in diagram.elements
@@ -260,6 +292,7 @@ def render_scene(
         "duration_seconds": round(audio_duration_seconds(output), 3),
         "speech_seconds": round(speech, 3),
         "frames_drawn": len(rendered),
+        "encode_attempts": attempts,
         "cues_total": len(schedule["required"]),
         "cues_said": len([i for i in schedule["required"] if i in schedule["cue_word"]]),
         "cues_missed": [e.cue for e in diagram.elements if e.id in schedule["missed"] and e.cue],
