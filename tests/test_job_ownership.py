@@ -127,6 +127,7 @@ def test_password_reset_request_works_in_inline_mode(monkeypatch):
     monkeypatch.setattr(store, "enabled", True)
     monkeypatch.setattr(app_module, "JOB_EXECUTION_MODE", "inline")
     monkeypatch.setattr(store, "consume_rate_limit", lambda *a, **k: {"allowed": True})
+    monkeypatch.setattr(store, "send_password_recovery", lambda *a, **k: None)
     events = []
     monkeypatch.setattr(app_module, "_audit_account_event", lambda *a: events.append(a))
     response = app_module.app.test_client().post(

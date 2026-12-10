@@ -1,11 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { BrandLink } from '../../components/BrandLink'
-import { auditPasswordResetRequest, recordPasswordResetComplete } from '../../lib/api'
+import { ApiError, recordPasswordResetComplete, requestPasswordRecovery } from '../../lib/api'
 import {
   clearAuthUser,
   completePasswordRecovery,
-  requestPasswordReset,
   usePasswordRecoveryReady,
 } from '../../lib/auth'
 import styles from './Auth.module.css'
@@ -24,19 +23,23 @@ function RecoveryShell({ children }: { children: React.ReactNode }) {
 export function ForgotPassword() {
   const [submitting, setSubmitting] = useState(false)
   const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const email = String(new FormData(event.currentTarget).get('email') || '').trim()
+    const form = event.currentTarget
     setSubmitting(true)
     setMessage('')
+    setError('')
     try {
-      await auditPasswordResetRequest(email)
-      await requestPasswordReset(email)
+      await requestPasswordRecovery(email)
       setMessage('If an account exists for that email, a secure recovery link is on its way.')
-      event.currentTarget.reset()
-    } catch {
-      setMessage('If an account exists for that email, a secure recovery link is on its way.')
+      form.reset()
+    } catch (requestError) {
+      setError(requestError instanceof ApiError && requestError.status === 400
+        ? 'Enter a valid email address.'
+        : 'We couldn’t send the request just now. Please try again in a moment.')
     } finally {
       setSubmitting(false)
     }
@@ -47,6 +50,7 @@ export function ForgotPassword() {
     <form className={styles.form} onSubmit={submit}>
       <label><span>Email address</span><input autoComplete="email" name="email" required type="email" /></label>
       {message && <p className={styles.success} role="status">{message}</p>}
+      {error && <p className={styles.error} role="alert">{error}</p>}
       <button className={styles.submit} disabled={submitting} type="submit"><span>{submitting ? 'SENDING…' : 'SEND RECOVERY LINK'}</span><b>→</b></button>
     </form>
   </section></RecoveryShell>

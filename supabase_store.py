@@ -892,6 +892,12 @@ class SupabaseStore:
             lambda: self.client.table("source_documents").delete().eq("id", document_id).eq("user_id", user_id).execute(),  # type: ignore[union-attr]
         )
 
+    def send_password_recovery(self, email: str, redirect_to: str) -> None:
+        """Ask Supabase Auth to email a recovery link (no-op for unknown emails)."""
+        if not self.client:
+            raise RuntimeError("Supabase is not configured")
+        self.client.auth.reset_password_for_email(email, {"redirect_to": redirect_to})
+
     def consume_rate_limit(self, bucket_key: str, limit: int, window_seconds: int) -> Dict[str, Any]:
         if not self.enabled:
             return {"allowed": True, "local_mode": True}

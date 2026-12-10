@@ -598,27 +598,50 @@ def _validated_video_request(data: Dict[str, Any]) -> Tuple[Dict[str, Any], Opti
     }, None
 
 
+def _recovery_redirect_url() -> str:
+    """Recovery links return to the requesting site only when it is allow-listed."""
+    origin = (request.headers.get("Origin") or "").rstrip("/")
+    allowed = [value.rstrip("/") for value in _configured_origins]
+    base = origin if origin in allowed else (allowed[0] if allowed else request.host_url.rstrip("/"))
+    return f"{base}/auth/recovery"
+
+
 @app.route("/api/account/password-reset-request", methods=["POST"])
 def account_password_reset_request():
-    """Audit and rate-limit a recovery request without revealing account existence."""
+    """Rate-limit, audit and send a recovery email without revealing account existence.
+
+    The server is the only sender: the email goes out through Supabase Auth
+    only after this limiter allows it, so the limit is enforced here rather
+    than depending on the browser or Supabase's separate throttling.
+    """
     data, invalid = _json_object()
     if invalid:
         return invalid
     email = str(data.get("email") or "").strip().lower()
     if not email or len(email) > 320 or "@" not in email:
-        return jsonify({"error": "Enter a valid email address"}), 400
-    subject_hash = _account_subject_hash(email)
+        return jsonify({"error": "Enter a valid email address", "code": "invalid_request", "field": "email"}), 400
     if supabase_store.enabled:
         try:
             rate = supabase_store.consume_rate_limit(
-                f"password-reset:{subject_hash}",
+                f"password-reset:{_account_subject_hash(email)}",
                 PASSWORD_RESET_RATE_LIMIT,
                 PASSWORD_RESET_RATE_WINDOW_SECONDS,
             )
-            outcome = "requested" if rate.get("allowed") else "blocked"
-            _audit_account_event(email, "password_reset", outcome)
-        except Exception:
+        except Exception as exc:
+            # Fail closed: without a working limiter no email is sent.
+            app.logger.warning("Password reset limiter unavailable: %s", type(exc).__name__)
+            rate = None
+        if rate is None:
             _audit_account_event(email, "password_reset", "failed")
+        elif not rate.get("allowed"):
+            _audit_account_event(email, "password_reset", "blocked")
+        else:
+            try:
+                supabase_store.send_password_recovery(email, _recovery_redirect_url())
+                _audit_account_event(email, "password_reset", "requested")
+            except Exception as exc:
+                app.logger.warning("Password recovery email failed: %s", type(exc).__name__)
+                _audit_account_event(email, "password_reset", "failed")
     return jsonify({"accepted": True}), 202
 
 

@@ -176,14 +176,6 @@ export async function clearAuthUser() {
   }
 }
 
-export async function requestPasswordReset(email: string) {
-  if (!supabase) throw new Error('Password recovery requires configured account services.')
-  const { error } = await supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: `${window.location.origin}/auth/recovery`,
-  })
-  if (error) throw error
-}
-
 export async function completePasswordRecovery(password: string) {
   if (!supabase || !recoveryReady) throw new Error('This recovery link is invalid or has expired.')
   const { error } = await supabase.auth.updateUser({ password })

@@ -411,12 +411,18 @@ export function startBillingCheckout(plan: PaidPlan) {
   })
 }
 
-export async function auditPasswordResetRequest(email: string) {
-  await fetch(apiPath('/account/password-reset-request'), {
+/**
+ * The server rate-limits the request and, when allowed, has Supabase send
+ * the recovery email. The browser never asks Supabase directly, so the
+ * limiter controls delivery. The reply is the same whether or not the
+ * account exists.
+ */
+export function requestPasswordRecovery(email: string) {
+  return apiRequest<{ accepted: boolean }>('/account/password-reset-request', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    allowAnonymous: true,
     body: JSON.stringify({ email }),
-  }).catch(() => undefined)
+  })
 }
 
 export function recordPasswordResetComplete() {
