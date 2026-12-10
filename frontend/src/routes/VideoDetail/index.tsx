@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, getVideo, listVideos } from '../../lib/api'
 import type { VideoDetail as VideoDetailData, VideoSummary } from '../../lib/types'
-import { hasMeasuredTimeline, narrationCaptions } from '../../lib/captions'
+import { hasMeasuredTimeline, narrationCaptions, wordCaptions } from '../../lib/captions'
 import { copyVideoLink, downloadVideo, videoDraftRoute } from '../../lib/videoActions'
 import { AiLoader } from '../../components/AiLoader/AiLoader'
 import { Button, ButtonLink } from '../../components/Button/Button'
+import { FeedbackWidget, SceneTools, Takeaways, Transcript, WrittenAnswer } from './Interactive'
 import styles from './VideoDetail.module.css'
 
 type FillStyle = CSSProperties & { '--f': number }
@@ -100,7 +101,10 @@ export function VideoDetail() {
 
   const captionsUrl = useMemo(() => {
     if (!video || video.captionsBurnedIn) return ''
-    const vtt = narrationCaptions(video.scenes)
+    // Answer-first videos carry the narrator's word timings: captions follow
+    // the voice word for word, with the same line breaks as burnt-in captions.
+    const timedWords = video.transcript?.some((scene) => scene.lines?.length)
+    const vtt = timedWords ? wordCaptions(video.transcript ?? []) : narrationCaptions(video.scenes)
     return vtt ? URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' })) : ''
   }, [video])
   useEffect(() => () => { if (captionsUrl) URL.revokeObjectURL(captionsUrl) }, [captionsUrl])
@@ -206,6 +210,29 @@ export function VideoDetail() {
     videoRef.current.currentTime = start
     setTime(start)
   }
+
+  const seekTo = (seconds: number) => {
+    const player = videoRef.current
+    if (!player) return
+    player.currentTime = seconds
+    setTime(seconds)
+    if (player.paused) void player.play().catch(() => undefined)
+  }
+
+  // After "Explain this part simpler" the video is rebuilt: load the new
+  // version and continue from the start of the scene that changed.
+  const reloadAfterRedo = useCallback((sceneIndex: number) => {
+    getVideo(id)
+      .then((fresh) => {
+        resumeRef.current = { time: fresh.scenes[sceneIndex]?.startSec ?? 0, play: false }
+        refreshedRef.current = false
+        setMediaReady(false)
+        setVideo(fresh)
+        setPlaying(false)
+        setMediaAttempt((attempt) => attempt + 1)
+      })
+      .catch(() => setActionError('The updated video could not be loaded. Refresh the page to see it.'))
+  }, [id])
 
   const changeRate = (value: number) => {
     setRate(value)
@@ -366,6 +393,17 @@ export function VideoDetail() {
           </div>
         )}
 
+        {video.interactive && (
+          <SceneTools
+            limit={video.sceneRedo?.limit ?? 3}
+            onRedone={reloadAfterRedo}
+            sceneIndex={scenes[scene]?.index ?? scene}
+            sceneTitle={scenes[scene]?.title ?? ''}
+            used={video.sceneRedosUsed ?? 0}
+            videoId={video.id}
+          />
+        )}
+
         <div className={styles['vd-actions']}>
           <Button className={styles['btn-ghost']} onClick={() => void openDraft()} variant="ghost">↺ Edit &amp; regenerate</Button>
           <Button className={styles['btn-ghost']} onClick={() => void openDraft()} variant="ghost">⧉ Duplicate</Button>
@@ -375,6 +413,15 @@ export function VideoDetail() {
           </div>
         </div>
         {actionError && <p className={styles['export-error']} role="alert">{actionError}</p>}
+
+        {video.interactive && (
+          <>
+            <Takeaways items={video.takeaways ?? []} />
+            <WrittenAnswer markdown={video.answer?.markdown} />
+            <Transcript onSeek={seekTo} time={time} transcript={video.transcript ?? []} />
+            <FeedbackWidget initial={video.feedback} videoId={video.id} />
+          </>
+        )}
 
         <div className={styles['scenes-section']}>
           <div className={styles['sec-head']}><h2>Scenes</h2><p className="mono">{video.scenes.length} chapters</p></div>

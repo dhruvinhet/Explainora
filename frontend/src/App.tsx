@@ -8,6 +8,7 @@ import { useAuthReady, useAuthUser } from './lib/auth'
 import { Auth } from './routes/Auth'
 import { ForgotPassword, ResetPassword } from './routes/Auth/PasswordRecovery'
 import { Account } from './routes/Account'
+import { AdminFeedback } from './routes/Admin'
 import { Checkout } from './routes/Checkout'
 import { Home } from './routes/Home'
 import { Landing } from './routes/Landing'
@@ -101,6 +102,7 @@ function AppRoutes() {
         <Route path="create" element={<Production />} />
         <Route path="videos" element={<Library />} />
         <Route path="videos/:id" element={<VideoDetail />} />
+        <Route path="admin/feedback" element={<AdminFeedback />} />
       </Route>
       <Route path="/create" element={<LegacyRedirect to="/app/create" />} />
       <Route path="/videos" element={<LegacyRedirect to="/app/videos" />} />

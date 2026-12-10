@@ -34,6 +34,78 @@ export interface Job {
   scenes: Scene[]
   error?: string
   visualWarnings: VisualWarning[]
+  /** Answer-first pipeline: the written answer, then the script. */
+  script?: JobScript
+  reviewSubmitted?: boolean
+}
+
+export interface AnswerStep {
+  heading: string
+  explanation: string
+}
+
+export interface WrittenAnswer {
+  title?: string
+  direct_answer?: string
+  steps?: AnswerStep[]
+  example?: string
+  analogy?: string
+  misconception?: string
+  key_terms?: { term: string; definition: string }[]
+  takeaways?: string[]
+  markdown?: string
+}
+
+export interface ScriptScene {
+  index: number
+  title: string
+  narration: string
+  template?: string
+}
+
+export interface JobScript {
+  answer: WrittenAnswer
+  storyboard: {
+    title?: string
+    budget?: { scene_words_range?: [number, number] | null }
+    scenes: ScriptScene[]
+  } | null
+  awaitingReview: boolean
+  reviewDeadline?: string | null
+}
+
+export interface ScriptEdits {
+  title?: string
+  scenes?: { index: number; title?: string; narration?: string }[]
+}
+
+export interface TranscriptWord {
+  w: string
+  s: number
+  e: number
+}
+
+export interface TranscriptScene {
+  scene_index: number
+  title: string
+  start_seconds: number
+  duration_seconds?: number
+  words: TranscriptWord[]
+  /** Caption lines as [start, end) word ranges (same as burnt-in captions). */
+  lines?: [number, number][]
+}
+
+export interface VideoFeedback {
+  rating: 1 | -1
+  unclear?: string | null
+}
+
+export interface SceneRedo {
+  id: string
+  scene_index: number
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  detail?: string | null
+  error_message?: string | null
 }
 
 export interface VideoSummary {
@@ -63,6 +135,14 @@ export interface VideoDetail {
   captionsBurnedIn?: boolean | null
   visualWarnings?: VisualWarning[]
   request?: VideoRequest
+  /** Answer-first videos: takeaways, written answer, transcript and scene tools. */
+  interactive?: boolean
+  answer?: { title?: string; directAnswer?: string; markdown?: string }
+  takeaways?: string[]
+  transcript?: TranscriptScene[]
+  sceneRedo?: { limit: number }
+  sceneRedosUsed?: number
+  feedback?: VideoFeedback | null
 }
 
 /** The inputs a video was generated from (used by Edit and Duplicate). */
@@ -90,4 +170,6 @@ export interface GenerationInput {
   sourceFile?: File
   /** Reuse a document already stored with an earlier video. */
   sourceDocumentId?: string
+  /** Pause after the script is written so it can be edited and approved. */
+  review?: boolean
 }

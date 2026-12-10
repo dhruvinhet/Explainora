@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { sendSupportMessage, type AccountQuota, type ChatAction, type ChatReply } from '../../lib/api'
+import { askAboutScene, sendSupportMessage, type AccountQuota, type ChatAction, type ChatReply } from '../../lib/api'
+import { EKO_SCENE_EVENT, type EkoSceneContext } from '../../lib/ekoScene'
 import { isSupabaseConfigured, refreshAuthPlan, useAuthUser } from '../../lib/auth'
 import { PLAN_DETAILS, type PlanName } from '../../lib/plans'
 import { BookMascot } from './BookMascot'
@@ -24,7 +25,7 @@ const actions: Record<ChatAction, { label: string; to: string }> = {
 }
 
 type PlanUsage = { userId: string; plan: PlanName; quota: AccountQuota }
-type Message = { role: 'user'; text: string } | { role: 'assistant'; answer: ChatReply; question: string; usage?: PlanUsage | null }
+type Message = { role: 'user'; text: string } | { role: 'assistant'; answer: ChatReply; question: string; usage?: PlanUsage | null; scene?: boolean }
 
 function CloseIcon() {
   return (
@@ -115,6 +116,26 @@ export function ChatWidget() {
   const panelRef = useRef<HTMLElement>(null)
   const launcherRef = useRef<HTMLButtonElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  // "Ask about this scene" on a video page: questions go to the video tutor
+  // with that scene as context until the chip is cleared.
+  const [sceneContext, setSceneContext] = useState<EkoSceneContext | null>(null)
+
+  useEffect(() => {
+    const onAskScene = (event: Event) => {
+      const detail = (event as CustomEvent<EkoSceneContext>).detail
+      if (!detail?.videoId) return
+      setSceneContext(detail)
+      setOpenedOn(pathname)
+      window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 50)
+    }
+    window.addEventListener(EKO_SCENE_EVENT, onAskScene)
+    return () => window.removeEventListener(EKO_SCENE_EVENT, onAskScene)
+  }, [pathname])
+
+  useEffect(() => {
+    if (sceneContext && !pathname.includes(sceneContext.videoId)) setSceneContext(null)
+  }, [pathname, sceneContext])
 
   useLayoutEffect(() => {
     const panel = panelRef.current
@@ -170,9 +191,28 @@ export function ChatWidget() {
     }
   }
 
+  async function askScene(question: string, context: EkoSceneContext) {
+    setMessages((current) => [...current, { role: 'user', text: question }])
+    setDraft('')
+    setPending(true)
+    try {
+      const { reply } = await askAboutScene(context.videoId, context.sceneIndex, question)
+      setMessages((current) => [...current, { role: 'assistant', answer: { topic: null, reply, actions: [] }, question, scene: true }])
+    } catch (reason) {
+      const reply = reason instanceof Error && reason.message ? reason.message : 'I couldn’t answer that just now. Try again in a moment.'
+      setMessages((current) => [...current, { role: 'assistant', answer: { topic: null, reply, actions: [] }, question, scene: true }])
+    } finally {
+      setPending(false)
+    }
+  }
+
   async function send(text: string, followUpTopic?: string | null) {
     const question = text.trim()
     if (!question || pending) return
+    if (sceneContext) {
+      await askScene(question, sceneContext)
+      return
+    }
     const previous = [...messages].reverse().find((message) => message.role === 'assistant' && message.answer.topic)
     const context = followUpTopic !== undefined ? followUpTopic : previous?.role === 'assistant' ? previous.answer.topic : null
     setMessages((current) => [...current, { role: 'user', text: question }])
@@ -220,6 +260,8 @@ export function ChatWidget() {
           )}
           {messages.map((message, index) => message.role === 'user' ? (
             <p className={styles.userMessage} key={index}><span className={styles.srOnly}>You: </span>{message.text}</p>
+          ) : message.scene ? (
+            <p className={styles.assistantMessage} key={index}><span className={styles.srOnly}>{botName}: </span>{message.answer.reply}</p>
           ) : (
             <ChatAnswer
               answer={message.answer}
@@ -235,8 +277,14 @@ export function ChatWidget() {
           {pending && <p className={styles.status}>Looking that up…</p>}
         </div>
         <form className={styles.composer} onSubmit={handleSubmit}>
+          {sceneContext && (
+            <p className={styles.sceneChip} data-testid="eko-scene-context">
+              <span>About scene {sceneContext.sceneIndex + 1}: {sceneContext.sceneTitle}</span>
+              <button aria-label="Stop asking about this scene" onClick={() => setSceneContext(null)} type="button">×</button>
+            </p>
+          )}
           <div className={styles.inputRow}>
-            <input aria-describedby="support-chat-note" aria-label="Your question" autoComplete="off" maxLength={500} onChange={(event) => setDraft(event.target.value)} placeholder="Ask about Explainora…" value={draft} />
+            <input aria-describedby="support-chat-note" aria-label="Your question" autoComplete="off" maxLength={500} onChange={(event) => setDraft(event.target.value)} placeholder={sceneContext ? 'Ask about this scene…' : 'Ask about Explainora…'} ref={inputRef} value={draft} />
             <button disabled={pending || !draft.trim()} type="submit">Send</button>
           </div>
           <p id="support-chat-note">Keep passwords and payment details out of chat.</p>

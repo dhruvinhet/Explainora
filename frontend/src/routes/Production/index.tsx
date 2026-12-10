@@ -6,6 +6,7 @@ import { useProduction } from '../../hooks/useProduction'
 import { PencilLoader } from '../../components/ui/PencilLoader'
 import { Button } from '../../components/Button/Button'
 import { BufferedScenePlayer } from './BufferedScenePlayer'
+import { ScriptPanel } from './ScriptPanel'
 import styles from './Production.module.css'
 
 type ProgressStyle = CSSProperties & {
@@ -38,6 +39,8 @@ function pipelineStage(stage: string) {
   const normalized = stage.toLowerCase()
   if (normalized === 'queued') return 0
   if (normalized === 'planning') return 1
+  if (normalized === 'review') return 2
+  if (normalized === 'rendering') return 4
   if (normalized.includes('tts') || normalized.includes('narration')) return 2
   if (normalized.includes('visual')) return 3
   if (normalized.includes('stream')) return 5
@@ -188,6 +191,8 @@ export function Production() {
               {job && <Button className={styles['btn-ghost']} disabled={retrying} onClick={() => void handleRetry()} variant="ghost">{retrying ? 'Retrying…' : 'Retry generation'}</Button>}
             </div>
           )}
+
+          {!failed && job?.script && job.status !== 'done' && <ScriptPanel jobId={job.id} reviewSubmitted={job.reviewSubmitted} script={job.script} />}
 
           {!failed && (
             <div className={styles['prod-body']}>

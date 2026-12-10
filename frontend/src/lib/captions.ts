@@ -1,4 +1,4 @@
-import type { Scene } from './types'
+import type { Scene, TranscriptScene } from './types'
 
 function timestamp(seconds: number) {
   const clamped = Math.max(0, seconds)
@@ -40,6 +40,26 @@ export function narrationCaptions(scenes: Scene[]) {
       const end = Math.min(start + duration, cursor + length)
       if (end - cursor >= 0.2) cues.push(`${timestamp(cursor)} --> ${timestamp(end)}\n${part}`)
       cursor = end
+    }
+  }
+  return cues.length ? `WEBVTT\n\n${cues.join('\n\n')}\n` : ''
+}
+
+/**
+ * WebVTT captions from the narrator's word timings and the caption lines the
+ * renderer uses for burnt-in captions: each cue starts when its first word is
+ * said and ends when its last word ends.
+ */
+export function wordCaptions(transcript: TranscriptScene[]) {
+  const cues: string[] = []
+  for (const scene of transcript) {
+    const words = scene.words ?? []
+    for (const [start, end] of scene.lines ?? []) {
+      const line = words.slice(start, end)
+      if (!line.length || !line.every((word) => Number.isFinite(word.s) && Number.isFinite(word.e))) continue
+      const from = line[0].s
+      const to = Math.max(line[line.length - 1].e, from + 0.2)
+      cues.push(`${timestamp(from)} --> ${timestamp(to)}\n${line.map((word) => word.w).join(' ')}`)
     }
   }
   return cues.length ? `WEBVTT\n\n${cues.join('\n\n')}\n` : ''

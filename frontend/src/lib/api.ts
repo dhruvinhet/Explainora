@@ -2,14 +2,19 @@ import type {
   Audience,
   GenerationInput,
   Job,
+  JobScript,
   JobStatus,
   LibrarySort,
   Scene,
+  SceneRedo,
   SceneStatus,
+  ScriptEdits,
   VideoDetail,
   VideoPage,
   VideoSummary,
+  VideoFeedback,
   VisualWarning,
+  WrittenAnswer,
 } from './types'
 import type { PaidPlan } from './plans'
 import { getAccessToken, isSupabaseConfigured } from './supabase'
@@ -162,6 +167,23 @@ interface RawJob {
   scenes?: RawScene[]
   error?: string
   visual_warnings?: VisualWarning[]
+  script?: {
+    answer?: WrittenAnswer
+    storyboard?: JobScript['storyboard']
+    awaiting_review?: boolean
+    review_deadline?: string | null
+  } | null
+  review_submitted?: boolean
+}
+
+function normalizeScript(raw: RawJob['script']): JobScript | undefined {
+  if (!raw || typeof raw !== 'object' || !raw.answer) return undefined
+  return {
+    answer: raw.answer,
+    storyboard: raw.storyboard && Array.isArray(raw.storyboard.scenes) ? raw.storyboard : null,
+    awaitingReview: Boolean(raw.awaiting_review),
+    reviewDeadline: raw.review_deadline ?? null,
+  }
 }
 
 function normalizeAudience(value?: string): Audience {
@@ -215,6 +237,8 @@ function normalizeJob(raw: RawJob, requestedId: string): Job {
     scenes: (raw.scenes ?? []).map(normalizeScene),
     error: raw.error,
     visualWarnings: Array.isArray(raw.visual_warnings) ? raw.visual_warnings : [],
+    script: normalizeScript(raw.script),
+    reviewSubmitted: Boolean(raw.review_submitted),
   }
 }
 
@@ -233,6 +257,7 @@ export async function startGeneration(input: GenerationInput): Promise<{ id: str
     style: backendStyle(input.style),
     duration_seconds: input.durationSec,
     mode: 'streaming',
+    ...(input.review ? { review: true } : {}),
     ...(input.sourceDocumentId && !input.sourceFile ? { source_document_id: input.sourceDocumentId } : {}),
   }
   const body = input.sourceFile
@@ -449,4 +474,54 @@ export function deleteAccount(currentPassword: string, confirmation: string) {
     method: 'DELETE',
     body: JSON.stringify({ current_password: currentPassword, confirmation }),
   })
+}
+
+/** Approve the script (with optional edits) so rendering starts now. */
+export function approveScript(id: string, edits: ScriptEdits = {}) {
+  return apiRequest<{ approved: boolean }>(`/jobs/${encodeURIComponent(id)}/script`, {
+    method: 'POST',
+    body: JSON.stringify({ edits }),
+  })
+}
+
+/** Re-render one scene of a finished video with a simpler explanation. */
+export function simplifyScene(videoId: string, sceneIndex: number) {
+  return apiRequest<{ redo: SceneRedo; remaining: number }>(
+    `/videos/${encodeURIComponent(videoId)}/scenes/${sceneIndex}/simplify`,
+    { method: 'POST' },
+  )
+}
+
+export function listSceneRedos(videoId: string) {
+  return apiRequest<{ redos: SceneRedo[]; limit: number }>(`/videos/${encodeURIComponent(videoId)}/redos`)
+}
+
+/** Ask Eko about one scene of a video. */
+export function askAboutScene(videoId: string, sceneIndex: number, question: string) {
+  return apiRequest<{ reply: string; scene_index: number }>(`/videos/${encodeURIComponent(videoId)}/ask`, {
+    method: 'POST',
+    body: JSON.stringify({ scene_index: sceneIndex, question }),
+  })
+}
+
+export function sendVideoFeedback(videoId: string, rating: 1 | -1, unclear?: string) {
+  return apiRequest<VideoFeedback>(`/videos/${encodeURIComponent(videoId)}/feedback`, {
+    method: 'POST',
+    body: JSON.stringify({ rating, ...(unclear?.trim() ? { unclear: unclear.trim() } : {}) }),
+  })
+}
+
+export interface AdminFeedbackItem {
+  videoId: string
+  title?: string | null
+  audience?: string | null
+  rating: 1 | -1
+  unclear?: string | null
+  updatedAt?: string | null
+}
+
+export function getAdminFeedback() {
+  return apiRequest<{ summary: { total: number; up: number; down: number; withNotes: number }; items: AdminFeedbackItem[] }>(
+    '/admin/feedback',
+  )
 }

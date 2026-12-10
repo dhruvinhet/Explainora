@@ -74,6 +74,8 @@ export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
   const [sourceFile, setSourceFile] = useState<File | undefined>()
   const [reusedDocument, setReusedDocument] = useState(studioDraft?.sourceDocument)
   const [error, setError] = useState('')
+  // Off by default: the script is approved automatically and rendering starts at once.
+  const [review, setReview] = useState(false)
   const durationOptions = useMemo(() => DURATION_OPTIONS.map((option) => {
     const disabled = option.value > maxDuration
     return {
@@ -151,6 +153,7 @@ export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
         durationSec: duration * 60,
         sourceFile,
         sourceDocumentId: sourceFile ? undefined : reusedDocument?.id,
+        review,
       }
       const { id } = await startGeneration(input)
       sessionStorage.setItem('simi_last_job_id', id)
@@ -306,6 +309,10 @@ export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
             <SegmentedControl ariaLabel="Audience" options={AUDIENCE_OPTIONS} value={audience} onChange={setAudience} />
           </div>
           <StyleSelect value={visualStyle} onChange={setVisualStyle} />
+          <label className={styles.review}>
+            <input checked={review} onChange={(event) => setReview(event.target.checked)} type="checkbox" />
+            <span>Review the script first</span>
+          </label>
           <Button className={styles.gen} disabled={starting} onClick={() => void generate()} ref={generateRef}>
             {starting ? <><span className={styles.spinner} /> Starting…</> : <>Generate video <span className={styles.arrow}>→</span></>}
           </Button>
