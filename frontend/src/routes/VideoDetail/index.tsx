@@ -47,6 +47,9 @@ export function VideoDetail() {
   const [mediaDuration, setMediaDuration] = useState(0)
   const [mediaReady, setMediaReady] = useState(false)
   const [mediaError, setMediaError] = useState('')
+  // Bumped for every reload so the player reloads even when the refreshed
+  // URL is identical to the one that failed.
+  const [mediaAttempt, setMediaAttempt] = useState(0)
   const [selectedScene, setSelectedScene] = useState(0)
   const [displayScene, setDisplayScene] = useState(0)
   const [swapping, setSwapping] = useState(false)
@@ -147,6 +150,8 @@ export function VideoDetail() {
         .then((fresh) => {
           setMediaReady(false)
           setVideo((current) => current ? { ...current, videoUrl: fresh.videoUrl, posterUrl: fresh.posterUrl ?? current.posterUrl } : fresh)
+          setPlaying(false)
+          setMediaAttempt((attempt) => attempt + 1)
         })
         .catch(() => setMediaError('The video could not be loaded.'))
       return
@@ -173,7 +178,11 @@ export function VideoDetail() {
     setMediaReady(false)
     resumeRef.current = { time: videoRef.current?.currentTime ?? time, play: false }
     getVideo(id)
-      .then((fresh) => setVideo((current) => current ? { ...current, videoUrl: fresh.videoUrl } : fresh))
+      .then((fresh) => {
+        setVideo((current) => current ? { ...current, videoUrl: fresh.videoUrl } : fresh)
+        setPlaying(false)
+        setMediaAttempt((attempt) => attempt + 1)
+      })
       .catch((reason: unknown) => setMediaError(reason instanceof Error ? reason.message : 'The video could not be loaded.'))
   }
 
@@ -291,6 +300,7 @@ export function VideoDetail() {
           {!poster && <div className={styles['poster-fallback']}><span>{video.title}</span></div>}
           <video
             className={styles['video-element']}
+            key={mediaAttempt}
             data-testid="video-player"
             onDurationChange={(event) => setMediaDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
             onEnded={() => setPlaying(false)}
