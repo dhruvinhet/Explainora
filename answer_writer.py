@@ -51,7 +51,10 @@ Rules:
   must be stated less precisely ("in the early 2020s", "roughly 9%") or left out: a less specific true
   statement beats a precise wrong one. A number made up for a worked example must be presented as an
   example ("say you invest $1,000 at 5%"), never as a measured fact.
-- The example must be worked through step by step with its numbers, not just named.
+- The example must be worked through step by step with its numbers, not just named. Prefer clearly assumed,
+  round numbers ("say a loan of $10,000 at 5%") to real-world statistics: an assumed example teaches the
+  mechanism just as well and cannot be factually wrong. Use a real case only when it is a textbook-famous one
+  you know exactly.
 - The analogy must map onto the steps, not decorate them.
 - Fit the audience: define every technical term the audience may not know, in key_terms and in the text
   where it first appears; skip what they certainly know; never talk down.
@@ -80,9 +83,11 @@ a status:
 - "verified": you are highly confident it is exactly right as written (confidence must be "high").
 - "corrected": it was wrong and the answer now states a value you are highly confident of ("high").
 - "hedged": you are not highly confident of the exact value, so the answer now states it approximately or
-  less specifically ("about", "roughly", "in the early 2020s") in a form you ARE confident is true.
+  less specifically ("about", "roughly", "more than", "in the early 2020s") in a form you ARE confident is
+  true; the claim must contain that hedge word or give a range ("20-30 years").
 - "removed": you cannot confirm it, so it is no longer in the answer.
-- "illustrative": an assumed value in a worked example, presented as an assumption ("say", "suppose").
+- "illustrative": an assumed value in the worked example, which must present it as an assumption ("say",
+  "suppose"). A real-world figure is never illustrative: verify, hedge or remove it.
 Precise dates of events, peak or record values, exact statistics, "first/largest" claims and figures that
 change over time are where mistakes happen; check them hardest. When in doubt, hedge or remove. Write each
 claim as it reads in the corrected answer (removed claims as they read in the draft), with its numbers
@@ -249,15 +254,21 @@ def check_calculations(calculations: Any) -> List[Dict[str, Any]]:
 
 CLAIM_STATUSES = ("verified", "corrected", "hedged", "removed", "illustrative")
 _CONFIDENT = ("verified", "corrected")
-_NUMBER = re.compile(r"(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?!\d)(\s?%)?(st|nd|rd|th)?")
+_ASSUMPTION = re.compile(r"\b(say|suppose|supposing|imagine|assume|assuming|let's|lets|hypothetical|"
+                         r"for instance|if you|if a|if an|if the|picture)\b", re.IGNORECASE)
+_RANGE = re.compile(r"\d\s*(?:-|‐|‑|–|—|to)\s*\d")  # "20-30 years" is itself approximate
+_HEDGE = re.compile(r"\b(about|around|roughly|approximately|nearly|almost|over|under|more than|less than|at least|"
+                    r"up to|between|a few|some|several|typically|usually|early|mid|late|order of|tens of|hundreds of|thousands of|millions of|"
+                    r"billions of)\b|~|≈", re.IGNORECASE)
+_NUMBER = re.compile(r"(?<![A-Za-z0-9.])(?<![A-Za-z][-‐‑–])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?!\d)(\s?%)?(st|nd|rd|th)?")
 
 
 def number_tokens(text: Any) -> List[str]:
     """The specific numbers a text states ("$200,000" -> "200000", "9.1%" -> "9.1").
 
     Small whole numbers (0-9) are counting words ("two steps"), not claims,
-    unless they are percentages; ordinals and digits inside words such as
-    "H2O" are ignored."""
+    unless they are percentages; ordinals and digits that are part of a name
+    ("H2O", "COVID-19", "AES-256") are ignored."""
     found = []
     for match in _NUMBER.finditer(str(text or "")):
         whole, fraction, percent, ordinal = match.groups()
@@ -299,15 +310,36 @@ def check_claims(claims: Any, answer: Dict[str, Any]) -> Dict[str, Any]:
             problems.append(f"claim {claim!r} has status {status!r}; use one of {', '.join(CLAIM_STATUSES)}")
         elif status in _CONFIDENT and confidence != "high":
             problems.append(f"claim {claim!r} is {status} but not with high confidence: hedge it or remove it")
+        elif status == "hedged" and number_tokens(claim) and not (_HEDGE.search(claim) or _RANGE.search(claim)):
+            problems.append(f"claim {claim!r} is marked hedged but states its figure exactly: add the hedge "
+                            "(about, roughly, more than, early 2020s...) to the answer and the claim, or remove it")
         cleaned.append({"claim": claim, "status": status, "confidence": confidence})
-    accounted = {n for c in cleaned if c["status"] != "removed" for n in number_tokens(c["claim"])}
+    factual = {n for c in cleaned if c["status"] in ("verified", "corrected", "hedged") for n in number_tokens(c["claim"])}
+    assumed = {n for c in cleaned if c["status"] == "illustrative" for n in number_tokens(c["claim"])}
     confirmed = {n for c in cleaned if c["status"] in _CONFIDENT for n in number_tokens(c["claim"])}
-    stated = []
-    for text in _answer_texts(answer):
-        stated += [n for n in number_tokens(text) if n not in accounted and n not in stated]
+    # An assumed value is only acceptable inside a worked example that says it
+    # is an assumption; anywhere else a number must be a checked fact.
+    example = str(answer.get("example") or "")
+    example_assumes = bool(_ASSUMPTION.search(example))
+    stated, unmarked = [], []
+    # The key-numbers list is not checked here: it is cut down to confirmed facts below.
+    for text in _answer_texts(dict(answer, numbers=[])):
+        in_example = text == example
+        for n in number_tokens(text):
+            if n in factual or n in stated or n in unmarked:
+                continue
+            if n in assumed and in_example and example_assumes:
+                continue
+            if n in assumed and in_example:
+                unmarked.append(n)
+            else:
+                stated.append(n)
     if stated:
-        problems.append("these numbers in the answer are not in any claim: " + ", ".join(stated)
-                        + "; list each in claims with its status, or take it out of the answer")
+        problems.append("these numbers in the answer are not accounted for by a verified, corrected or hedged "
+                        "claim: " + ", ".join(stated) + "; list each in claims with its status, or take it out")
+    if unmarked:
+        problems.append("the example presents assumed values (" + ", ".join(unmarked) + ") as facts: say they are "
+                        "assumptions (\"say\", \"suppose\") or check them as facts")
     if problems:
         raise ValueError("; ".join(problems[:12]))
     key_numbers = [n for n in answer.get("numbers") or []

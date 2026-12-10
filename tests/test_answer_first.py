@@ -18,7 +18,7 @@ ANSWER = {
         {"heading": "Interest is added", "explanation": "Each year the bank adds interest to the balance."},
         {"heading": "Interest earns interest", "explanation": "Next year the rate applies to the bigger balance."},
     ],
-    "example": "Invest $1,000 at 10% a year. After 1 year you have $1,100 and after 2 years you have $1,210.",
+    "example": "Say you invest $1,000 at 10% a year. After 1 year you have $1,100 and after 2 years you have $1,210.",
     "numbers": ["$1,000 at 10% becomes $1,210 after 2 years"],
     "analogy": "It is like a snowball rolling downhill, picking up more snow the bigger it gets.",
     "misconception": "",
@@ -104,7 +104,7 @@ def test_number_tokens_pick_out_specific_figures():
     assert aw.number_tokens("In June 2022 inflation peaked at 9.1%; a $200,000 loan at 4 % costs $8,000.") == \
         ["2022", "9.1", "200000", "4", "8000"]
     # Counting words, ordinals and digits inside names are not claims.
-    assert aw.number_tokens("Two of 3 steps, the 2nd one, H2O") == []
+    assert aw.number_tokens("Two of 3 steps, the 2nd one, H2O, COVID‑19, AES-256") == []
     assert aw.number_tokens("8000.0 and 5.250") == ["8000", "5.25"]
 
 
@@ -124,7 +124,7 @@ FACT_ANSWER = dict(
 
 def test_every_number_must_be_accounted_for_claim_by_claim():
     claims = CLAIMS + [{"claim": "US inflation peaked at 9.1% in June 2022", "status": "corrected", "confidence": "high"}]
-    with pytest.raises(ValueError, match="not in any claim: 2023"):
+    with pytest.raises(ValueError, match="not accounted for by a verified, corrected or hedged claim: 2023$|claim: 2023;"):
         aw.check_claims(claims, FACT_ANSWER)
     hedge = claims + [{"claim": "raised rates through 2023", "status": "verified", "confidence": "medium"}]
     with pytest.raises(ValueError, match="not with high confidence"):
@@ -133,11 +133,25 @@ def test_every_number_must_be_accounted_for_claim_by_claim():
     removed = claims + [{"claim": "raised rates through 2023", "status": "removed", "confidence": "low"}]
     with pytest.raises(ValueError, match="2023"):
         aw.check_claims(removed, FACT_ANSWER)
-    ok = claims + [{"claim": "raised rates through 2023", "status": "hedged", "confidence": "medium"}]
+    exact = claims + [{"claim": "raised rates through 2023", "status": "hedged", "confidence": "medium"}]
+    with pytest.raises(ValueError, match="states its figure exactly"):
+        aw.check_claims(exact, FACT_ANSWER)
+    ok = claims + [{"claim": "raised rates until about 2023", "status": "hedged", "confidence": "medium"}]
     facts = aw.check_claims(ok, FACT_ANSWER)
     # Key numbers keep only facts verified or corrected with high confidence.
     assert facts["numbers"] == ["US inflation peaked at 9.1% in June 2022"]
     assert facts["counts"]["corrected"] == 1 and facts["counts"]["hedged"] == 1
+
+
+def test_assumed_values_must_be_presented_as_assumptions():
+    stated_as_fact = dict(ANSWER, example="A dose activates 10,000 T cells and 100 B cells within a week of the shot.")
+    claims = [{"claim": "10,000 T cells and 100 B cells", "status": "illustrative", "confidence": "high"}]
+    with pytest.raises(ValueError, match="assumed values"):
+        aw.check_claims(claims, stated_as_fact)
+    # Outside the example an assumed value is never enough.
+    elsewhere = dict(ANSWER, direct_answer=ANSWER["direct_answer"] + " Banks pay 10% today.")
+    with pytest.raises(ValueError, match="not accounted for"):
+        aw.check_claims(CLAIMS, elsewhere)
 
 
 def test_a_review_without_a_complete_fact_check_is_sent_back():
