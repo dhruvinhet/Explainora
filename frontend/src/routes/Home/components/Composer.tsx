@@ -73,6 +73,7 @@ export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
   const [flashing, setFlashing] = useState(false)
   const [starting, setStarting] = useState(false)
   const [sourceFile, setSourceFile] = useState<File | undefined>()
+  const [reusedDocument, setReusedDocument] = useState(studioDraft?.sourceDocument)
   const [error, setError] = useState('')
   const durationOptions = useMemo(() => DURATION_OPTIONS.map((option) => {
     const disabled = option.value > maxDuration
@@ -150,6 +151,7 @@ export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
         style: visualStyle,
         durationSec: duration * 60,
         sourceFile,
+        sourceDocumentId: sourceFile ? undefined : reusedDocument?.id,
       }
       const { id } = await startGeneration(input)
       sessionStorage.setItem('simi_last_job_id', id)
@@ -257,10 +259,20 @@ export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
             tabIndex={0}
           >
             <span style={{ fontSize: 15 }}>＋</span> Add source material{' '}
-            <span style={{ color: 'var(--text-tertiary)', fontSize: 11.5 }}>
-              {sourceFile?.name || 'PDF, TXT, MD'}
+            <span className={styles['source-name']}>
+              {sourceFile?.name || reusedDocument?.name || 'PDF, TXT, MD'}
             </span>
           </div>
+          {!sourceFile && reusedDocument && (
+            <button
+              aria-label={`Remove ${reusedDocument.name}`}
+              className={styles['source-remove']}
+              onClick={() => setReusedDocument(undefined)}
+              type="button"
+            >
+              ✕
+            </button>
+          )}
           <input
             accept=".pdf,.txt,.md"
             className={styles['source-input']}

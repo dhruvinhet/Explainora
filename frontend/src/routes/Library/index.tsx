@@ -2,21 +2,31 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent,
 } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { listVideos } from '../../lib/api'
-import type { VideoSummary } from '../../lib/types'
+import type { LibrarySort, VideoSummary } from '../../lib/types'
+import { copyVideoLink, downloadVideo, videoDraftRoute } from '../../lib/videoActions'
 import { PencilLoader } from '../../components/ui/PencilLoader'
 import { Button } from '../../components/Button/Button'
+import { Menu } from '../../components/Menu/Menu'
 import styles from './Library.module.css'
 
 const FILTERS = ['All', 'Beginner', 'Intermediate', 'Developer'] as const
 type Filter = typeof FILTERS[number]
+
+const SORTS: { value: LibrarySort; label: string }[] = [
+  { value: 'newest', label: 'Newest' },
+  { value: 'oldest', label: 'Oldest' },
+  { value: 'title', label: 'Title A–Z' },
+  { value: 'duration', label: 'Longest' },
+]
+
+const PAGE_SIZE = 24
+const SEARCH_DEBOUNCE_MS = 250
 
 function formatDuration(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`
@@ -64,10 +74,10 @@ function LibraryFilter({ value, onChange }: LibraryFilterProps) {
   }, [movePill])
 
   return (
-    <div aria-label="Filter videos" className={styles.fchips} ref={rootRef} role="listbox">
+    <div aria-label="Filter videos by audience" className={styles.fchips} ref={rootRef} role="group">
       <span className={styles.pill} style={pillStyle} />
       {FILTERS.map((filter, index) => (
-        <button aria-selected={filter === value} key={filter} onClick={() => onChange(filter)} ref={(element) => { buttonRefs.current[index] = element }} role="option" type="button">{filter}</button>
+        <button aria-pressed={filter === value} key={filter} onClick={() => onChange(filter)} ref={(element) => { buttonRefs.current[index] = element }} type="button">{filter}</button>
       ))}
     </div>
   )
@@ -86,36 +96,74 @@ function Poster({ title, audience, url }: { title: string; audience: string; url
   )
 }
 
-function keyboardNavigate(event: KeyboardEvent<HTMLElement>, navigate: () => void) {
-  if (event.key !== 'Enter' && event.key !== ' ') return
-  event.preventDefault()
-  navigate()
-}
-
 export function Library() {
   const navigate = useNavigate()
   const searchRef = useRef<HTMLInputElement>(null)
   const [videos, setVideos] = useState<VideoSummary[]>([])
+  const [total, setTotal] = useState(0)
+  const [nextOffset, setNextOffset] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [query, setQuery] = useState('')
+  const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<Filter>('All')
-  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const [sort, setSort] = useState<LibrarySort>('newest')
+  const [reloadKey, setReloadKey] = useState(0)
+  const noticeTimer = useRef<number | null>(null)
 
-  const loadVideos = useCallback(async () => {
+  // The server filters, sorts and pages; the search box is debounced.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(query.trim()), SEARCH_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [query])
+
+  const libraryQuery = useCallback((offset: number) => ({
+    limit: PAGE_SIZE,
+    offset,
+    sort,
+    q: search,
+    audience: filter === 'All' ? undefined : filter.toLowerCase(),
+  }), [filter, search, sort])
+
+  useEffect(() => {
+    const controller = new AbortController()
     setLoading(true)
     setError('')
-    try {
-      const result = await listVideos()
-      setVideos([...result].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)))
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Could not load your videos.')
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+    listVideos(libraryQuery(0), controller.signal)
+      .then((page) => {
+        setVideos(page.videos)
+        setTotal(page.total)
+        setNextOffset(page.nextOffset)
+      })
+      .catch((loadError: unknown) => {
+        if (controller.signal.aborted) return
+        setError(loadError instanceof Error ? loadError.message : 'Could not load your videos.')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [libraryQuery, reloadKey])
 
-  useEffect(() => { void loadVideos() }, [loadVideos])
+  const loadMore = async () => {
+    if (nextOffset === null || loadingMore) return
+    setLoadingMore(true)
+    try {
+      const page = await listVideos(libraryQuery(nextOffset))
+      setVideos((current) => {
+        const seen = new Set(current.map((video) => video.id))
+        return [...current, ...page.videos.filter((video) => !seen.has(video.id))]
+      })
+      setTotal(page.total)
+      setNextOffset(page.nextOffset)
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Could not load more videos.')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   useEffect(() => {
     const focusSearch = (event: globalThis.KeyboardEvent) => {
@@ -127,36 +175,39 @@ export function Library() {
     return () => window.removeEventListener('keydown', focusSearch)
   }, [])
 
-  const matches = useMemo(() => {
-    const loweredQuery = query.toLowerCase()
-    return videos.map((video) => (
-      (filter === 'All' || video.audience.toLowerCase() === filter.toLowerCase())
-      && video.title.toLowerCase().includes(loweredQuery)
-    ))
-  }, [filter, query, videos])
+  useEffect(() => () => {
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+  }, [])
 
-  useLayoutEffect(() => {
-    setHidden((current) => {
-      const next = new Set(current)
-      matches.forEach((match, index) => { if (match) next.delete(String(index)) })
-      return next
-    })
-    const timer = window.setTimeout(() => {
-      setHidden(new Set(matches.flatMap((match, index) => match ? [] : [String(index)])))
-    }, 200)
-    return () => window.clearTimeout(timer)
-  }, [matches])
+  const announce = (message: string) => {
+    setNotice(message)
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 2400)
+  }
 
-  const visibilityClass = (index: number) => [
-    matches[index] ? '' : styles.filtered,
-    hidden.has(String(index)) ? styles.hide : '',
-  ].filter(Boolean).join(' ')
+  const runAction = async (action: () => Promise<void>, failure: string) => {
+    try {
+      await action()
+    } catch (actionError) {
+      announce(actionError instanceof Error ? actionError.message : failure)
+    }
+  }
+
+  const clearSearch = () => {
+    setQuery('')
+    setSearch('')
+    setFilter('All')
+    searchRef.current?.focus()
+  }
+
+  const filtering = Boolean(search) || filter !== 'All'
+  const sortLabel = SORTS.find((option) => option.value === sort)?.label ?? 'Newest'
 
   return (
     <section aria-label="Video library">
       <div className="shell">
         <div className={styles['lib-head']}>
-          <div><div className="eyebrow">Your library</div><h1>My videos <em className="num">· {videos.length}</em></h1></div>
+          <div><div className="eyebrow">Your library</div><h1>My videos <em className="num">· {total}</em></h1></div>
           <Button className={styles['btn-primary']} onClick={() => navigate('/app')}>＋ New video</Button>
         </div>
 
@@ -167,10 +218,23 @@ export function Library() {
             <span className={styles.kbd}>⌘K</span>
           </label>
           <LibraryFilter value={filter} onChange={setFilter} />
-          <button aria-label="Sort videos: Newest" className={styles.sortsel} type="button">Newest <span className={styles['sort-arrow']}>▾</span></button>
+          <div className={styles.sortwrap}>
+            <Menu
+              buttonClassName={styles.sortsel}
+              items={SORTS.map((option) => ({
+                label: option.label,
+                checked: option.value === sort,
+                onSelect: () => setSort(option.value),
+              }))}
+              label={`Sort videos: ${sortLabel}`}
+            >
+              {sortLabel} <span aria-hidden="true" className={styles['sort-arrow']}>▾</span>
+            </Menu>
+          </div>
         </div>
 
-        {error && <div className={styles['library-error']} role="alert"><span>{error}</span><Button className={styles['btn-primary']} onClick={() => void loadVideos()}>Try again</Button></div>}
+        {error && <div className={styles['library-error']} role="alert"><span>{error}</span><Button className={styles['btn-primary']} onClick={() => setReloadKey((key) => key + 1)}>Try again</Button></div>}
+        <p aria-live="polite" className={styles.notice} role="status">{notice}</p>
 
         <div className={styles.grid}>
           {loading && Array.from({ length: 6 }, (_, index) => (
@@ -180,31 +244,66 @@ export function Library() {
             </article>
           ))}
 
-          {!loading && videos.map((video, index) => {
+          {!loading && videos.map((video) => {
             const generating = video.status === 'generating'
             const progress = Math.max(3, Math.round(video.progressPercent ?? 0))
-            const open = () => navigate(generating ? `/app/create?job=${encodeURIComponent(video.id)}` : `/app/videos/${encodeURIComponent(video.id)}`)
+            const href = generating ? `/app/create?job=${encodeURIComponent(video.id)}` : `/app/videos/${encodeURIComponent(video.id)}`
             return (
-              <article className={`${styles.lcard} ${generating ? styles.working : ''} ${visibilityClass(index)}`} key={video.id} onClick={open} onKeyDown={(event) => keyboardNavigate(event, open)} role="link" tabIndex={0}>
-                <div className={styles.media}>
-                  {generating
-                    ? <div className={styles['working-media']}><PencilLoader label="Generating" progress={progress} size={76} /><div className={styles['working-copy']}>Creating your explanation</div></div>
-                    : <Poster audience={video.audience} title={video.title} url={video.posterUrl} />}
-                </div>
-                {!generating && <button aria-label={`More options for ${video.title}`} className={styles['menu-btn']} onClick={(event) => event.stopPropagation()} type="button">⋯</button>}
-                <div className={styles.body}>
-                  <h3>{video.title}</h3>
-                  <div className={styles.meta}>
-                    {generating && <span className={styles['live-tag']}><i />Generating</span>}
-                    <span className="mono">{formatDuration(video.durationSec)}</span> · {titleAudience(video.audience)} · {relativeDate(video.createdAt)}
+              <article className={`${styles.lcard} ${generating ? styles.working : ''}`} key={video.id}>
+                <Link aria-label={generating ? `${video.title} (generating, ${progress}%)` : video.title} className={styles['card-link']} to={href}>
+                  <div className={styles.media}>
+                    {generating
+                      ? <div className={styles['working-media']}><PencilLoader label="Generating" progress={progress} size={76} /><div className={styles['working-copy']}>Creating your explanation</div></div>
+                      : <Poster audience={video.audience} title={video.title} url={video.posterUrl} />}
                   </div>
-                </div>
+                  <div className={styles.body}>
+                    <h3>{video.title}</h3>
+                    <div className={styles.meta}>
+                      {generating && <span className={styles['live-tag']}><i />Generating</span>}
+                      <span className="mono">{formatDuration(video.durationSec)}</span> · {titleAudience(video.audience)} · {relativeDate(video.createdAt)}
+                    </div>
+                  </div>
+                </Link>
+                {!generating && (
+                  <div className={styles['menu-slot']}>
+                    <Menu
+                      buttonClassName={styles['menu-btn']}
+                      items={[
+                        { label: 'Open', onSelect: () => navigate(href) },
+                        { label: 'Edit & regenerate', onSelect: () => void runAction(async () => navigate(await videoDraftRoute(video.id)), 'Could not open this video for editing.') },
+                        { label: 'Duplicate', onSelect: () => void runAction(async () => navigate(await videoDraftRoute(video.id)), 'Could not duplicate this video.') },
+                        { label: 'Download MP4', onSelect: () => void runAction(() => downloadVideo(video.id), 'Could not start the download.') },
+                        { label: 'Copy link', onSelect: () => void runAction(async () => { await copyVideoLink(video.id); announce('Link copied') }, 'Could not copy the link.') },
+                      ]}
+                      label={`More options for ${video.title}`}
+                    >
+                      ⋯
+                    </Menu>
+                  </div>
+                )}
               </article>
             )
           })}
 
-          {!loading && !error && videos.length === 0 && <div className={styles.empty}>No videos yet. Start with any question or idea.</div>}
+          {!loading && !error && videos.length === 0 && (
+            filtering
+              ? (
+                <div className={styles.empty} role="status">
+                  <p>No videos match {search ? <>“{search}”</> : 'this filter'}{filter !== 'All' ? <> for {filter} viewers</> : null}.</p>
+                  <Button className={styles['btn-primary']} onClick={clearSearch}>Clear search and filters</Button>
+                </div>
+              )
+              : <div className={styles.empty}>No videos yet. Start with any question or idea.</div>
+          )}
         </div>
+
+        {!loading && nextOffset !== null && (
+          <div className={styles.more}>
+            <Button className={styles['btn-primary']} disabled={loadingMore} onClick={() => void loadMore()}>
+              {loadingMore ? 'Loading…' : `Show more videos (${Math.max(0, total - nextOffset)} more)`}
+            </Button>
+          </div>
+        )}
       </div>
     </section>
   )

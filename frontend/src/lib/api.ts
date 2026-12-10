@@ -3,10 +3,13 @@ import type {
   GenerationInput,
   Job,
   JobStatus,
+  LibrarySort,
   Scene,
   SceneStatus,
   VideoDetail,
+  VideoPage,
   VideoSummary,
+  VisualWarning,
 } from './types'
 import type { PaidPlan } from './plans'
 import { getAccessToken, isSupabaseConfigured } from './supabase'
@@ -144,6 +147,7 @@ interface RawJob {
   detail?: string
   scenes?: RawScene[]
   error?: string
+  visual_warnings?: VisualWarning[]
 }
 
 function normalizeAudience(value?: string): Audience {
@@ -196,6 +200,7 @@ function normalizeJob(raw: RawJob, requestedId: string): Job {
     detail: raw.detail,
     scenes: (raw.scenes ?? []).map(normalizeScene),
     error: raw.error,
+    visualWarnings: Array.isArray(raw.visual_warnings) ? raw.visual_warnings : [],
   }
 }
 
@@ -214,6 +219,7 @@ export async function startGeneration(input: GenerationInput): Promise<{ id: str
     style: backendStyle(input.style),
     duration_seconds: input.durationSec,
     mode: 'streaming',
+    ...(input.sourceDocumentId && !input.sourceFile ? { source_document_id: input.sourceDocumentId } : {}),
   }
   const body = input.sourceFile
     ? (() => {
@@ -353,8 +359,23 @@ export function subscribeJob(
   }
 }
 
-export function listVideos(): Promise<VideoSummary[]> {
-  return apiRequest<VideoSummary[]>('/videos')
+export interface LibraryQuery {
+  limit?: number
+  offset?: number
+  sort?: LibrarySort
+  q?: string
+  audience?: string
+}
+
+/** One page of the library, filtered, sorted and paginated by the server. */
+export async function listVideos(query: LibraryQuery = {}, signal?: AbortSignal): Promise<VideoPage> {
+  const params = new URLSearchParams()
+  Object.entries(query).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') params.set(key, String(value))
+  })
+  const suffix = params.size ? `?${params}` : ''
+  const raw = await apiRequest<{ videos: VideoSummary[]; total: number; next_offset: number | null }>(`/videos${suffix}`, { signal })
+  return { videos: raw.videos, total: raw.total, nextOffset: raw.next_offset ?? null }
 }
 
 export function getVideo(id: string): Promise<VideoDetail> {

@@ -1,12 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ApiError, getVideo, getVideoDownloadUrl, listVideos } from '../../lib/api'
+import { ApiError, getVideo, listVideos } from '../../lib/api'
 import type { VideoDetail as VideoDetailData, VideoSummary } from '../../lib/types'
+import { hasMeasuredTimeline, narrationCaptions } from '../../lib/captions'
+import { copyVideoLink, downloadVideo, videoDraftRoute } from '../../lib/videoActions'
 import { AiLoader } from '../../components/AiLoader/AiLoader'
 import { Button, ButtonLink } from '../../components/Button/Button'
 import styles from './VideoDetail.module.css'
 
 type FillStyle = CSSProperties & { '--f': number }
+
+const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.75] as const
+
+function nextRate(rate: number) {
+  const index = PLAYBACK_RATES.findIndex((value) => value === rate)
+  return PLAYBACK_RATES[(index + 1) % PLAYBACK_RATES.length]
+}
 
 function formatTime(time: number) {
   return `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`
@@ -26,42 +35,81 @@ export function VideoDetail() {
   const railRef = useRef<HTMLDivElement>(null)
   const railWrapRef = useRef<HTMLDivElement>(null)
   const copyTimerRef = useRef<number | null>(null)
+  // Playback position to restore after the media URL is refreshed.
+  const resumeRef = useRef<{ time: number; play: boolean } | null>(null)
+  const refreshedRef = useRef(false)
   const [video, setVideo] = useState<VideoDetailData | null>(null)
   const [upNext, setUpNext] = useState<VideoSummary[]>([])
   const [error, setError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
   const [mediaDuration, setMediaDuration] = useState(0)
   const [mediaReady, setMediaReady] = useState(false)
+  const [mediaError, setMediaError] = useState('')
+  const [selectedScene, setSelectedScene] = useState(0)
   const [displayScene, setDisplayScene] = useState(0)
   const [swapping, setSwapping] = useState(false)
   const [linkedScene, setLinkedScene] = useState<number | null>(null)
   const [copied, setCopied] = useState(false)
   const [exporting, setExporting] = useState(false)
-  const [exportError, setExportError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [captionsOn, setCaptionsOn] = useState(false)
+  const [rate, setRate] = useState<number>(1)
 
+  // The video itself is the only required request. The "Up next" row is a
+  // separate, optional request whose failure never hides the player.
   useEffect(() => {
     let current = true
     setVideo(null)
     setError('')
     setMediaReady(false)
-    Promise.all([getVideo(id), listVideos()])
-      .then(([detail, videos]) => {
-        if (!current) return
-        setVideo(detail)
-        setUpNext(videos.filter((item) => item.id !== id && item.status === 'ready').slice(0, 4))
-      })
+    setMediaError('')
+    refreshedRef.current = false
+    resumeRef.current = null
+    getVideo(id)
+      .then((detail) => { if (current) setVideo(detail) })
       .catch((reason: unknown) => {
         if (current) setError(reason instanceof Error ? reason.message : 'Unable to load this video.')
       })
     return () => { current = false }
+  }, [id, reloadKey])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    listVideos({ limit: 5 }, controller.signal)
+      .then((page) => setUpNext(page.videos.filter((item) => item.id !== id && item.status === 'ready').slice(0, 4)))
+      .catch(() => { if (!controller.signal.aborted) setUpNext([]) })
+    return () => controller.abort()
   }, [id])
 
+  const scenes = useMemo(() => video?.scenes ?? [], [video?.scenes])
+  const timed = hasMeasuredTimeline(scenes)
   const duration = mediaDuration || video?.durationSec || 1
-  const sceneCount = video?.scenes.length || 1
-  const scene = Math.min(sceneCount - 1, Math.floor((time / duration) * sceneCount))
-  const sceneStart = scene * duration / sceneCount
-  const inScene = Math.max(0, Math.min(1, (time - sceneStart) / (duration / sceneCount)))
+  const sceneCount = scenes.length || 1
+  const playingScene = timed
+    ? Math.max(0, scenes.reduce((found, item, index) => ((item.startSec ?? 0) <= time + 0.01 ? index : found), 0))
+    : selectedScene
+  const scene = Math.min(sceneCount - 1, playingScene)
+  const currentStart = timed ? scenes[scene]?.startSec ?? 0 : 0
+  const currentLength = timed ? scenes[scene]?.durationSec ?? 1 : duration
+  const inScene = timed ? Math.max(0, Math.min(1, (time - currentStart) / currentLength)) : 0
+
+  const captionsUrl = useMemo(() => {
+    if (!video || video.captionsBurnedIn) return ''
+    const vtt = narrationCaptions(video.scenes)
+    return vtt ? URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' })) : ''
+  }, [video])
+  useEffect(() => () => { if (captionsUrl) URL.revokeObjectURL(captionsUrl) }, [captionsUrl])
+
+  useEffect(() => {
+    const track = videoRef.current?.textTracks[0]
+    if (track) track.mode = captionsOn ? 'showing' : 'hidden'
+  }, [captionsOn, captionsUrl, mediaReady])
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = rate
+  }, [rate, mediaReady])
 
   useEffect(() => {
     if (scene === displayScene || !video) return
@@ -87,6 +135,48 @@ export function VideoDetail() {
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
   }, [])
 
+  // A failed media request (for example an expired signed URL) fetches a
+  // fresh URL once and resumes where playback stopped; a second failure
+  // shows a retry instead of an endless spinner.
+  const handleMediaError = useCallback(() => {
+    const player = videoRef.current
+    if (!refreshedRef.current) {
+      refreshedRef.current = true
+      resumeRef.current = { time: player?.currentTime ?? 0, play: Boolean(player && !player.paused) }
+      getVideo(id)
+        .then((fresh) => {
+          setMediaReady(false)
+          setVideo((current) => current ? { ...current, videoUrl: fresh.videoUrl, posterUrl: fresh.posterUrl ?? current.posterUrl } : fresh)
+        })
+        .catch(() => setMediaError('The video could not be loaded.'))
+      return
+    }
+    setMediaError('The video could not be loaded.')
+  }, [id])
+
+  const handleLoadedMetadata = (player: HTMLVideoElement) => {
+    setMediaReady(true)
+    setMediaError('')
+    setMediaDuration(Number.isFinite(player.duration) ? player.duration : 0)
+    player.playbackRate = rate
+    const resume = resumeRef.current
+    if (resume) {
+      resumeRef.current = null
+      player.currentTime = resume.time
+      if (resume.play) void player.play().catch(() => undefined)
+    }
+  }
+
+  const retryMedia = () => {
+    refreshedRef.current = false
+    setMediaError('')
+    setMediaReady(false)
+    resumeRef.current = { time: videoRef.current?.currentTime ?? time, play: false }
+    getVideo(id)
+      .then((fresh) => setVideo((current) => current ? { ...current, videoUrl: fresh.videoUrl } : fresh))
+      .catch((reason: unknown) => setMediaError(reason instanceof Error ? reason.message : 'The video could not be loaded.'))
+  }
+
   const selected = video?.scenes[Math.min(displayScene, Math.max(0, sceneCount - 1))]
   const poster = video?.posterUrl || video?.scenes.find((item) => item.imageUrl)?.imageUrl
   const detailsJson = useMemo(() => video ? JSON.stringify({
@@ -98,11 +188,19 @@ export function VideoDetail() {
     video_url: video.videoUrl,
   }, null, 2) : '', [video])
 
+  // Chapters seek to each scene's measured start. Without measured timings
+  // a scene can still be selected to read it, but nothing is guessed.
   const selectScene = (index: number) => {
-    if (!videoRef.current || !video) return
-    const nextTime = index * duration / Math.max(1, video.scenes.length)
-    videoRef.current.currentTime = nextTime
-    setTime(nextTime)
+    setSelectedScene(index)
+    const start = scenes[index]?.startSec
+    if (!timed || start === undefined || !videoRef.current) return
+    videoRef.current.currentTime = start
+    setTime(start)
+  }
+
+  const changeRate = (value: number) => {
+    setRate(value)
+    if (videoRef.current) videoRef.current.playbackRate = value
   }
 
   const togglePlayback = () => {
@@ -120,20 +218,25 @@ export function VideoDetail() {
     })
   }
 
-  const copyLink = () => {
-    void navigator.clipboard?.writeText(window.location.href).catch(() => undefined)
-    setCopied(true)
-    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
+  const copyLink = async () => {
+    setActionError('')
+    try {
+      await copyVideoLink(id)
+      setCopied(true)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      setActionError('Could not copy the link.')
+    }
   }
 
   const exportMp4 = async () => {
-    setExportError('')
+    setActionError('')
     setExporting(true)
     try {
-      window.location.assign(await getVideoDownloadUrl(id))
+      await downloadVideo(id)
     } catch (reason) {
-      setExportError(reason instanceof ApiError
+      setActionError(reason instanceof ApiError
         ? reason.message
         : 'Could not start the download. Please try again.')
     } finally {
@@ -141,9 +244,27 @@ export function VideoDetail() {
     }
   }
 
+  // Edit and Duplicate open Studio with every original input: prompt,
+  // audience, duration, style and the attached document.
+  const openDraft = async () => {
+    if (!video) return
+    setActionError('')
+    try {
+      navigate(await videoDraftRoute(video))
+    } catch {
+      setActionError('Could not open this video in Studio.')
+    }
+  }
+
   if (error) return (
     <section className={`shell ${styles.state}`} aria-label="Video detail error">
-      <div><div className="eyebrow">Unable to load video</div><h1>{error}</h1><ButtonLink className={styles['btn-primary']} to="/app/videos">Back to library</ButtonLink></div>
+      <div>
+        <div className="eyebrow">Unable to load video</div><h1>{error}</h1>
+        <div className={styles['state-actions']}>
+          <Button className={styles['btn-primary']} onClick={() => setReloadKey((key) => key + 1)}>Try again</Button>
+          <ButtonLink className={styles['btn-ghost']} to="/app/videos" variant="ghost">Back to library</ButtonLink>
+        </div>
+      </div>
     </section>
   )
 
@@ -170,44 +291,80 @@ export function VideoDetail() {
           {!poster && <div className={styles['poster-fallback']}><span>{video.title}</span></div>}
           <video
             className={styles['video-element']}
+            data-testid="video-player"
             onDurationChange={(event) => setMediaDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
             onEnded={() => setPlaying(false)}
-            onLoadedData={() => setMediaReady(true)}
+            onError={handleMediaError}
+            onLoadedMetadata={(event) => handleLoadedMetadata(event.currentTarget)}
             onPause={() => setPlaying(false)}
             onPlay={() => setPlaying(true)}
+            onRateChange={(event) => setRate(event.currentTarget.playbackRate)}
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
+            playsInline
             poster={poster}
             preload="metadata"
             ref={videoRef}
             src={video.videoUrl}
-          />
-          {!mediaReady && <div className={styles['player-loading']}><AiLoader label="Loading" size={112} /></div>}
-          <div className={styles.pcontrols}>
-            <div className={styles.chapters} aria-label="Video chapters" role="group">
-              {video.scenes.map((item, index) => (
-                <button aria-current={index === scene ? 'true' : undefined} aria-label={`Seek to scene ${index + 1}: ${item.title}`} className={styles.chapter} data-chapter={index + 1} key={`${item.index}-${item.title}`} onClick={() => selectScene(index)} style={{ '--f': index < scene ? 1 : index === scene ? inScene : 0 } as FillStyle} type="button" />
-              ))}
+          >
+            {captionsUrl && <track default={false} kind="captions" label="English" src={captionsUrl} srcLang="en" />}
+          </video>
+          {!mediaReady && !mediaError && <div className={styles['player-loading']}><AiLoader label="Loading" size={112} /></div>}
+          {mediaError && (
+            <div className={styles['player-error']} role="alert">
+              <p>{mediaError}</p>
+              <Button className={styles['btn-primary']} onClick={retryMedia}>Retry video</Button>
             </div>
+          )}
+          <div className={styles.pcontrols}>
+            {timed
+              ? (
+                <div className={styles.chapters} aria-label="Video chapters" role="group">
+                  {scenes.map((item, index) => (
+                    <button aria-current={index === scene ? 'true' : undefined} aria-label={`Seek to scene ${index + 1} at ${formatTime(item.startSec ?? 0)}: ${item.title}`} className={styles.chapter} data-chapter={index + 1} data-start={item.startSec} key={`${item.index}-${item.title}`} onClick={() => selectScene(index)} style={{ '--f': index < scene ? 1 : index === scene ? inScene : 0, flexGrow: item.durationSec } as FillStyle} type="button" />
+                  ))}
+                </div>
+              )
+              : (
+                <div aria-label="Playback progress" aria-valuemax={Math.round(duration)} aria-valuemin={0} aria-valuenow={Math.round(time)} className={styles.chapters} role="progressbar">
+                  <span className={styles.chapter} style={{ '--f': Math.min(1, time / duration) } as FillStyle} />
+                </div>
+              )}
             <div className={styles['pctl-row']}>
               <button aria-label={playing ? 'Pause' : 'Play'} className={styles.pbtn} onClick={togglePlayback} type="button">{playing ? '❚❚' : '▶'}</button>
               <span className={styles.ptime}>{formatTime(time)} / {formatTime(duration)}</span>
-              <span className={styles.pnow}>{String(scene + 1).padStart(2, '0')} — {video.scenes[scene]?.title}</span>
-              <button aria-label="Captions" className={styles.pbtn} type="button">CC</button>
-              <button aria-label="Playback speed: 1×" className={styles.pbtn} type="button">1×</button>
+              <span className={styles.pnow}>{String(scene + 1).padStart(2, '0')} — {scenes[scene]?.title}</span>
+              {video.captionsBurnedIn
+                ? <button aria-label="Captions are part of this video" aria-pressed="true" className={styles.pbtn} disabled title="Captions are part of this video" type="button">CC</button>
+                : <button aria-label={captionsUrl ? (captionsOn ? 'Hide captions' : 'Show captions') : 'Captions are unavailable for this video'} aria-pressed={captionsOn} className={styles.pbtn} disabled={!captionsUrl} onClick={() => setCaptionsOn((on) => !on)} title={captionsUrl ? undefined : 'Captions are unavailable for this video'} type="button">CC</button>}
+              <button aria-label={`Playback speed ${rate}×. Change to ${nextRate(rate)}×`} className={`${styles.pbtn} ${styles.rate}`} onClick={() => changeRate(nextRate(rate))} type="button">{rate}×</button>
               <button aria-label="Fullscreen" className={styles.pbtn} onClick={() => void videoRef.current?.requestFullscreen()} type="button">⛶</button>
             </div>
           </div>
         </div>
 
+        {Boolean(video.visualWarnings?.length) && (
+          <div className={styles['quality-note']} role="note">
+            <b>Quality check</b>
+            <ul>
+              {video.visualWarnings?.map((warning) => (
+                <li key={warning.code}>
+                  {warning.message}
+                  {warning.scene_ids.length > 0 && <> (scene{warning.scene_ids.length > 1 ? 's' : ''} {warning.scene_ids.join(', ')})</>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <div className={styles['vd-actions']}>
-          <Button className={styles['btn-ghost']} onClick={() => navigate(`/app?prompt=${encodeURIComponent(video.title)}`)} variant="ghost">↺ Edit &amp; regenerate</Button>
-          <Button className={styles['btn-ghost']} onClick={() => navigate(`/app?prompt=${encodeURIComponent(video.title)}`)} variant="ghost">⧉ Duplicate</Button>
+          <Button className={styles['btn-ghost']} onClick={() => void openDraft()} variant="ghost">↺ Edit &amp; regenerate</Button>
+          <Button className={styles['btn-ghost']} onClick={() => void openDraft()} variant="ghost">⧉ Duplicate</Button>
           <div className={styles.right}>
-            <Button className={`${styles['btn-ghost']} ${copied ? styles.copied : ''}`} onClick={copyLink} variant="ghost">{copied ? '✓ Copied' : '⇗ Copy link'}</Button>
+            <Button className={`${styles['btn-ghost']} ${copied ? styles.copied : ''}`} onClick={() => void copyLink()} variant="ghost">{copied ? '✓ Copied' : '⇗ Copy link'}</Button>
             <Button arrow className={styles['btn-primary']} disabled={exporting} onClick={() => void exportMp4()}>{exporting ? 'Preparing download…' : 'Export MP4'}</Button>
           </div>
         </div>
-        {exportError && <p className={styles['export-error']} role="alert">{exportError}</p>}
+        {actionError && <p className={styles['export-error']} role="alert">{actionError}</p>}
 
         <div className={styles['scenes-section']}>
           <div className={styles['sec-head']}><h2>Scenes</h2><p className="mono">{video.scenes.length} chapters</p></div>

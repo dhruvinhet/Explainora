@@ -175,6 +175,13 @@ export function Production() {
             </div>
           )}
 
+          {job?.status === 'done' && job.visualWarnings.length > 0 && (
+            <div className={styles['tracking-panel']} role="note">
+              <b>Your video is ready. The automatic quality check noted:</b>
+              <p>{job.visualWarnings.map((warning) => warning.message).join(' ')}</p>
+            </div>
+          )}
+
           {visibleError && (
             <div className={styles['error-panel']} role="alert">
               <div><b>Generation couldn’t continue.</b><p>{visibleError}</p></div>

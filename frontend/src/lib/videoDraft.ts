@@ -1,4 +1,4 @@
-import type { Audience } from './types'
+import type { Audience, VideoRequest } from './types'
 
 export const MAX_VIDEO_PROMPT_LENGTH = 500
 
@@ -23,6 +23,8 @@ export interface VideoDraft {
   audience: Audience
   duration: VideoDuration
   style: VisualStyle
+  /** A document stored with an earlier video, reused without re-uploading. */
+  sourceDocument?: { id: string; name: string }
 }
 
 const STORAGE_KEY = 'simi_chat_video_draft'
@@ -42,6 +44,33 @@ export function suggestVideoDraft(topic: string): VideoDraft {
   }
 }
 
+const BACKEND_STYLE_LABELS: Record<string, VisualStyle> = {
+  mono: 'Whiteboard',
+  whiteboard: 'Whiteboard',
+  ocean: 'Blueprint',
+  blueprint: 'Blueprint',
+}
+
+function nearestDuration(seconds: number): VideoDuration {
+  const minutes = seconds / 60
+  return DURATION_OPTIONS.reduce<VideoDuration>(
+    (best, option) => (Math.abs(option.value - minutes) < Math.abs(best - minutes) ? option.value : best),
+    DURATION_OPTIONS[0].value,
+  )
+}
+
+/** Every input of an existing video, for Edit & regenerate and Duplicate. */
+export function draftFromVideo(request: VideoRequest): VideoDraft {
+  const audience = AUDIENCE_OPTIONS.find((option) => option.value === request.audience.toLowerCase())?.value ?? 'beginner'
+  return {
+    prompt: request.prompt.slice(0, MAX_VIDEO_PROMPT_LENGTH),
+    audience,
+    duration: nearestDuration(request.durationSec),
+    style: BACKEND_STYLE_LABELS[request.style.toLowerCase()] ?? 'Clean diagrams',
+    ...(request.sourceDocument ? { sourceDocument: request.sourceDocument } : {}),
+  }
+}
+
 export function saveVideoDraft(draft: VideoDraft) {
   const id = crypto.randomUUID()
   sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...draft, id }))
@@ -53,11 +82,14 @@ export function readVideoDraft(id: string | null): VideoDraft | undefined {
   try {
     const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null') as (Partial<VideoDraft> & { id?: string }) | null
     if (saved?.id !== id || typeof saved.prompt !== 'string' || !saved.prompt.trim()) return
-    const { prompt, audience, duration, style } = saved
+    const { prompt, audience, duration, style, sourceDocument } = saved
     if (!audience || !AUDIENCE_OPTIONS.some((option) => option.value === audience)) return
     if (!duration || !DURATION_OPTIONS.some((option) => option.value === duration)) return
     if (!style || !VISUAL_STYLES.includes(style)) return
-    return { prompt: prompt.slice(0, MAX_VIDEO_PROMPT_LENGTH), audience, duration, style }
+    const document = sourceDocument && typeof sourceDocument.id === 'string' && typeof sourceDocument.name === 'string'
+      ? { id: sourceDocument.id, name: sourceDocument.name }
+      : undefined
+    return { prompt: prompt.slice(0, MAX_VIDEO_PROMPT_LENGTH), audience, duration, style, ...(document ? { sourceDocument: document } : {}) }
   } catch {
     return undefined
   }

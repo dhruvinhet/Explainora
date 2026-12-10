@@ -9,7 +9,15 @@ export interface Scene {
   status: SceneStatus
   imageUrl?: string
   videoUrl?: string
+  /** Measured position of this scene in the final video (seconds). */
+  startSec?: number
   durationSec?: number
+}
+
+export interface VisualWarning {
+  code: string
+  message: string
+  scene_ids: number[]
 }
 
 export interface Job {
@@ -25,6 +33,7 @@ export interface Job {
   detail?: string
   scenes: Scene[]
   error?: string
+  visualWarnings: VisualWarning[]
 }
 
 export interface VideoSummary {
@@ -50,6 +59,27 @@ export interface VideoDetail {
   coverageSceneMap: number[]
   videoUrl: string
   posterUrl?: string
+  /** True when captions are rendered into the frames; null when unknown. */
+  captionsBurnedIn?: boolean | null
+  visualWarnings?: VisualWarning[]
+  request?: VideoRequest
+}
+
+/** The inputs a video was generated from (used by Edit and Duplicate). */
+export interface VideoRequest {
+  prompt: string
+  audience: string
+  style: string
+  durationSec: number
+  sourceDocument: { id: string; name: string } | null
+}
+
+export type LibrarySort = 'newest' | 'oldest' | 'title' | 'duration'
+
+export interface VideoPage {
+  videos: VideoSummary[]
+  total: number
+  nextOffset: number | null
 }
 
 export interface GenerationInput {
@@ -58,4 +88,6 @@ export interface GenerationInput {
   style: string
   durationSec: number
   sourceFile?: File
+  /** Reuse a document already stored with an earlier video. */
+  sourceDocumentId?: string
 }
