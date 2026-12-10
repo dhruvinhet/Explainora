@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { BrandLink } from '../../components/BrandLink'
+import { usePublicStats } from '../../hooks'
 import { signIn, signUp } from '../../lib/auth'
 import styles from './Auth.module.css'
 
@@ -12,6 +13,7 @@ export function Auth() {
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const stats = usePublicStats()
   const notice = searchParams.get('reset') === 'success'
     ? 'Password reset complete. Sign in with your new password.'
     : searchParams.get('password') === 'changed'
@@ -76,11 +78,12 @@ export function Auth() {
           <span className={styles.kicker}>{signingUp ? 'Start making' : 'Welcome back'}</span>
           <h1>{signingUp ? <>Ideas in.<br /><em>Videos out.</em></> : <>Pick up where<br /><em>you left off.</em></>}</h1>
           <p>{signingUp ? 'Create visual explanations from any question, with every scene planned, narrated, and rendered for you.' : 'Your videos, active renders, and next big questions are waiting in the studio.'}</p>
-          <div className={styles.proof}>
-            <span><b>2.8k+</b> explanations</span>
-            <i />
-            <span><b>~6 min</b> average render</span>
-          </div>
+          {stats && (
+            <div className={styles.proof}>
+              <span><b>{stats.explanations.toLocaleString()}</b> explanations generated</span>
+              {stats.averageScenes !== null && <><i /><span><b>{stats.averageScenes}</b> scenes on average</span></>}
+            </div>
+          )}
         </section>
 
         <section className={styles.card} aria-labelledby="auth-title">

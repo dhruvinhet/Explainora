@@ -2087,6 +2087,53 @@ def _library_matches(item: Dict[str, Any], query: Dict[str, Any]) -> bool:
     return not query["q"] or query["q"].lower() in str(item.get("title") or "").lower()
 
 
+PUBLIC_STATS_TTL_SECONDS = 600
+_public_stats_lock = threading.Lock()
+_public_stats_cache: Optional[Tuple[float, Dict[str, Any]]] = None
+
+
+def _local_public_stats() -> Dict[str, int]:
+    videos = scenes = 0
+    if OUTPUT_DIR.is_dir():
+        for manifest_path in OUTPUT_DIR.glob("*/manifest.json"):
+            manifest = _load_video_manifest(manifest_path.parent.name)
+            if manifest is None or not (manifest_path.parent / "final.mp4").is_file():
+                continue
+            videos += 1
+            scenes += len(_manifest_video_detail(manifest_path.parent.name, manifest)["scenes"])
+    return {"videos": videos, "scenes": scenes}
+
+
+@app.route("/api/public/stats", methods=["GET"])
+def public_stats():
+    """Real product totals for the public site, counted from stored videos.
+
+    Cached in process and by browsers for ten minutes so the homepage never
+    puts per-visit load on the database.
+    """
+    global _public_stats_cache
+    now = time.monotonic()
+    with _public_stats_lock:
+        cached = _public_stats_cache
+    if cached is None or now - cached[0] >= PUBLIC_STATS_TTL_SECONDS:
+        try:
+            counts = supabase_store.public_stats() if supabase_store.enabled else _local_public_stats()
+        except Exception as exc:
+            app.logger.warning("Public stats unavailable: %s", type(exc).__name__)
+            return jsonify({"error": "Statistics are temporarily unavailable", "code": "stats_unavailable"}), 503
+        videos, scenes = int(counts["videos"]), int(counts["scenes"])
+        cached = (now, {
+            "explanations": videos,
+            "scenesRendered": scenes,
+            "averageScenes": round(scenes / videos, 1) if videos else None,
+        })
+        with _public_stats_lock:
+            _public_stats_cache = cached
+    response = jsonify(cached[1])
+    response.headers["Cache-Control"] = f"public, max-age={PUBLIC_STATS_TTL_SECONDS}"
+    return response
+
+
 @app.route("/api/videos", methods=["GET"])
 def list_videos():
     """One page of the library: {videos, total, next_offset}.

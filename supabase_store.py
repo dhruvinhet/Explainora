@@ -681,6 +681,18 @@ class SupabaseStore:
                 signed[path] = f"{self.url.rstrip('/')}{url}" if url.startswith("/") else url
         return signed
 
+    def public_stats(self) -> Dict[str, int]:
+        """Product-wide totals for the public site: published videos and their scenes."""
+        if not self.client:
+            raise RuntimeError("Supabase is not configured")
+        videos = self.client.table("videos").select("id", count="exact", head=True).execute()  # type: ignore[union-attr]
+        scenes = self.client.table("video_scenes").select(  # type: ignore[union-attr]
+            "id", count="exact", head=True
+        ).not_.is_("video_id", "null").execute()
+        if not isinstance(videos.count, int) or not isinstance(scenes.count, int):
+            raise RuntimeError("Supabase returned no count")
+        return {"videos": videos.count, "scenes": scenes.count}
+
     def list_video_page(
         self,
         user_id: Optional[str],

@@ -106,6 +106,20 @@ export function sendSupportMessage(message: string, previousTopic: string | null
   })
 }
 
+export interface PublicStats {
+  explanations: number
+  scenesRendered: number
+  averageScenes: number | null
+}
+
+/** Real product totals counted from stored videos (cached by the server). */
+export function getPublicStats() {
+  return apiRequest<PublicStats>('/public/stats', {
+    allowAnonymous: true,
+    signal: AbortSignal.timeout(10000),
+  })
+}
+
 export interface AccountQuota {
   planId: 'free' | 'pro' | 'pro_ultra'
   limit: number
