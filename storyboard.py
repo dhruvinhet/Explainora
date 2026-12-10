@@ -43,7 +43,8 @@ TEMPLATE_GUIDE = """Diagram templates (pick the one whose structure IS the idea;
 Limits: label max 40 characters, detail max 110, values are plain numbers in charts."""
 
 STORYBOARD_SYSTEM_PROMPT = """You turn a finished written answer into the scenes of a narrated explainer video.
-The answer is the content; do not add new claims and do not drop any part of it.
+The answer is the content; do not add new claims and do not drop any part of it. Keep the answer's
+qualifiers ("usually", "about", "in healthy people"): a shortened sentence must stay exactly as true.
 
 Rules:
 - One idea per scene. Scene 1 gives the direct answer. Then the steps in order, the worked example
@@ -90,7 +91,9 @@ label must be exactly the marked phrase. Fix every listed problem with the small
   for this: the narration of a scene whose only problems are unsaid labels is kept exactly as it is.
 - A diagram that cannot be drawn: shorten or correct its data.
 - Length or coverage problems: rewrite whole sentences so they read as natural, grammatical speech, and mark
-  the labels in the new sentences.
+  the labels in the new sentences. To lengthen, say more of what the answer itself explains (its steps,
+  example, analogy, key terms) in more detail; never add claims, qualifiers or filler the answer does not
+  contain, and never drop a qualifier the answer has ("in healthy people", "usually", "about").
 Keep scenes without problems unchanged.
 Return the complete storyboard at the top level, in the same shape:
 {"title": "...", "scenes": [{"title": "...", "narration": "...", "template": "...", "visual": {...},

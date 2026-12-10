@@ -33,12 +33,12 @@ ANSWER_SCHEMA_TEXT = """{
   "direct_answer": "2-3 sentences that answer the question outright, before any build-up",
   "steps": [{"heading": "max 6 words", "explanation": "2-4 sentences: one stage of the mechanism or reasoning"}],
   "example": "a concrete worked example or specific real case, walked through; with numbers where the topic has quantities",
-  "numbers": ["at most 3 well-established figures, rates, sizes, dates or formulas (may be empty)"],
+  "numbers": ["at most 3 well-established real-world figures, rates, sizes, dates or formulas, never values assumed for the example (may be empty)"],
   "analogy": "one everyday analogy that maps onto the mechanism (say where it breaks down if it matters)",
   "misconception": "the most common wrong belief about this and why it is wrong (or empty string)",
   "key_terms": [{"term": "1-4 words", "definition": "one plain sentence"}],
   "takeaways": ["one complete sentence the viewer should remember"],
-  "calculations": [{"expression": "1000 * (1 + 0.05) ^ 10", "result": 1628.89}]
+  "calculations": [{"expression": "the arithmetic behind one number stated above", "result": 0}]
 }"""
 
 WRITER_SYSTEM_PROMPT = """You are an expert teacher writing the single best answer to a learner's question.
@@ -96,13 +96,14 @@ Rules:
 - quote: the exact problem text, copied verbatim (at most 25 words).
 - fix: the corrected statement in plain words.
 - severity: "major" if a reader would learn something false, "minor" if it is imprecise or unclear.
-- key_numbers: judge every entry of the request's key_numbers list: "correct" only if you are highly
-  confident it is exactly right, otherwise "wrong" or "unsure".
+- key_numbers: judge every entry of the request's key_numbers list: "correct" only if it is a real-world fact
+  you are highly confident is exactly right and current; "example" if it is only a value assumed for the
+  example; otherwise "wrong" or "unsure".
 
 Return JSON only:
 {"issues": [{"type": "mechanism|currency|comparison|fact|analogy|overclaim|audience", "severity": "major|minor",
   "quote": "...", "problem": "...", "fix": "..."}],
- "key_numbers": [{"index": 0, "verdict": "correct|wrong|unsure"}]}
+ "key_numbers": [{"index": 0, "verdict": "correct|example|wrong|unsure"}]}
 Use "issues": [] when there is nothing to fix."""
 
 REVISER_SYSTEM_PROMPT = """You are the author of the answer below. An independent reviewer found the listed
@@ -426,7 +427,11 @@ def write_answer(
 
     def parse(raw: Any) -> Dict[str, Any]:
         answer = normalize_answer(raw, limits)
-        answer["calculations"] = check_calculations(raw.get("calculations"))
+        # Every calculation is re-checked; only those behind a number the
+        # answer states are kept.
+        stated = {n for text in _answer_texts(answer) for n in number_tokens(text)}
+        answer["calculations"] = [c for c in check_calculations(raw.get("calculations"))
+                                  if _computed_tokens([dict(c, expression="")]) & stated]
         return answer
 
     draft = parse(call(WRITER_SYSTEM_PROMPT, request, 6000, "answer_draft", job_id, parse, 3))

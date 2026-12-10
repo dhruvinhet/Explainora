@@ -1324,9 +1324,10 @@ def _director_request_kwargs(
     elif provider in {"groq", "openrouter", "cerebras"}:
         kwargs["response_format"] = {"type": "json_object"}
         if stage.startswith("answer_review") and provider in {"groq", "cerebras"}:
-            # The reviewer reasons briefly (low effort catches the same errors
-            # as medium in about half the time) under a tight time limit.
-            extra_body = {"reasoning_effort": os.environ.get("REVIEWER_REASONING_EFFORT", "low")}
+            # The reviewer reasons at medium effort (1-2 s; it caught more
+            # reasoning errors than low, and high takes 2-4 s) under a tight
+            # time limit.
+            extra_body = {"reasoning_effort": os.environ.get("REVIEWER_REASONING_EFFORT", "medium")}
             kwargs["timeout"] = max(5.0, float(os.environ.get("REVIEWER_TIMEOUT_SECONDS", "20")))
             kwargs["_max_capacity_wait"] = float(os.environ.get("REVIEWER_CAPACITY_WAIT_SECONDS", "5"))
         elif model_lower.startswith(("openai/gpt-oss-", "gpt-oss-")):

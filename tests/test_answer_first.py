@@ -471,3 +471,11 @@ def test_one_template_may_not_fill_most_of_the_video():
     scenes = [{"template": "process"}] * 5 + [{"template": "chart"}, {"template": "comparison"}, {"template": "parts"}]
     assert "template process is used in 5 of 8 scenes (at most 3)" in sb.template_overuse(scenes)
     assert sb.template_overuse([{"template": "process"}] * 3 + [{"template": "chart"}] * 3 + [{"template": "stat"}] * 2) == ""
+
+
+def test_example_values_are_not_promoted_and_unused_calculations_are_dropped():
+    extra = dict(DRAFT, calculations=DRAFT["calculations"] + [{"expression": "2 + 2", "result": 4}])
+    review = {"issues": [], "key_numbers": [{"index": 0, "verdict": "example"}]}
+    answer = aw.write_answer("q", "beginner", 60, call_json=fake_call({"answer_draft": [extra], "answer_review": [review]}))
+    assert answer["numbers"] == []
+    assert [c["expression"] for c in answer["calculations"]] == ["1000*1.1^2"]
