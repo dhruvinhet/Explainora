@@ -1,0 +1,368 @@
+"""
+storyboard.py - Turn the written answer into scenes: one idea, one diagram each.
+
+Every scene has spoken narration and a diagram chosen from the template
+library (``diagram_templates``) and filled with structured data. A scene is
+only accepted when its diagram can be drawn and every label on it is said in
+the narration (so each label can appear exactly when it is spoken). Together
+the scenes must cover every part of the answer and fit the requested length.
+
+Failing scenes are sent back to the model with the exact problems (at most two
+repair rounds, keeping the better version each time). Anything still wrong is
+repaired deterministically: list items the narration never mentions are
+dropped when the diagram stays meaningful; a diagram that cannot be drawn
+becomes a key-term card built from the scene's own narration and is reported
+as a fallback in the quality warnings.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import re
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import diagram_templates as dt
+from word_timing import find_phrase
+
+MAX_REPAIR_ROUNDS = 2
+SCENE_SECONDS = 14.0          # planned length of one scene
+MAX_SCENE_SECONDS = 24.0      # longest a single diagram may stay up
+MIN_SCENE_SECONDS = 5.0
+
+TEMPLATE_GUIDE = """Diagram templates (pick the one whose structure IS the idea; fill only real content):
+- process: ordered stages of a mechanism or procedure. {"steps":[{"label":"...","detail":"..."}]} 2-6 steps (never 1)
+- comparison: two options, states or before/after. {"left":{"title":"...","points":[{"label":"...","detail":"..."}]},"right":{...},"verdict":"one-line conclusion"} 1-4 points a side
+- parts: components of one thing. {"object":"...","layout":"radial" or "layers","parts":[{"label":"...","detail":"..."}]} 2-6 parts; layers = stacked top to bottom
+- cycle: a loop that repeats. {"center":"...","stages":[{"label":"...","detail":"..."}]} 3-6 stages
+- chart: real quantities. Bars: {"kind":"bar","unit":"$ or % or empty","y_label":"...","bars":[{"label":"...","value":123}]} 2-8 bars.
+  Line: {"kind":"line","unit":"...","x":["0","10","20"],"x_label":"...","series":[{"label":"...","values":[1,2,3]}]} 1-3 series, one value per x label
+- timeline: events in time order. {"events":[{"when":"1796","label":"...","detail":"..."}]} 2-6 events
+- keyterm: define one term or formula. {"term":"...","definition":"one sentence","formula":"optional, e.g. A = P(1 + r)^n","symbols":[{"symbol":"A","label":"final amount"}]}
+- stat: 1-4 headline numbers. {"stats":[{"value":"$4,322","label":"...","detail":"..."}]} value is a short figure (max 14 characters)
+Limits: label max 40 characters, detail max 110, values are plain numbers in charts."""
+
+STORYBOARD_SYSTEM_PROMPT = """You turn a finished written answer into the scenes of a narrated explainer video.
+The answer is the content; do not add new claims and do not drop any part of it.
+
+Rules:
+- One idea per scene. Scene 1 gives the direct answer. Then the steps in order, the worked example
+  (with its numbers), the analogy, the misconception if there is one, and the last scene recaps the takeaways.
+  Short parts may share a scene; a long step may take two scenes.
+- narration is what the narrator says: natural spoken sentences for the stated audience, no stage directions,
+  no "in this scene", no markdown. Keep each scene's narration within its word range.
+- The diagram must show what the narration explains, using the template whose structure matches the idea
+  (sequence -> process or timeline, components -> parts, two things -> comparison, loop -> cycle,
+  quantities -> chart or stat, a definition or formula -> keyterm). Never use a diagram as decoration.
+- Write each scene's narration first and mark every phrase that will be a diagram label with double square
+  brackets, then copy the marked phrases into the diagram exactly as written. Example narration:
+  "First the [[microphone listens]] to the engine hum. Then the [[chip flips the wave]]." gives step labels
+  "microphone listens" and "chip flips the wave". Every label (step/part/stage/event/bar/series/stat labels,
+  comparison points, the key term, symbol meanings) must be a marked 1-4 word phrase of its scene's narration,
+  in the order spoken: each label appears on screen at the moment it is said. Headings (comparison titles,
+  the parts object, the cycle center, the verdict) appear with their content and need not be said.
+  The narration must still read as natural, grammatical speech. Details (max 110 characters) may add a fact
+  that agrees with the narration.
+- A scene's diagram shows the inside of its one idea: its 2-6 stages, parts, sides, events or numbers.
+  Never draw a single box: a process needs at least 2 steps, a cycle 3 stages. Use keyterm only for a
+  definition or formula.
+- Use real numbers from the answer in charts and stats; never invent data.
+- covers lists which parts of the answer the scene delivers: "answer", "step:1", "step:2", ...,
+  "example", "analogy", "misconception", "takeaways".
+- key_terms lists answer key terms that appear on this scene's diagram.
+
+""" + TEMPLATE_GUIDE + """
+
+Return exactly one JSON object:
+{"title": "video title", "scenes": [{"title": "max 60 chars", "narration": "...", "template": "process",
+  "visual": {...template data...}, "covers": ["answer"], "key_terms": ["..."]}]}"""
+
+REPAIR_SYSTEM_PROMPT = """You are fixing a storyboard for a narrated explainer video. Each scene has narration and a
+diagram from a fixed template library; the problems found by an automatic checker are listed.
+Narration marks each diagram label with double square brackets, e.g. "the [[chip flips the wave]]", and the
+label must be exactly the marked phrase. Fix every listed problem with the smallest change. For a label that
+is not said, prefer changing the LABEL to a 1-4 word phrase the narration already says (and mark it); only
+reword the narration when no phrase fits, and keep it natural, grammatical speech - never paste a label into a
+sentence where it does not belong; shorten or correct diagram data
+that cannot be drawn; adjust narration length when the word count is off. Keep scenes without problems unchanged.
+Return the complete storyboard at the top level, in the same shape:
+{"title": "...", "scenes": [{"title": "...", "narration": "...", "template": "...", "visual": {...},
+  "covers": [...], "key_terms": [...]}]}
+
+""" + TEMPLATE_GUIDE
+
+
+# ----------------------------------------------------------------------------
+# Budget
+# ----------------------------------------------------------------------------
+
+def scene_budget(target_seconds: float) -> Dict[str, Any]:
+    """Scene count and narration words for a video of ``target_seconds``."""
+    from duration_calibrator import duration_budget
+
+    target = max(20.0, float(target_seconds))
+    count = max(3, min(12, int(round(target / SCENE_SECONDS))))
+    budget = duration_budget(target, count)
+    words = int(budget["target_words"])
+    wps = words / max(1.0, float(budget["spoken_target_seconds"]))
+    per_scene = words / count
+    return {
+        "scene_count": count,
+        "scene_count_range": [max(3, count - 1), min(14, count + 2)],
+        "total_words": words,
+        "total_words_range": [int(words * 0.85), int(math.ceil(words * 1.12))],
+        "scene_words": int(round(per_scene)),
+        "scene_words_range": [max(10, int(MIN_SCENE_SECONDS * wps)), int(MAX_SCENE_SECONDS * wps)],
+        "words_per_second": round(wps, 3),
+    }
+
+
+# ----------------------------------------------------------------------------
+# Validation
+# ----------------------------------------------------------------------------
+
+def _words(text: str) -> List[Dict[str, Any]]:
+    return [{"word": w} for w in str(text or "").split()]
+
+
+def required_covers(answer: Dict[str, Any]) -> List[str]:
+    tags = ["answer"] + [f"step:{i}" for i in range(1, len(answer.get("steps") or []) + 1)] + ["example"]
+    if answer.get("analogy"):
+        tags.append("analogy")
+    if answer.get("misconception"):
+        tags.append("misconception")
+    tags.append("takeaways")
+    return tags
+
+
+def _norm_text(text: str) -> str:
+    return " " + re.sub(r"[^a-z0-9]+", " ", str(text or "").casefold()).strip() + " "
+
+
+def check_scene(scene: Any, budget: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Normalized scene (or None if unusable) and the problems found."""
+    if not isinstance(scene, dict):
+        return None, ["scene must be an object"]
+    problems: List[str] = []
+    title = re.sub(r"\s+", " ", str(scene.get("title") or "")).strip()[:80]
+    marked = re.sub(r"\s+", " ", str(scene.get("narration") or "")).strip()
+    narration = strip_marks(marked)
+    template = str(scene.get("template") or "").strip().lower()
+    if not title:
+        problems.append("title is empty")
+    word_count = len(narration.split())
+    low, high = budget["scene_words_range"]
+    if word_count < low:
+        problems.append(f"narration has {word_count} words; needs at least {low}")
+    elif word_count > high:
+        problems.append(f"narration has {word_count} words; split the idea or cut to at most {high}")
+    covers = [str(c).strip().lower() for c in scene.get("covers") or [] if str(c).strip()]
+    key_terms = [str(t).strip() for t in scene.get("key_terms") or [] if str(t).strip()]
+    try:
+        visual = dt.validate_visual(template, scene.get("visual"))
+    except dt.VisualError as exc:
+        return {"title": title, "narration": narration, "template": template, "visual": scene.get("visual"),
+                "covers": covers, "key_terms": key_terms, "marked_narration": marked}, problems + [f"diagram: {exc}"]
+    normalized = {"title": title, "narration": narration, "template": template, "visual": visual,
+                  "covers": covers, "key_terms": key_terms, "marked_narration": marked}
+    unsaid = unsaid_labels(normalized)
+    if unsaid:
+        problems.append("these diagram labels are not said in the narration: " + "; ".join(f'"{u}"' for u in unsaid))
+    if template != "keyterm" and len(dt.spoken_labels(template, visual)) < 2:
+        problems.append("diagram needs at least 2 labelled elements (or use keyterm for a single definition)")
+    return normalized, problems
+
+
+def strip_marks(text: str) -> str:
+    """Narration as spoken: label marks removed."""
+    text = re.sub(r"\[\[\s*(.*?)\s*\]\]", r"\1", str(text or ""))
+    return re.sub(r"\s+", " ", text.replace("[[", "").replace("]]", "")).strip()
+
+
+def unsaid_labels(scene: Dict[str, Any]) -> List[str]:
+    words = _words(scene["narration"])
+    return [label for label in dt.spoken_labels(scene["template"], scene["visual"]) if find_phrase(words, label) is None]
+
+
+def check_storyboard(raw: Any, answer: Dict[str, Any], budget: Dict[str, Any]) -> Dict[str, Any]:
+    """All scenes normalized, per-scene problems and storyboard-wide problems."""
+    scenes_in = raw.get("scenes") if isinstance(raw, dict) else None
+    if not isinstance(scenes_in, list) or not scenes_in:
+        return {"title": "", "scenes": [], "scene_problems": {}, "global_problems": ["scenes must be a non-empty list"],
+                "terms_not_shown": [], "terms_not_said": []}
+    scenes, scene_problems = [], {}
+    for index, scene in enumerate(scenes_in):
+        normalized, problems = check_scene(scene, budget)
+        scenes.append(normalized if normalized is not None else {"title": "", "narration": "", "template": "",
+                                                                   "visual": None, "covers": [], "key_terms": []})
+        if problems:
+            scene_problems[index] = problems
+    global_problems = []
+    low, high = budget["scene_count_range"]
+    if not low <= len(scenes) <= high:
+        global_problems.append(f"use {low}-{high} scenes (got {len(scenes)})")
+    total = sum(len(s["narration"].split()) for s in scenes)
+    t_low, t_high = budget["total_words_range"]
+    if not t_low <= total <= t_high:
+        global_problems.append(f"total narration is {total} words; it must be {t_low}-{t_high} to fit the video length")
+    covered = {c for s in scenes for c in s["covers"]}
+    missing = [tag for tag in required_covers(answer) if tag not in covered]
+    if missing:
+        global_problems.append("parts of the answer no scene covers: " + ", ".join(missing))
+    visible = _norm_text(" ".join(
+        dt.visible_text(s["template"], s["visual"]) for s in scenes if isinstance(s.get("visual"), dict)
+    ))
+    narrated = _norm_text(" ".join(s["narration"] for s in scenes))
+    terms_not_shown = [t["term"] for t in answer.get("key_terms") or [] if _norm_text(t["term"]) not in visible]
+    terms_not_said = [t for t in terms_not_shown if _norm_text(t) not in narrated]
+    title = re.sub(r"\s+", " ", str(raw.get("title") or answer.get("title") or "")).strip()[:90]
+    return {"title": title, "scenes": scenes, "scene_problems": scene_problems, "global_problems": global_problems,
+            "terms_not_shown": terms_not_shown, "terms_not_said": terms_not_said}
+
+
+def _problem_count(result: Dict[str, Any]) -> int:
+    return sum(len(p) for p in result["scene_problems"].values()) + len(result["global_problems"])
+
+
+# ----------------------------------------------------------------------------
+# Deterministic repair (after the model's repair rounds)
+# ----------------------------------------------------------------------------
+
+_LIST_KEYS = {"process": "steps", "cycle": "stages", "parts": "parts", "timeline": "events", "stat": "stats"}
+
+
+def _first_sentence(text: str, limit: int) -> str:
+    sentence = re.split(r"(?<=[.!?])\s+", text.strip())[0] if text.strip() else ""
+    if len(sentence) > limit:
+        sentence = sentence[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return sentence
+
+
+def keyterm_fallback(scene: Dict[str, Any]) -> Dict[str, Any]:
+    term = scene["title"][: dt.LABEL_MAX].strip() or "Key idea"
+    return {"term": term, "definition": _first_sentence(scene["narration"], 180) or term, "formula": "", "symbols": []}
+
+
+def repair_scene(scene: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Best drawable version of a scene and the kind of repair made (if any)."""
+    scene = copy.deepcopy(scene)
+    try:
+        scene["visual"] = dt.validate_visual(scene["template"], scene["visual"])
+    except dt.VisualError:
+        scene["template"], scene["visual"] = "keyterm", keyterm_fallback(scene)
+        return scene, "fallback"
+    unsaid = set(unsaid_labels(scene))
+    if not unsaid:
+        return scene, None
+    key = _LIST_KEYS.get(scene["template"])
+    if key:
+        kept = [item for item in scene["visual"][key] if item["label"] not in unsaid]
+        low = dt.LIMITS[scene["template"]][0]
+        if len(kept) >= max(low, 2 if scene["template"] != "stat" else 1):
+            candidate = dict(scene["visual"], **{key: kept})
+            try:
+                scene["visual"] = dt.validate_visual(scene["template"], candidate)
+                if not unsaid_labels(scene):
+                    return scene, "trimmed"
+            except dt.VisualError:
+                pass
+    return scene, "unsynced"
+
+
+# ----------------------------------------------------------------------------
+# Build
+# ----------------------------------------------------------------------------
+
+def _default_call() -> Callable[..., Dict[str, Any]]:
+    from director import _call_json
+
+    return _call_json
+
+
+def _unwrap(data: Any) -> Any:
+    """Accept {"storyboard": {...}} as well as the storyboard itself."""
+    if isinstance(data, dict) and not isinstance(data.get("scenes"), list) and isinstance(data.get("storyboard"), dict):
+        return data["storyboard"]
+    return data
+
+
+def _shape_validator(data: Dict[str, Any]) -> None:
+    scenes = _unwrap(data).get("scenes")
+    if not isinstance(scenes, list) or not scenes:
+        raise ValueError("scenes must be a non-empty list")
+    for index, scene in enumerate(scenes):
+        if not isinstance(scene, dict) or not str(scene.get("narration") or "").strip():
+            raise ValueError(f"scene {index + 1} needs narration")
+        if str(scene.get("template") or "").strip().lower() not in dt.TEMPLATES:
+            raise ValueError(f"scene {index + 1} template must be one of {', '.join(dt.TEMPLATES)}")
+
+
+def _for_model(result: Dict[str, Any]) -> Dict[str, Any]:
+    scenes = []
+    for scene in result["scenes"]:
+        shown = {k: v for k, v in scene.items() if k != "marked_narration"}
+        shown["narration"] = scene.get("marked_narration") or scene["narration"]
+        scenes.append(shown)
+    return {"title": result["title"], "scenes": scenes}
+
+
+def build_storyboard(
+    answer: Dict[str, Any],
+    prompt: str,
+    audience: str,
+    target_seconds: float,
+    *,
+    job_id: Optional[str] = None,
+    call_json: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Scenes for the video plus a ``quality`` record of what was repaired."""
+    call = call_json or _default_call()
+    budget = scene_budget(target_seconds)
+    answer_view = {k: v for k, v in answer.items() if k not in ("markdown", "issues_fixed", "reviewed")}
+    request = {"question": prompt, "audience": audience or "general learner", "budget": budget, "answer": answer_view}
+    raw = call(STORYBOARD_SYSTEM_PROMPT, request, 9000, "storyboard", job_id, _shape_validator, 3)
+    best = check_storyboard(_unwrap(raw), answer, budget)
+    first_pass_problems = {"scenes": len(best["scene_problems"]), "global": list(best["global_problems"])}
+    rounds = 0
+    while _problem_count(best) and rounds < MAX_REPAIR_ROUNDS:
+        rounds += 1
+        problems = {
+            "scene_problems": {f"scene {i + 1}": p for i, p in best["scene_problems"].items()},
+            "storyboard_problems": best["global_problems"],
+        }
+        try:
+            fixed = call(REPAIR_SYSTEM_PROMPT, {**request, "storyboard": _for_model(best), "problems": problems},
+                         9000, "storyboard_repair", job_id, _shape_validator, 2)
+        except Exception as exc:  # noqa: BLE001 - keep the best version so far
+            print(f"[storyboard] repair round {rounds} failed: {type(exc).__name__}: {str(exc)[:200]}")
+            break
+        candidate = check_storyboard(_unwrap(fixed), answer, budget)
+        if _problem_count(candidate) <= _problem_count(best):
+            best = candidate
+    scenes, repairs = [], []
+    usable = [(i, s) for i, s in enumerate(best["scenes"]) if s.get("narration", "").strip()]
+    for index, (source_index, scene) in enumerate(usable):
+        problems = best["scene_problems"].get(source_index)
+        if not scene.get("title"):
+            scene = dict(scene, title=_first_sentence(scene["narration"], 60).rstrip(".…") or "Key idea")
+        repaired, kind = repair_scene(scene) if problems else (scene, None)
+        if kind:
+            repairs.append({"scene": index + 1, "kind": kind, "problems": problems})
+        repaired.pop("marked_narration", None)
+        scenes.append({**repaired, "index": index})
+    if not scenes:
+        raise RuntimeError("The storyboard had no usable scenes")
+    return {
+        "title": best["title"] or answer.get("title") or prompt,
+        "scenes": scenes,
+        "budget": budget,
+        "quality": {
+            "first_pass_scenes_with_problems": first_pass_problems["scenes"],
+            "first_pass_global_problems": first_pass_problems["global"],
+            "repair_rounds": rounds,
+            "remaining_global_problems": best["global_problems"],
+            "key_terms_not_shown": best["terms_not_shown"],
+            "key_terms_not_said": best["terms_not_said"],
+            "repairs": repairs,
+        },
+    }

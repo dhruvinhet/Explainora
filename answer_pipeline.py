@@ -1,0 +1,382 @@
+"""
+answer_pipeline.py - The answer-first video pipeline.
+
+1. ``answer_writer`` writes and critiques the written answer (stored on the job).
+2. ``storyboard`` turns the answer into scenes: narration + a template diagram.
+3. Optionally the owner reviews/edits the script before rendering.
+4. Scenes are voiced and rendered in parallel; each finished scene is
+   appended to the live stream and reported, so Studio fills in progressively.
+
+Word timings come from the narrator's own phoneme durations (Kokoro); when
+the narrator cannot report them, forced alignment by speech recognition is
+used, and an even spread over the measured audio is the last resort. The same
+per-word timings drive the diagram reveals, the burnt-in captions (when on)
+and the player transcript/captions.
+
+The module knows nothing about Flask or the database: ``app.py`` passes hooks.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+import diagram_templates as dt
+from answer_writer import write_answer
+from scene_renderer import render_scene
+from storyboard import build_storyboard, scene_budget
+
+SCENE_WORKERS = max(1, int(os.environ.get("SCENE_WORKERS", "3")))
+TTS_WORKERS = max(1, int(os.environ.get("TTS_WORKERS", "2")))
+_tts_slots = threading.BoundedSemaphore(TTS_WORKERS)
+
+
+@dataclass
+class Hooks:
+    """Callbacks into the host application (all optional)."""
+
+    stage: Callable[[str, int, str], None] = lambda stage, progress, detail: None
+    answer_ready: Callable[[Dict[str, Any]], None] = lambda answer: None
+    script_ready: Callable[[Dict[str, Any]], None] = lambda storyboard: None
+    review: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None
+    scene_started: Callable[[int], None] = lambda index: None
+    scene_ready: Callable[[int, Dict[str, Any]], None] = lambda index, info: None
+    cancel_check: Callable[[], None] = lambda: None
+    timings: Dict[str, float] = field(default_factory=dict)
+
+
+# ----------------------------------------------------------------------------
+# Script edits from the review step
+# ----------------------------------------------------------------------------
+
+def apply_script_edits(storyboard: Dict[str, Any], edits: Any) -> Dict[str, Any]:
+    """Storyboard with the owner's title/narration edits applied.
+
+    Only text the owner can see is editable; diagrams stay as planned. An
+    edited scene is re-checked so the quality report says if the new wording
+    no longer names a label (it is still rendered, with that label timed
+    between its neighbours). Raises ValueError for unusable edits.
+    """
+    if not isinstance(edits, dict):
+        raise ValueError("edits must be an object")
+    result = json.loads(json.dumps(storyboard))
+    scenes = result["scenes"]
+    edited = edits.get("scenes") or []
+    if not isinstance(edited, list):
+        raise ValueError("scenes must be a list")
+    budget = storyboard.get("budget") or scene_budget(60)
+    for item in edited:
+        if not isinstance(item, dict):
+            raise ValueError("each scene edit must be an object")
+        try:
+            index = int(item.get("index"))
+        except (TypeError, ValueError):
+            raise ValueError("each scene edit needs its index") from None
+        if not 0 <= index < len(scenes):
+            raise ValueError(f"scene {index + 1} does not exist")
+        scene = scenes[index]
+        if "title" in item:
+            title = " ".join(str(item.get("title") or "").split())
+            if not 1 <= len(title) <= 80:
+                raise ValueError(f"scene {index + 1} title must be 1-80 characters")
+            scene["title"] = title
+        if "narration" in item:
+            narration = " ".join(str(item.get("narration") or "").split())
+            words = len(narration.split())
+            if not 3 <= words <= int(budget["scene_words_range"][1] * 1.5):
+                raise ValueError(f"scene {index + 1} narration must be 3-{int(budget['scene_words_range'][1] * 1.5)} words")
+            scene["narration"] = narration
+        scene["edited"] = True
+    if edits.get("title"):
+        title = " ".join(str(edits["title"]).split())
+        if not 1 <= len(title) <= 90:
+            raise ValueError("title must be 1-90 characters")
+        result["title"] = title
+    return result
+
+
+# ----------------------------------------------------------------------------
+# Narration and word timings
+# ----------------------------------------------------------------------------
+
+def narrate(narration: str, wav: Path, *, job_id: Optional[str]) -> Dict[str, Any]:
+    """Voice one scene and time every written word of its narration."""
+    from tts_engine import audio_duration_seconds, synthesize, word_timestamps
+    from word_timing import align_display_words, proportional_word_spans, read_timings
+
+    with _tts_slots:
+        synthesize(narration, wav, job_id=job_id)
+    seconds = audio_duration_seconds(wav)
+    timings = read_timings(wav)
+    source = (timings or {}).get("source")
+    spoken = (timings or {}).get("words") or []
+    if source != "kokoro_durations":
+        aligned = None
+        try:
+            aligned = word_timestamps(wav, job_id=job_id)
+        except Exception as exc:  # noqa: BLE001 - fall back to an estimate
+            print(f"[answer] forced alignment unavailable: {type(exc).__name__}")
+        if aligned:
+            spoken, source = aligned, "forced_alignment"
+        elif not spoken:
+            spoken = proportional_word_spans(narration.split(), 0.15, max(0.3, seconds - 0.15))
+            source = "estimated"
+    words = align_display_words(narration, spoken)
+    return {"seconds": seconds, "words": words, "timing_source": source or "estimated"}
+
+
+# ----------------------------------------------------------------------------
+# Rendering
+# ----------------------------------------------------------------------------
+
+def _render_one(index: int, scene: Dict[str, Any], *, job_id: str, job_dir: Path, theme: Dict[str, Any],
+                captions: bool, hooks: Hooks) -> Dict[str, Any]:
+    hooks.cancel_check()
+    hooks.scene_started(index)
+    scene_dir = job_dir / "segments" / f"scene_{index + 1:03d}"
+    scene_dir.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    voice = narrate(scene["narration"], scene_dir / "narration.wav", job_id=job_id)
+    hooks.cancel_check()
+    info = render_scene(
+        template=scene["template"], data=scene["visual"], title=scene["title"], theme=theme,
+        words=voice["words"], audio_wav=scene_dir / "narration.wav", scene_dir=scene_dir, captions=captions,
+    )
+    record = {
+        "index": index,
+        "scene_id": index + 1,
+        "title": scene["title"],
+        "narration": scene["narration"],
+        "template": scene["template"],
+        "visual": scene["visual"],
+        "covers": scene.get("covers", []),
+        "words": voice["words"],
+        "timing_source": voice["timing_source"],
+        "render_seconds": round(time.time() - started, 2),
+        **info,
+    }
+    (scene_dir / "scene.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    return record
+
+
+def render_scenes(scenes: List[Dict[str, Any]], *, job_id: str, job_dir: Path, style: Optional[str], captions: bool,
+                  hooks: Hooks, assembler=None, only: Optional[List[int]] = None) -> List[Dict[str, Any]]:
+    """Render ``scenes`` (or just the indexes in ``only``) in parallel, in
+    lesson order as far as possible, appending each to ``assembler``."""
+    theme = dt.theme_for_style(style)
+    targets = [i for i in range(len(scenes)) if only is None or i in only]
+    results: Dict[int, Dict[str, Any]] = {}
+    errors: List[BaseException] = []
+    with ThreadPoolExecutor(max_workers=min(SCENE_WORKERS, max(1, len(targets)))) as pool:
+        futures = {
+            pool.submit(_render_one, i, scenes[i], job_id=job_id, job_dir=job_dir, theme=theme,
+                        captions=captions, hooks=hooks): i
+            for i in targets
+        }
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                record = future.result()
+            except BaseException as exc:  # noqa: BLE001 - re-raised after the pool drains
+                errors.append(exc)
+                for other in futures:
+                    other.cancel()
+                continue
+            results[index] = record
+            if assembler is not None:
+                total = assembler.add_scene(job_dir / "segments" / f"scene_{index + 1:03d}" / "segment.mp4",
+                                            scene_id=index + 1)
+                record["stream_total_seconds"] = round(max(0.0, total), 3)
+            hooks.scene_ready(index, record)
+    if errors:
+        raise errors[0]
+    return [results[i] for i in targets]
+
+
+# ----------------------------------------------------------------------------
+# Quality report
+# ----------------------------------------------------------------------------
+
+def quality_report(storyboard: Dict[str, Any], records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Per-scene checks and the user-facing warnings (same shape as before)."""
+    repairs = {r["scene"]: r["kind"] for r in storyboard.get("quality", {}).get("repairs", [])}
+    fallback = [r["scene_id"] for r in records if repairs.get(r["scene_id"]) == "fallback"]
+    unsynced = [r["scene_id"] for r in records if r.get("cues_missed")]
+    edited_unsynced = [r["scene_id"] for r in records if r.get("cues_missed") and storyboard["scenes"][r["index"]].get("edited")]
+    warnings = []
+    if fallback:
+        warnings.append({"code": "fallback_visual",
+                         "message": "Some scenes use a simple key-idea card instead of a full diagram.",
+                         "scene_ids": fallback})
+    if unsynced:
+        warnings.append({"code": "visual_not_narrated",
+                         "message": "Some diagram labels are not named in the narration, so they appear between the spoken ones.",
+                         "scene_ids": unsynced})
+    cues_total = sum(int(r.get("cues_total") or 0) for r in records)
+    cues_said = sum(int(r.get("cues_said") or 0) for r in records)
+    return {
+        "pipeline": "answer_first",
+        "visual_warnings": warnings,
+        "scenes": [
+            {"scene_id": r["scene_id"], "template": r["template"], "cues_total": r.get("cues_total"),
+             "cues_said": r.get("cues_said"), "cues_missed": r.get("cues_missed"), "repair": repairs.get(r["scene_id"]),
+             "timing_source": r.get("timing_source"), "duration_seconds": r.get("duration_seconds"),
+             "frames_drawn": r.get("frames_drawn")}
+            for r in records
+        ],
+        "visual_narration_match": round(cues_said / cues_total, 4) if cues_total else 1.0,
+        "fallback_scenes": len(fallback),
+        "unsynced_scenes": len(unsynced),
+        "edited_unsynced_scenes": len(edited_unsynced),
+        "storyboard": storyboard.get("quality", {}),
+    }
+
+
+def write_evaluation(path: Path, *, job_id: str, request: Dict[str, Any], answer: Dict[str, Any],
+                     storyboard: Dict[str, Any], records: List[Dict[str, Any]], report: Dict[str, Any],
+                     timings: Dict[str, float], final_duration: float) -> Path:
+    summary = {
+        "pipeline": "answer_first",
+        "visual_warnings": report["visual_warnings"],
+        "problem_3_status": "pass" if not report["visual_warnings"] else "warn",
+        "visual_narration_match": report["visual_narration_match"],
+        "fallback_scenes": report["fallback_scenes"],
+        "unsynced_scenes": report["unsynced_scenes"],
+        "scene_count": len(records),
+        "final_duration_seconds": final_duration,
+        "timings": timings,
+    }
+    data = {
+        "job_id": job_id,
+        "request": request,
+        "summary": summary,
+        "answer_review": {"reviewed": answer.get("reviewed"), "issues_fixed": answer.get("issues_fixed", []),
+                          "calculations": answer.get("calculations", [])},
+        "storyboard_quality": storyboard.get("quality", {}),
+        "scenes": report["scenes"],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+# ----------------------------------------------------------------------------
+# The job
+# ----------------------------------------------------------------------------
+
+def plan_job(payload: Dict[str, Any], *, job_id: str, hooks: Hooks) -> Dict[str, Any]:
+    """Write the answer and the storyboard (or reuse an approved one)."""
+    prompt = str(payload["prompt"]).strip()
+    audience = str(payload.get("audience") or "general learner").strip() or "general learner"
+    target = float(payload["duration_seconds"])
+    started = time.time()
+    hooks.stage("planning", 4, "Writing the answer")
+    answer = write_answer(prompt, audience, target, source_text=str(payload.get("source_text") or ""), job_id=job_id)
+    hooks.timings["answer_seconds"] = round(time.time() - started, 2)
+    hooks.cancel_check()
+    hooks.answer_ready(answer)
+    hooks.stage("planning", 10, "Turning the answer into scenes")
+    storyboard = build_storyboard(answer, prompt, audience, target, job_id=job_id)
+    hooks.timings["script_seconds"] = round(time.time() - started, 2)
+    hooks.cancel_check()
+    return {"answer": answer, "storyboard": storyboard}
+
+
+def finish_storyboard(storyboard: Dict[str, Any]) -> Dict[str, Any]:
+    """Make sure every scene (including edited ones) can be drawn.
+
+    Diagrams were validated and repaired when the storyboard was built and
+    edits only change text, so this normally changes nothing; a diagram that
+    still cannot be drawn becomes a key-idea card and is reported."""
+    from storyboard import keyterm_fallback
+
+    scenes = []
+    repairs = list(storyboard.get("quality", {}).get("repairs", []))
+    for index, scene in enumerate(storyboard["scenes"]):
+        scene = dict(scene, index=index)
+        scene.pop("marked_narration", None)
+        try:
+            scene["visual"] = dt.validate_visual(scene.get("template", ""), scene.get("visual"))
+        except dt.VisualError as exc:
+            scene["template"], scene["visual"] = "keyterm", keyterm_fallback(scene)
+            repairs = [r for r in repairs if r["scene"] != index + 1]
+            repairs.append({"scene": index + 1, "kind": "fallback", "problems": [f"diagram: {exc}"]})
+        scenes.append(scene)
+    result = dict(storyboard, scenes=scenes)
+    result["quality"] = dict(storyboard.get("quality", {}), repairs=repairs)
+    return result
+
+
+def run(payload: Dict[str, Any], *, job_id: str, job_dir: Path, output_dir: Path, captions: bool,
+        hooks: Hooks, planned: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Run the whole job. Returns everything the host needs to publish it."""
+    from incremental_video_assembler import IncrementalVideoAssembler
+    from tts_engine import audio_duration_seconds
+
+    started = time.time()
+    job_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    planned = planned or plan_job(payload, job_id=job_id, hooks=hooks)
+    answer, storyboard = planned["answer"], planned["storyboard"]
+    hooks.script_ready(storyboard)
+    if hooks.review is not None:
+        hooks.stage("review", 12, "Waiting for you to review the script")
+        storyboard = hooks.review(storyboard)
+        hooks.cancel_check()
+    storyboard = finish_storyboard(storyboard)
+    (job_dir / "answer.json").write_text(json.dumps(answer, ensure_ascii=False, indent=2), encoding="utf-8")
+    (job_dir / "storyboard.json").write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    hooks.stage("rendering", 14, f"Voicing and drawing {len(storyboard['scenes'])} scenes")
+    assembler = IncrementalVideoAssembler(job_dir)
+    render_started = time.time()
+    records = render_scenes(storyboard["scenes"], job_id=job_id, job_dir=job_dir, style=payload.get("style"),
+                            captions=captions, hooks=hooks, assembler=assembler)
+    hooks.cancel_check()
+    hooks.stage("finalizing", 95, "Assembling the final video")
+    stream = assembler.finish()
+    final_mp4 = output_dir / "final.mp4"
+    shutil.copy2(stream, final_mp4)
+    final_duration = round(audio_duration_seconds(final_mp4), 3)
+    offsets = assembler.scene_offsets()
+    for record, offset in zip(records, offsets):
+        record["start_seconds"] = offset["start_seconds"]
+    hooks.timings.update({
+        "render_seconds": round(time.time() - render_started, 2),
+        "total_seconds": round(time.time() - started, 2),
+    })
+    report = quality_report(storyboard, records)
+    return {
+        "answer": answer,
+        "storyboard": storyboard,
+        "scenes": records,
+        "report": report,
+        "final_path": final_mp4,
+        "final_duration_seconds": final_duration,
+        "timings": dict(hooks.timings),
+    }
+
+
+def transcript(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Video-time transcript: one entry per scene with absolute word times."""
+    out = []
+    for record in records:
+        offset = float(record.get("start_seconds") or 0.0)
+        out.append({
+            "scene_index": record["index"],
+            "title": record["title"],
+            "start_seconds": round(offset, 3),
+            "duration_seconds": record.get("duration_seconds"),
+            "words": [
+                {"w": w["word"], "s": round(offset + float(w["start"]), 3), "e": round(offset + float(w["end"]), 3)}
+                for w in record.get("words") or []
+            ],
+        })
+    return out

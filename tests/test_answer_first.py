@@ -1,0 +1,233 @@
+"""Answer writer, storyboard and answer-first pipeline (no network: the
+model is a scripted fake and narration is a silent WAV with even timings)."""
+
+import json
+import wave
+from pathlib import Path
+
+import pytest
+
+import answer_pipeline as ap
+import answer_writer as aw
+import storyboard as sb
+
+ANSWER = {
+    "title": "Why compound interest grows faster",
+    "direct_answer": "Compound interest pays interest on earlier interest, so the balance grows faster every year it is left alone.",
+    "steps": [
+        {"heading": "Interest is added", "explanation": "Each year the bank adds interest to the balance."},
+        {"heading": "Interest earns interest", "explanation": "Next year the rate applies to the bigger balance."},
+    ],
+    "example": "Invest $1,000 at 10% a year. After 1 year you have $1,100 and after 2 years you have $1,210.",
+    "numbers": ["$1,000 at 10% becomes $1,210 after 2 years"],
+    "analogy": "It is like a snowball rolling downhill, picking up more snow the bigger it gets.",
+    "misconception": "",
+    "key_terms": [{"term": "Principal", "definition": "The money you first put in."}],
+    "takeaways": ["Start early.", "Leave the interest in."],
+}
+
+
+def fake_call(responses):
+    """call_json stand-in that validates each scripted response like the real one."""
+    calls = []
+
+    def call(system, payload, max_tokens, stage, job_id, validator, attempts):
+        calls.append(stage)
+        last = None
+        for _ in range(attempts):
+            if not responses.get(stage):
+                raise RuntimeError(f"no scripted response for {stage}")
+            data = responses[stage].pop(0)
+            try:
+                validator(data)
+                return data
+            except Exception as exc:  # noqa: BLE001 - mirrors director retries
+                last = exc
+        raise RuntimeError(f"{stage} failed: {last}")
+
+    call.calls = calls
+    return call
+
+
+# ----------------------------------------------------------------------------
+# answer_writer
+# ----------------------------------------------------------------------------
+
+def test_normalize_answer_names_every_missing_part():
+    with pytest.raises(ValueError) as error:
+        aw.normalize_answer({"title": "x", "direct_answer": "too short", "steps": [], "example": "there are no numbers anywhere in this example sentence, which is a long one about saving money",
+                             "analogy": "", "key_terms": [], "takeaways": []}, aw.answer_limits(60))
+    message = str(error.value)
+    for part in ("direct_answer", "steps", "example must include actual numbers", "analogy", "key_terms", "takeaways"):
+        assert part in message
+
+
+def test_calculations_are_checked_deterministically():
+    assert aw.evaluate_expression("1000 * (1 + 0.1) ^ 2") == pytest.approx(1210)
+    assert aw.check_calculations([{"expression": "1000 * 1.1 ^ 2", "result": 1210}])[0]["result"] == pytest.approx(1210)
+    with pytest.raises(ValueError, match="1,210.00"):
+        aw.check_calculations([{"expression": "1000 * 1.1 ^ 2", "result": 1100}])
+    with pytest.raises(ValueError):
+        aw.evaluate_expression("__import__('os').system('true')")
+
+
+def test_write_answer_uses_the_reviewed_answer():
+    reviewed = dict(ANSWER, direct_answer=ANSWER["direct_answer"] + " Time matters most.")
+    call = fake_call({
+        "answer_draft": [ANSWER],
+        "answer_review": [{"calculations": [{"expression": "1000*1.1^2", "result": 1210}], "issues": "fixed a number", "answer": reviewed}],
+    })
+    answer = aw.write_answer("Why does compound interest grow faster?", "beginner", 60, call_json=call)
+    assert answer["reviewed"] is True
+    assert answer["issues_fixed"] == ["fixed a number"]
+    assert answer["direct_answer"].endswith("Time matters most.")
+    assert "## " in answer["markdown"] and "$1,210" in answer["markdown"]
+
+
+def test_write_answer_rejects_wrong_arithmetic_and_keeps_the_draft():
+    wrong = {"calculations": [{"expression": "1000*1.1^2", "result": 1500}], "issues": [], "answer": ANSWER}
+    call = fake_call({"answer_draft": [ANSWER], "answer_review": [wrong, wrong]})
+    answer = aw.write_answer("q", "beginner", 60, call_json=call)
+    assert answer["reviewed"] is False and answer["title"] == ANSWER["title"]
+    assert call.calls == ["answer_draft", "answer_review"]
+
+
+# ----------------------------------------------------------------------------
+# storyboard
+# ----------------------------------------------------------------------------
+
+def scene(title, narration, template, visual, covers):
+    return {"title": title, "narration": narration, "template": template, "visual": visual, "covers": covers}
+
+
+FILLER = " This matters because the effect keeps growing every single year you wait and leave the money invested."
+
+
+def good_storyboard():
+    return {"title": "Compound interest", "scenes": [
+        scene("The answer", "Compound interest pays interest on earlier interest so the balance keeps growing faster." + FILLER,
+              "keyterm", {"term": "Compound interest", "definition": "Interest on interest."}, ["answer"]),
+        scene("How it works", "First [[interest is added]] to the balance, then [[interest earns interest]] the next year." + FILLER,
+              "process", {"steps": [{"label": "Interest is added"}, {"label": "Interest earns interest"}]}, ["step:1", "step:2"]),
+        scene("An example", "Start with [[$1,000]] at ten percent and after two years you hold [[$1,210]] in the account." + FILLER,
+              "stat", {"stats": [{"value": "$1,000", "label": "$1,000"}, {"value": "$1,210", "label": "$1,210"}]}, ["example"]),
+        scene("Remember", "Think of a snowball. Start early, leave the interest in, and let the [[principal]] grow." + FILLER,
+              "keyterm", {"term": "Principal", "definition": "The money you first put in."}, ["analogy", "takeaways"]),
+    ]}
+
+
+def test_marks_are_stripped_and_unsaid_labels_found():
+    assert sb.strip_marks("the [[ Nucleus ]] holds [[DNA]]") == "the Nucleus holds DNA"
+    s = {"template": "process", "narration": "first evaporation then rain",
+         "visual": {"steps": [{"label": "Evaporation"}, {"label": "Condensation"}, {"label": "Rain"}]}}
+    assert sb.unsaid_labels(s) == ["Condensation"]
+
+
+def test_unwrap_accepts_a_wrapped_storyboard():
+    inner = {"scenes": [{"narration": "x", "template": "keyterm"}]}
+    assert sb._unwrap({"storyboard": inner}) is inner
+    assert sb._unwrap(inner) is inner
+    with pytest.raises(ValueError):
+        sb._shape_validator({"scenes": [{"narration": "x", "template": "pie"}]})
+
+
+def test_repair_trims_unsaid_items_or_falls_back():
+    s = {"title": "Water", "narration": "evaporation then condensation then rain falls down", "template": "process",
+         "visual": {"steps": [{"label": "Evaporation"}, {"label": "Condensation"}, {"label": "Snow melts"}]}}
+    repaired, kind = sb.repair_scene(s)
+    assert kind == "trimmed" and [x["label"] for x in repaired["visual"]["steps"]] == ["Evaporation", "Condensation"]
+    broken = dict(s, visual={"steps": []})
+    repaired, kind = sb.repair_scene(broken)
+    assert kind == "fallback" and repaired["template"] == "keyterm"
+
+
+def test_build_storyboard_repairs_then_reports(monkeypatch):
+    bad = good_storyboard()
+    bad["scenes"][1]["narration"] = "First the bank adds money, then it grows again the next year." + FILLER
+    call = fake_call({"storyboard": [{"storyboard": bad}], "storyboard_repair": [good_storyboard()]})
+    result = sb.build_storyboard(ANSWER, "q", "beginner", 56, call_json=call)
+    assert call.calls == ["storyboard", "storyboard_repair"]
+    assert result["quality"]["first_pass_scenes_with_problems"] >= 1
+    assert result["quality"]["repairs"] == []
+    assert [s["index"] for s in result["scenes"]] == list(range(len(result["scenes"])))
+    assert all("marked_narration" not in s and "[[" not in s["narration"] for s in result["scenes"])
+
+
+def test_build_storyboard_keeps_best_and_marks_unsynced_when_repair_fails():
+    bad = good_storyboard()
+    bad["scenes"][1]["narration"] = "First the bank adds money, then it grows again the next year." + FILLER
+    call = fake_call({"storyboard": [bad], "storyboard_repair": []})
+    result = sb.build_storyboard(ANSWER, "q", "beginner", 56, call_json=call)
+    kinds = {r["scene"]: r["kind"] for r in result["quality"]["repairs"]}
+    assert kinds[2] in {"unsynced", "fallback", "trimmed"}
+
+
+# ----------------------------------------------------------------------------
+# answer_pipeline
+# ----------------------------------------------------------------------------
+
+def built_storyboard():
+    call = fake_call({"storyboard": [good_storyboard()]})
+    return sb.build_storyboard(ANSWER, "q", "beginner", 56, call_json=call)
+
+
+def test_script_edits_are_validated_and_applied():
+    board = built_storyboard()
+    edited = ap.apply_script_edits(board, {"title": "New title", "scenes": [{"index": 0, "title": "Short answer"}]})
+    assert edited["title"] == "New title" and edited["scenes"][0]["title"] == "Short answer"
+    assert edited["scenes"][0]["edited"] is True and board["scenes"][0]["title"] == "The answer"
+    for bad in ({"scenes": [{"index": 99, "title": "x"}]}, {"scenes": [{"index": 0, "title": ""}]},
+                {"scenes": [{"index": 0, "narration": "too short"}]}, {"scenes": "nope"}, []):
+        with pytest.raises(ValueError):
+            ap.apply_script_edits(board, bad)
+
+
+def test_quality_report_flags_fallbacks_and_unspoken_labels():
+    board = built_storyboard()
+    board["quality"]["repairs"] = [{"scene": 2, "kind": "fallback", "problems": []}]
+    records = [{"index": i, "scene_id": i + 1, "template": s["template"], "cues_total": 2, "cues_said": 2 if i else 1,
+                "cues_missed": [] if i else ["x"]} for i, s in enumerate(board["scenes"])]
+    report = ap.quality_report(board, records)
+    codes = {w["code"]: w["scene_ids"] for w in report["visual_warnings"]}
+    assert codes == {"fallback_visual": [2], "visual_not_narrated": [1]}
+    assert report["visual_narration_match"] == pytest.approx(7 / 8)
+
+
+def _silent_wav(path: Path, seconds: float) -> None:
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(24000)
+        out.writeframes(b"\x00\x00" * int(24000 * seconds))
+
+
+def test_run_renders_every_scene_in_order_with_word_timed_transcript(tmp_path, monkeypatch):
+    import tts_engine
+    import word_timing
+
+    def fake_synthesize(text, wav, job_id=None):
+        words = text.split()
+        _silent_wav(Path(wav), 0.3 * len(words) + 0.4)
+        spans = [{"word": w, "start": 0.2 + 0.3 * i, "end": 0.45 + 0.3 * i} for i, w in enumerate(words)]
+        Path(str(wav)[:-4] + ".words.json").write_text(json.dumps({"source": "kokoro_durations", "words": spans}))
+
+    monkeypatch.setattr(tts_engine, "synthesize", fake_synthesize)
+    assert word_timing.read_timings  # the pipeline reads the sidecar through word_timing
+    board = built_storyboard()
+    events = []
+    hooks = ap.Hooks(script_ready=lambda s: events.append("script"),
+                     scene_ready=lambda i, info: events.append(("scene", i)),
+                     review=lambda s: ap.apply_script_edits(s, {"scenes": [{"index": 3, "title": "Remember this"}]}))
+    result = ap.run({"prompt": "q", "duration_seconds": 56, "style": "clean"}, job_id="testjob00001",
+                    job_dir=tmp_path / "work", output_dir=tmp_path / "out", captions=True, hooks=hooks,
+                    planned={"answer": dict(ANSWER, markdown="m"), "storyboard": board})
+    assert events[0] == "script" and sorted(e[1] for e in events[1:]) == [0, 1, 2, 3]
+    assert result["final_path"].is_file() and result["final_duration_seconds"] > 10
+    assert result["storyboard"]["scenes"][3]["title"] == "Remember this"
+    assert result["report"]["visual_narration_match"] == 1.0
+    starts = [r["start_seconds"] for r in result["scenes"]]
+    assert starts == sorted(starts) and starts[0] == 0
+    transcript = ap.transcript(result["scenes"])
+    assert [t["scene_index"] for t in transcript] == [0, 1, 2, 3]
+    assert transcript[1]["words"][0]["s"] >= transcript[1]["start_seconds"]
+    assert all("[[" not in w["w"] for t in transcript for w in t["words"])
