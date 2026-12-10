@@ -1,0 +1,106 @@
+"""Diagram template library: validation, layout and word-cued rendering."""
+
+import json
+import subprocess
+
+import pytest
+
+import diagram_templates as dt
+import scene_renderer
+from tts_engine import FFMPEG_BIN, FFPROBE_BIN
+
+SAMPLES = {
+    "process": {"steps": [{"label": "Microphone listens", "detail": "Hears the hum"},
+                          {"label": "Chip flips the wave"}, {"label": "Waves cancel"}]},
+    "comparison": {"left": {"title": "Simple interest", "points": [{"label": "Interest on principal only"}]},
+                   "right": {"title": "Compound interest", "points": [{"label": "Interest on interest"}]},
+                   "verdict": "Compounding wins over time"},
+    "parts": {"object": "Animal cell", "parts": [{"label": "Nucleus"}, {"label": "Mitochondria"}, {"label": "Membrane"}]},
+    "cycle": {"center": "Water cycle", "stages": [{"label": "Evaporation"}, {"label": "Condensation"}, {"label": "Rain"}]},
+    "chart": {"kind": "line", "unit": "$", "x": ["0", "10", "20"],
+              "series": [{"label": "Compound", "values": [1000, 1629, 2653]}]},
+    "timeline": {"events": [{"when": "1796", "label": "First vaccine"}, {"when": "1980", "label": "Smallpox gone"}]},
+    "keyterm": {"term": "Inflation", "definition": "A general rise in prices over time."},
+    "stat": {"stats": [{"value": "8%", "label": "yearly inflation"}, {"value": "2%", "label": "target"}]},
+}
+
+
+@pytest.mark.parametrize("template", sorted(SAMPLES))
+def test_every_template_validates_and_draws_all_its_labels(template):
+    data = dt.validate_visual(template, SAMPLES[template])
+    diagram = dt.build_diagram(template, data, "A title", dt.THEMES["clean"], captions=True)
+    assert diagram.elements
+    svg = diagram.frame({e.id: 1.0 for e in diagram.elements}, diagram.elements[0].id)
+    assert svg.startswith("<svg") and svg.endswith("</svg>")
+    for label in dt.spoken_labels(template, data):
+        first_word = label.split()[0]
+        assert first_word.replace("&", "&amp;") in svg
+
+
+@pytest.mark.parametrize("bad, message", [
+    (("process", {"steps": [{"label": "Only one"}]}), "steps"),
+    (("chart", {"kind": "bar", "bars": [{"label": "A", "value": "lots"}, {"label": "B", "value": 2}]}), "number"),
+    (("chart", {"kind": "line", "x": ["a", "b"], "series": [{"label": "s", "values": [1]}]}), "exactly 2"),
+    (("keyterm", {"term": "t", "definition": "d", "symbols": [{"symbol": "x", "label": "y"}]}), "formula"),
+    (("hologram", {}), "unknown template"),
+])
+def test_invalid_visuals_are_rejected_with_a_reason(bad, message):
+    with pytest.raises(dt.VisualError, match=message):
+        dt.validate_visual(*bad)
+
+
+def test_text_is_measured_with_the_drawing_font():
+    assert dt.text_width("WWWW", 20) > dt.text_width("iiii", 20)
+    assert dt.text_width("Label", 20, 700) >= dt.text_width("Label", 20, 400)
+    lines = dt.wrap("one two three four five six seven eight nine ten", 20, 120)
+    assert len(lines) > 1 and all(dt.text_width(line, 20) <= 120 for line in lines)
+
+
+def _words(text, start=0.3, step=0.35):
+    out = []
+    for i, word in enumerate(text.split()):
+        out.append({"word": word, "start": round(start + i * step, 3), "end": round(start + i * step + 0.3, 3)})
+    return out
+
+
+def test_elements_appear_when_their_cue_is_said_and_missing_cues_are_reported():
+    data = dt.validate_visual("process", SAMPLES["process"])
+    diagram = dt.build_diagram("process", data, "t", dt.THEMES["clean"])
+    words = _words("First the microphone listens. Then the chip flips the wave. Nothing else.")
+    schedule = scene_renderer.schedule_elements(diagram, words, 8.0)
+    assert schedule["starts"]["step_0"] == pytest.approx(words[2]["start"])
+    assert schedule["starts"]["step_1"] == pytest.approx(words[6]["start"])
+    assert schedule["missed"] == ["step_2"]
+    # The unsaid step still appears, after the ones before it.
+    assert schedule["starts"]["step_2"] > schedule["starts"]["step_1"]
+    # Arrows draw into the step they point at.
+    assert schedule["starts"]["arrow_1"] < schedule["starts"]["step_1"]
+
+
+def test_caption_lines_break_at_sentences_and_stay_short():
+    words = _words("One two three. " + " ".join(f"w{i}" for i in range(20)))
+    lines = scene_renderer.caption_lines(words)
+    assert lines[0] == (0, 3)
+    assert all(end - start <= scene_renderer.CAPTION_MAX_WORDS for start, end in lines)
+    assert lines[-1][1] == len(words)
+
+
+def test_render_scene_makes_a_synced_concat_compatible_segment(tmp_path):
+    wav = tmp_path / "narration.wav"
+    subprocess.run([FFMPEG_BIN, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=3",
+                    "-ar", "24000", "-ac", "1", str(wav)], check=True)
+    data = dt.validate_visual("cycle", SAMPLES["cycle"])
+    words = _words("In the water cycle evaporation lifts water, condensation makes clouds, then rain falls.", step=0.22)
+    info = scene_renderer.render_scene(template="cycle", data=data, title="Water cycle", theme=dt.THEMES["blueprint"],
+                                       words=words, audio_wav=wav, scene_dir=tmp_path / "scene_001", captions=True)
+    segment = tmp_path / "scene_001" / "segment.mp4"
+    assert (tmp_path / "scene_001" / "scene.png").is_file()
+    probe = json.loads(subprocess.run(
+        [FFPROBE_BIN, "-v", "error", "-show_entries", "stream=codec_name,r_frame_rate,sample_rate,channels",
+         "-of", "json", str(segment)], capture_output=True, text=True, check=True).stdout)
+    video, audio = probe["streams"][0], probe["streams"][1]
+    assert video["codec_name"] == "h264" and video["r_frame_rate"] == "24/1"
+    assert audio["codec_name"] == "aac" and audio["sample_rate"] == "48000" and audio["channels"] == 1
+    assert info["duration_seconds"] == pytest.approx(3 + scene_renderer.SCENE_TAIL_SECONDS, abs=0.15)
+    assert info["cues_said"] == info["cues_total"] == 4 and info["cues_missed"] == []
+    assert 3 < info["frames_drawn"] < 24 * 4
