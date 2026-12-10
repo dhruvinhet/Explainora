@@ -124,7 +124,7 @@ FACT_ANSWER = dict(
 
 def test_every_number_must_be_accounted_for_claim_by_claim():
     claims = CLAIMS + [{"claim": "US inflation peaked at 9.1% in June 2022", "status": "corrected", "confidence": "high"}]
-    with pytest.raises(ValueError, match="not accounted for by a verified, corrected or hedged claim: 2023$|claim: 2023;"):
+    with pytest.raises(ValueError, match=r"not accounted for .*calculation: 2023(;|$)"):
         aw.check_claims(claims, FACT_ANSWER)
     hedge = claims + [{"claim": "raised rates through 2023", "status": "verified", "confidence": "medium"}]
     with pytest.raises(ValueError, match="not with high confidence"):
@@ -133,11 +133,12 @@ def test_every_number_must_be_accounted_for_claim_by_claim():
     removed = claims + [{"claim": "raised rates through 2023", "status": "removed", "confidence": "low"}]
     with pytest.raises(ValueError, match="2023"):
         aw.check_claims(removed, FACT_ANSWER)
-    exact = claims + [{"claim": "raised rates through 2023", "status": "hedged", "confidence": "medium"}]
-    with pytest.raises(ValueError, match="states its figure exactly"):
-        aw.check_claims(exact, FACT_ANSWER)
-    ok = claims + [{"claim": "raised rates until about 2023", "status": "hedged", "confidence": "medium"}]
-    facts = aw.check_claims(ok, FACT_ANSWER)
+    # A hedged figure must read as approximate where the answer shows it.
+    hedged = claims + [{"claim": "raised rates until about 2023", "status": "hedged", "confidence": "medium"}]
+    with pytest.raises(ValueError, match="still stated exactly in the answer: 2023 in"):
+        aw.check_claims(hedged, FACT_ANSWER)
+    softened = dict(FACT_ANSWER, direct_answer=FACT_ANSWER["direct_answer"].replace("through 2023", "into about 2023"))
+    facts = aw.check_claims(hedged, softened)
     # Key numbers keep only facts verified or corrected with high confidence.
     assert facts["numbers"] == ["US inflation peaked at 9.1% in June 2022"]
     assert facts["counts"]["corrected"] == 1 and facts["counts"]["hedged"] == 1
@@ -148,10 +149,24 @@ def test_assumed_values_must_be_presented_as_assumptions():
     claims = [{"claim": "10,000 T cells and 100 B cells", "status": "illustrative", "confidence": "high"}]
     with pytest.raises(ValueError, match="assumed values"):
         aw.check_claims(claims, stated_as_fact)
-    # Outside the example an assumed value is never enough.
+    # Outside an assuming sentence an assumed value is never enough.
     elsewhere = dict(ANSWER, direct_answer=ANSWER["direct_answer"] + " Banks pay 10% today.")
-    with pytest.raises(ValueError, match="not accounted for"):
+    with pytest.raises(ValueError, match="presented as facts"):
         aw.check_claims(CLAIMS, elsewhere)
+    # A sentence that says it is an example may use them anywhere.
+    marked = dict(ANSWER, misconception=ANSWER["misconception"] + " For example, at 10% the gap widens.")
+    aw.check_claims(CLAIMS, marked)
+
+
+def test_results_of_checked_calculations_need_no_claim():
+    softmax = dict(ANSWER, example="Suppose the scores are 2.3 and 1.8. Softmax gives 0.62 for the first word.")
+    claims = [{"claim": "scores 2.3 and 1.8", "status": "illustrative", "confidence": "high"}]
+    with pytest.raises(ValueError, match="0.62"):
+        aw.check_claims(claims, softmax)
+    calcs = aw.check_calculations([{"expression": "exp(2.3)/(exp(2.3)+exp(1.8))", "result": 0.6225}])
+    aw.check_claims(claims, softmax, calcs)
+    with pytest.raises(ValueError, match="must use only"):
+        aw.evaluate_expression("__import__('os')")
 
 
 def test_a_review_without_a_complete_fact_check_is_sent_back():

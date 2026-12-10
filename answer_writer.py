@@ -83,11 +83,12 @@ a status:
 - "verified": you are highly confident it is exactly right as written (confidence must be "high").
 - "corrected": it was wrong and the answer now states a value you are highly confident of ("high").
 - "hedged": you are not highly confident of the exact value, so the answer now states it approximately or
-  less specifically ("about", "roughly", "more than", "in the early 2020s") in a form you ARE confident is
-  true; the claim must contain that hedge word or give a range ("20-30 years").
+  less specifically ("about", "roughly", "more than", "in the early 2020s", a range like "20-30 years") in a
+  form you ARE confident is true. The sentence of the answer that shows the figure must carry that hedge.
 - "removed": you cannot confirm it, so it is no longer in the answer.
-- "illustrative": an assumed value in the worked example, which must present it as an assumption ("say",
-  "suppose"). A real-world figure is never illustrative: verify, hedge or remove it.
+- "illustrative": an assumed value, allowed only where the answer presents it as an assumption ("say",
+  "suppose", "for example"). A real-world figure is never illustrative: verify, hedge or remove it.
+Numbers that are results of your "calculations" need no claim of their own.
 Precise dates of events, peak or record values, exact statistics, "first/largest" claims and figures that
 change over time are where mistakes happen; check them hardest. When in doubt, hedge or remove. Write each
 claim as it reads in the corrected answer (removed claims as they read in the draft), with its numbers
@@ -97,7 +98,8 @@ values); keep it to the few figures that matter most, or leave it empty.
 
 Before correcting, recompute every number in the answer that comes from a calculation (growth, totals,
 percentages, unit conversions, worked-example arithmetic). List each one in "calculations" as an expression
-using only numbers and + - * / ^ ( ), with its result; the corrected answer must use these results.
+using only numbers, + - * / ^ ( ) and exp, ln, log10, log2, sqrt, with its result; the corrected answer must use
+these results (rounded as the answer shows them).
 Each expression is evaluated by a computer and the answer is rejected if a result is wrong.
 
 Return exactly one JSON object:
@@ -184,8 +186,13 @@ def normalize_answer(raw: Any, limits: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_FUNCTIONS = {"exp": math.exp, "ln": math.log, "log": math.log, "log10": math.log10, "log2": math.log2,
+              "sqrt": math.sqrt}
+
+
 def evaluate_expression(expression: str) -> float:
-    """Value of a plain arithmetic expression (numbers, + - * / ^ and brackets)."""
+    """Value of an arithmetic expression: numbers, + - * / ^, brackets and
+    exp, ln (= log), log10, log2 and sqrt."""
     import ast
     import operator
 
@@ -193,12 +200,14 @@ def evaluate_expression(expression: str) -> float:
         ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
         ast.Div: operator.truediv, ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos,
     }
+    allowed = "numbers, + - * / ^ ( ) and " + ", ".join(sorted(_FUNCTIONS))
     text = str(expression or "").strip()
     text = text.replace("×", "*").replace("÷", "/").replace("−", "-").replace("^", "**")
     text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", text)
-    if not text or len(text) > 200 or re.search(r"[^0-9.+\-*/() eE]", text):
-        raise ValueError(f"expression {expression!r} must use only numbers and + - * / ^ ( )")
+    words = set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", text)) - {"e", "E"}
+    if not text or len(text) > 200 or re.search(r"[^0-9.+\-*/() eEA-Za-z_]", text) or words - set(_FUNCTIONS):
+        raise ValueError(f"expression {expression!r} must use only {allowed}")
 
     def walk(node):
         if isinstance(node, ast.Expression):
@@ -212,12 +221,22 @@ def evaluate_expression(expression: str) -> float:
             if isinstance(node.op, ast.Pow) and (abs(right) > 1000 or abs(left) > 1e12):
                 raise ValueError(f"expression {expression!r} is too large to check")
             return operators[type(node.op)](left, right)
-        raise ValueError(f"expression {expression!r} must use only numbers and + - * / ^ ( )")
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _FUNCTIONS
+                and len(node.args) == 1 and not node.keywords):
+            argument = walk(node.args[0])
+            if node.func.id == "exp" and argument > 700:
+                raise ValueError(f"expression {expression!r} is too large to check")
+            return _FUNCTIONS[node.func.id](argument)
+        raise ValueError(f"expression {expression!r} must use only {allowed}")
 
     try:
         value = walk(ast.parse(text, mode="eval"))
     except (SyntaxError, ZeroDivisionError, OverflowError) as exc:
         raise ValueError(f"expression {expression!r} cannot be evaluated ({type(exc).__name__})") from None
+    except ValueError as exc:
+        if "expression" in str(exc):
+            raise
+        raise ValueError(f"expression {expression!r} cannot be evaluated (math domain)") from None
     if not math.isfinite(value):
         raise ValueError(f"expression {expression!r} is not a finite number")
     return value
@@ -255,10 +274,12 @@ def check_calculations(calculations: Any) -> List[Dict[str, Any]]:
 CLAIM_STATUSES = ("verified", "corrected", "hedged", "removed", "illustrative")
 _CONFIDENT = ("verified", "corrected")
 _ASSUMPTION = re.compile(r"\b(say|suppose|supposing|imagine|assume|assuming|let's|lets|hypothetical|"
-                         r"for instance|if you|if a|if an|if the|picture)\b", re.IGNORECASE)
+                         r"for instance|for example|e\.g|if you|if your|if we|if a|if an|if the|picture)\b",
+                         re.IGNORECASE)
 _RANGE = re.compile(r"\d\s*(?:-|‐|‑|–|—|to)\s*\d")  # "20-30 years" is itself approximate
 _HEDGE = re.compile(r"\b(about|around|roughly|approximately|nearly|almost|over|under|more than|less than|at least|"
-                    r"up to|between|a few|some|several|typically|usually|early|mid|late|order of|tens of|hundreds of|thousands of|millions of|"
+                    r"up to|between|a few|some|several|typically|usually|often|commonly|generally|close to|or so|"
+                    r"early|mid|late|order of|tens of|hundreds of|thousands of|millions of|"
                     r"billions of)\b|~|≈", re.IGNORECASE)
 _NUMBER = re.compile(r"(?<![A-Za-z0-9.])(?<![A-Za-z][-‐‑–])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?!\d)(\s?%)?(st|nd|rd|th)?")
 
@@ -291,12 +312,23 @@ def _answer_texts(answer: Dict[str, Any]) -> List[str]:
     return texts
 
 
-def check_claims(claims: Any, answer: Dict[str, Any]) -> Dict[str, Any]:
+_SENTENCE = re.compile(r"(?<=[.!?;:])\s+(?=[A-Z0-9\"'(])")
+
+
+def _sentences(text: str) -> List[str]:
+    return [part for part in _SENTENCE.split(text) if part.strip()]
+
+
+def check_claims(claims: Any, answer: Dict[str, Any],
+                 calculations: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Validate the editor's claim-by-claim fact check against the corrected
     answer; raise ValueError naming what is unaccounted for.
 
-    Returns the cleaned claims and the answer with its key-numbers list
-    reduced to facts the editor verified (or corrected) with high confidence."""
+    Every number the answer states must be a verified, corrected or hedged
+    fact, the result of a calculation the code re-checked, or an assumed
+    value inside a worked example that presents it as an assumption.
+    Returns the cleaned claims and the answer's key-numbers list reduced to
+    facts the editor verified (or corrected) with high confidence."""
     if not isinstance(claims, list):
         raise ValueError("claims must be a list with one entry per specific factual claim")
     cleaned, problems = [], []
@@ -310,36 +342,51 @@ def check_claims(claims: Any, answer: Dict[str, Any]) -> Dict[str, Any]:
             problems.append(f"claim {claim!r} has status {status!r}; use one of {', '.join(CLAIM_STATUSES)}")
         elif status in _CONFIDENT and confidence != "high":
             problems.append(f"claim {claim!r} is {status} but not with high confidence: hedge it or remove it")
-        elif status == "hedged" and number_tokens(claim) and not (_HEDGE.search(claim) or _RANGE.search(claim)):
-            problems.append(f"claim {claim!r} is marked hedged but states its figure exactly: add the hedge "
-                            "(about, roughly, more than, early 2020s...) to the answer and the claim, or remove it")
         cleaned.append({"claim": claim, "status": status, "confidence": confidence})
-    factual = {n for c in cleaned if c["status"] in ("verified", "corrected", "hedged") for n in number_tokens(c["claim"])}
+    hedged = {n for c in cleaned if c["status"] == "hedged" for n in number_tokens(c["claim"])}
     assumed = {n for c in cleaned if c["status"] == "illustrative" for n in number_tokens(c["claim"])}
     confirmed = {n for c in cleaned if c["status"] in _CONFIDENT for n in number_tokens(c["claim"])}
-    # An assumed value is only acceptable inside a worked example that says it
-    # is an assumption; anywhere else a number must be a checked fact.
+    # Results of re-checked arithmetic are accounted for as the answer rounds them.
+    computed = set()
+    for calc in calculations or []:
+        value = float(calc["result"])
+        for digits in range(0, 4):
+            computed.update(number_tokens(f"{round(value, digits):.{digits}f}"))
+            computed.update(number_tokens(f"{round(100 * value, digits):.{digits}f}%"))
+    # An assumed value is acceptable only where the text presents it as an
+    # assumption: a worked example that says so, or a sentence that does.
     example = str(answer.get("example") or "")
     example_assumes = bool(_ASSUMPTION.search(example))
-    stated, unmarked = [], []
+    stated, unmarked, exact = [], [], []
     # The key-numbers list is not checked here: it is cut down to confirmed facts below.
     for text in _answer_texts(dict(answer, numbers=[])):
-        in_example = text == example
-        for n in number_tokens(text):
-            if n in factual or n in stated or n in unmarked:
-                continue
-            if n in assumed and in_example and example_assumes:
-                continue
-            if n in assumed and in_example:
-                unmarked.append(n)
-            else:
-                stated.append(n)
+        in_assuming_example = text == example and example_assumes
+        for sentence in _sentences(str(text)):
+            assumes = in_assuming_example or bool(_ASSUMPTION.search(sentence))
+            approximate = bool(_HEDGE.search(sentence) or _RANGE.search(sentence))
+            for n in number_tokens(sentence):
+                if n in confirmed or n in computed or n in stated or n in unmarked:
+                    continue
+                if n in hedged:
+                    # An uncertain figure must read as approximate where it is shown.
+                    if not (approximate or assumes) and len(exact) < 4:
+                        exact.append(f"{n} in {_clean(sentence, 160)!r}")
+                    continue
+                if n in assumed and assumes:
+                    continue
+                (unmarked if n in assumed else stated).append(n)
     if stated:
         problems.append("these numbers in the answer are not accounted for by a verified, corrected or hedged "
-                        "claim: " + ", ".join(stated) + "; list each in claims with its status, or take it out")
+                        "claim or a calculation: " + ", ".join(stated) + "; list each in claims with its status "
+                        "(assumed example values as illustrative), or take it out")
+    if exact:
+        problems.append("these hedged figures are still stated exactly in the answer: " + "; ".join(exact) +
+                        " - write them approximately there (about, roughly, more than, a range, early 2020s...) "
+                        "or remove them")
     if unmarked:
-        problems.append("the example presents assumed values (" + ", ".join(unmarked) + ") as facts: say they are "
-                        "assumptions (\"say\", \"suppose\") or check them as facts")
+        problems.append("assumed values (" + ", ".join(unmarked) + ") are presented as facts: put them in a "
+                        "sentence that says they are assumptions (\"say\", \"suppose\", \"for example\") or check "
+                        "them as facts")
     if problems:
         raise ValueError("; ".join(problems[:12]))
     key_numbers = [n for n in answer.get("numbers") or []
@@ -399,18 +446,19 @@ def write_answer(
     draft = normalize_answer(draft_raw, limits)
 
     def valid_review(data: Dict[str, Any]) -> None:
-        check_calculations(data.get("calculations"))
-        check_claims(data.get("claims"), normalize_answer(data.get("answer"), limits))
+        calculations = check_calculations(data.get("calculations"))
+        check_claims(data.get("claims"), normalize_answer(data.get("answer"), limits), calculations)
 
     try:
         review = call(CRITIC_SYSTEM_PROMPT, {**request, "draft": draft}, 9000, "answer_review", job_id, valid_review, 3)
         answer = normalize_answer(review["answer"], limits)
-        facts = check_claims(review.get("claims"), answer)
+        calculations = check_calculations(review.get("calculations"))
+        facts = check_claims(review.get("claims"), answer, calculations)
         answer["numbers"] = facts["numbers"]
         issues = review.get("issues")
         issues = issues if isinstance(issues, list) else [issues] if issues else []
         answer["issues_fixed"] = [_clean(i, 300) for i in issues if _clean(i, 300)][:12]
-        answer["calculations"] = check_calculations(review.get("calculations"))
+        answer["calculations"] = calculations
         answer["fact_check"] = {"claims": facts["claims"], "counts": facts["counts"]}
         answer["reviewed"] = True
     except Exception as exc:  # noqa: BLE001 - a valid draft is still a complete answer
