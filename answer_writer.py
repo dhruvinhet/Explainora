@@ -10,7 +10,11 @@ round. Two LLM calls:
    pitched at the stated audience and sized to the requested video length.
 2. Critique and revise: an editor lists concrete problems (vagueness, missing
    or out-of-order steps, wrong or unsupported facts, audience misfit, an
-   example without numbers) and returns the corrected answer.
+   example without numbers) and returns the corrected answer. Facts are
+   checked one claim at a time: every specific number in the corrected answer
+   must belong to a claim the editor marked verified or corrected (with high
+   confidence), hedged, or illustrative; anything else is rejected and sent
+   back. The key-numbers list keeps only verified or corrected facts.
 
 The revised answer is stored on the job and is the single source the
 storyboard turns into scenes, so the video cannot say less than the answer.
@@ -27,7 +31,7 @@ ANSWER_SCHEMA_TEXT = """{
   "direct_answer": "2-3 sentences that answer the question outright, before any build-up",
   "steps": [{"heading": "max 6 words", "explanation": "2-4 sentences: one stage of the mechanism or reasoning"}],
   "example": "a concrete worked example or specific real case with actual numbers, walked through",
-  "numbers": ["a real figure, rate, size, date or formula that makes the answer concrete"],
+  "numbers": ["at most 3 well-established figures, rates, sizes, dates or formulas (may be empty)"],
   "analogy": "one everyday analogy that maps onto the mechanism (say where it breaks down if it matters)",
   "misconception": "the most common wrong belief about this and why it is wrong (or empty string)",
   "key_terms": [{"term": "1-4 words", "definition": "one plain sentence"}],
@@ -43,8 +47,10 @@ Rules:
 - Explain the mechanism or reasoning as ordered steps; each step is one idea and follows from the previous one.
 - Be concrete: real quantities, rates, dates, sizes, formulas or named mechanisms. Never write vague filler
   such as "various factors", "plays a key role", "it is important to note".
-- Only state numbers that are well established. A number made up for a worked example must be presented as
-  an example ("say you invest $1,000 at 5%"), never as a measured fact.
+- Only state facts you are certain of. A precise date, statistic, peak value or record you are not sure of
+  must be stated less precisely ("in the early 2020s", "roughly 9%") or left out: a less specific true
+  statement beats a precise wrong one. A number made up for a worked example must be presented as an
+  example ("say you invest $1,000 at 5%"), never as a measured fact.
 - The example must be worked through step by step with its numbers, not just named.
 - The analogy must map onto the steps, not decorate them.
 - Fit the audience: define every technical term the audience may not know, in key_terms and in the text
@@ -59,7 +65,7 @@ CRITIC_SYSTEM_PROMPT = """You are a demanding editor and subject expert reviewin
 an explainer video. Find every concrete problem, then fix all of them.
 
 Check:
-1. Correctness: any wrong, outdated, exaggerated or unsupported claim or number. Fix or remove it.
+1. Facts, one claim at a time (see FACT CHECK below).
 2. Directness: does direct_answer actually answer the question in the first sentence?
 3. Completeness: a missing step, a jump in reasoning, a step that depends on something not yet explained.
 4. Vagueness: filler phrases, hand-waving words, steps that name a thing without saying how it works.
@@ -67,13 +73,31 @@ Check:
 6. Audience fit: jargon left undefined, or content far too basic/advanced for the stated audience.
 7. Size: keep within the limits in the request; cut repetition before cutting substance.
 
+FACT CHECK. List in "claims" every specific factual claim of the draft, one entry each: every date or year,
+number, statistic, measurement, rate, size, version, and every named person, organisation, law, product or
+event. You cannot look anything up, so judge each claim on its own from what you reliably know, and give it
+a status:
+- "verified": you are highly confident it is exactly right as written (confidence must be "high").
+- "corrected": it was wrong and the answer now states a value you are highly confident of ("high").
+- "hedged": you are not highly confident of the exact value, so the answer now states it approximately or
+  less specifically ("about", "roughly", "in the early 2020s") in a form you ARE confident is true.
+- "removed": you cannot confirm it, so it is no longer in the answer.
+- "illustrative": an assumed value in a worked example, presented as an assumption ("say", "suppose").
+Precise dates of events, peak or record values, exact statistics, "first/largest" claims and figures that
+change over time are where mistakes happen; check them hardest. When in doubt, hedge or remove. Write each
+claim as it reads in the corrected answer (removed claims as they read in the draft), with its numbers
+copied exactly. Every number in the corrected answer must belong to a claim that is verified, corrected,
+hedged or illustrative. The "numbers" list may only hold verified or corrected facts (never illustrative
+values); keep it to the few figures that matter most, or leave it empty.
+
 Before correcting, recompute every number in the answer that comes from a calculation (growth, totals,
 percentages, unit conversions, worked-example arithmetic). List each one in "calculations" as an expression
 using only numbers and + - * / ^ ( ), with its result; the corrected answer must use these results.
 Each expression is evaluated by a computer and the answer is rejected if a result is wrong.
 
 Return exactly one JSON object:
-{"calculations": [{"expression": "5000 * (1 + 0.06) ^ 40", "result": 51428.59}],
+{"claims": [{"claim": "TLS 1.3 was published in 2018", "status": "verified", "confidence": "high"}],
+ "calculations": [{"expression": "5000 * (1 + 0.06) ^ 40", "result": 51428.59}],
  "issues": ["specific problem found"], "answer": <the full corrected answer>}.
 The corrected answer must use the same shape as the draft:
 """ + ANSWER_SCHEMA_TEXT
@@ -87,7 +111,7 @@ def answer_limits(target_seconds: float) -> Dict[str, Any]:
         "steps": [2, steps_max],
         "key_terms": [1, max(2, min(6, int(seconds // 30) + 2))],
         "takeaways": [2, 4 if seconds < 150 else 5],
-        "numbers": [1, 5],
+        "numbers": [0, 3],
         "approx_total_words": int(round(seconds * 2.4 * 1.6)),
     }
 
@@ -219,6 +243,79 @@ def check_calculations(calculations: Any) -> List[Dict[str, Any]]:
     return checked
 
 
+# ----------------------------------------------------------------------------
+# Fact check: every specific number must be accounted for, claim by claim
+# ----------------------------------------------------------------------------
+
+CLAIM_STATUSES = ("verified", "corrected", "hedged", "removed", "illustrative")
+_CONFIDENT = ("verified", "corrected")
+_NUMBER = re.compile(r"(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?!\d)(\s?%)?(st|nd|rd|th)?")
+
+
+def number_tokens(text: Any) -> List[str]:
+    """The specific numbers a text states ("$200,000" -> "200000", "9.1%" -> "9.1").
+
+    Small whole numbers (0-9) are counting words ("two steps"), not claims,
+    unless they are percentages; ordinals and digits inside words such as
+    "H2O" are ignored."""
+    found = []
+    for match in _NUMBER.finditer(str(text or "")):
+        whole, fraction, percent, ordinal = match.groups()
+        if ordinal:
+            continue
+        fraction = (fraction or "").rstrip("0")
+        value = whole.replace(",", "") + (f".{fraction}" if fraction else "")
+        if not fraction and not percent and int(whole.replace(",", "")) < 10:
+            continue
+        found.append(value)
+    return found
+
+
+def _answer_texts(answer: Dict[str, Any]) -> List[str]:
+    texts = [answer.get("title", ""), answer.get("direct_answer", ""), answer.get("example", ""),
+             answer.get("analogy", ""), answer.get("misconception", "")]
+    texts += [f"{s.get('heading', '')} {s.get('explanation', '')}" for s in answer.get("steps") or []]
+    texts += [f"{t.get('term', '')} {t.get('definition', '')}" for t in answer.get("key_terms") or []]
+    texts += list(answer.get("numbers") or []) + list(answer.get("takeaways") or [])
+    return texts
+
+
+def check_claims(claims: Any, answer: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate the editor's claim-by-claim fact check against the corrected
+    answer; raise ValueError naming what is unaccounted for.
+
+    Returns the cleaned claims and the answer with its key-numbers list
+    reduced to facts the editor verified (or corrected) with high confidence."""
+    if not isinstance(claims, list):
+        raise ValueError("claims must be a list with one entry per specific factual claim")
+    cleaned, problems = [], []
+    for item in claims[:80]:
+        if not isinstance(item, dict) or not _clean(item.get("claim"), 300):
+            raise ValueError("each claim needs claim, status and confidence")
+        status = str(item.get("status") or "").strip().lower()
+        confidence = str(item.get("confidence") or "").strip().lower()
+        claim = _clean(item.get("claim"), 300)
+        if status not in CLAIM_STATUSES:
+            problems.append(f"claim {claim!r} has status {status!r}; use one of {', '.join(CLAIM_STATUSES)}")
+        elif status in _CONFIDENT and confidence != "high":
+            problems.append(f"claim {claim!r} is {status} but not with high confidence: hedge it or remove it")
+        cleaned.append({"claim": claim, "status": status, "confidence": confidence})
+    accounted = {n for c in cleaned if c["status"] != "removed" for n in number_tokens(c["claim"])}
+    confirmed = {n for c in cleaned if c["status"] in _CONFIDENT for n in number_tokens(c["claim"])}
+    stated = []
+    for text in _answer_texts(answer):
+        stated += [n for n in number_tokens(text) if n not in accounted and n not in stated]
+    if stated:
+        problems.append("these numbers in the answer are not in any claim: " + ", ".join(stated)
+                        + "; list each in claims with its status, or take it out of the answer")
+    if problems:
+        raise ValueError("; ".join(problems[:12]))
+    key_numbers = [n for n in answer.get("numbers") or []
+                   if number_tokens(n) and set(number_tokens(n)) <= confirmed]
+    counts = {status: sum(1 for c in cleaned if c["status"] == status) for status in CLAIM_STATUSES}
+    return {"claims": cleaned, "numbers": key_numbers, "counts": counts}
+
+
 def answer_markdown(answer: Dict[str, Any]) -> str:
     """The answer as readable Markdown (shown with the video)."""
     lines = [f"## {answer['title']}", "", answer["direct_answer"], "", "### How it works", ""]
@@ -271,21 +368,27 @@ def write_answer(
 
     def valid_review(data: Dict[str, Any]) -> None:
         check_calculations(data.get("calculations"))
-        normalize_answer(data.get("answer"), limits)
+        check_claims(data.get("claims"), normalize_answer(data.get("answer"), limits))
 
     try:
-        review = call(CRITIC_SYSTEM_PROMPT, {**request, "draft": draft}, 7000, "answer_review", job_id, valid_review, 2)
+        review = call(CRITIC_SYSTEM_PROMPT, {**request, "draft": draft}, 9000, "answer_review", job_id, valid_review, 3)
         answer = normalize_answer(review["answer"], limits)
+        facts = check_claims(review.get("claims"), answer)
+        answer["numbers"] = facts["numbers"]
         issues = review.get("issues")
         issues = issues if isinstance(issues, list) else [issues] if issues else []
         answer["issues_fixed"] = [_clean(i, 300) for i in issues if _clean(i, 300)][:12]
         answer["calculations"] = check_calculations(review.get("calculations"))
+        answer["fact_check"] = {"claims": facts["claims"], "counts": facts["counts"]}
         answer["reviewed"] = True
     except Exception as exc:  # noqa: BLE001 - a valid draft is still a complete answer
         print(f"[answer] review failed, keeping the draft: {type(exc).__name__}: {str(exc)[:200]}")
         answer = dict(draft)
+        # Unchecked figures are not promoted as key numbers.
+        answer["numbers"] = []
         answer["issues_fixed"] = []
         answer["calculations"] = []
+        answer["fact_check"] = None
         answer["reviewed"] = False
     answer["markdown"] = answer_markdown(answer)
     return answer

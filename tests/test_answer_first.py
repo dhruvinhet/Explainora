@@ -27,6 +27,12 @@ ANSWER = {
 }
 
 
+CLAIMS = [
+    {"claim": "Invest $1,000 at 10% a year", "status": "illustrative", "confidence": "high"},
+    {"claim": "after 1 year you have $1,100 and after 2 years $1,210", "status": "illustrative", "confidence": "high"},
+]
+
+
 def fake_call(responses):
     """call_json stand-in that validates each scripted response like the real one."""
     calls = []
@@ -75,7 +81,8 @@ def test_write_answer_uses_the_reviewed_answer():
     reviewed = dict(ANSWER, direct_answer=ANSWER["direct_answer"] + " Time matters most.")
     call = fake_call({
         "answer_draft": [ANSWER],
-        "answer_review": [{"calculations": [{"expression": "1000*1.1^2", "result": 1210}], "issues": "fixed a number", "answer": reviewed}],
+        "answer_review": [{"calculations": [{"expression": "1000*1.1^2", "result": 1210}], "issues": "fixed a number",
+                           "claims": CLAIMS, "answer": reviewed}],
     })
     answer = aw.write_answer("Why does compound interest grow faster?", "beginner", 60, call_json=call)
     assert answer["reviewed"] is True
@@ -85,11 +92,65 @@ def test_write_answer_uses_the_reviewed_answer():
 
 
 def test_write_answer_rejects_wrong_arithmetic_and_keeps_the_draft():
-    wrong = {"calculations": [{"expression": "1000*1.1^2", "result": 1500}], "issues": [], "answer": ANSWER}
-    call = fake_call({"answer_draft": [ANSWER], "answer_review": [wrong, wrong]})
+    wrong = {"calculations": [{"expression": "1000*1.1^2", "result": 1500}], "issues": [], "claims": CLAIMS, "answer": ANSWER}
+    call = fake_call({"answer_draft": [ANSWER], "answer_review": [wrong, wrong, wrong]})
     answer = aw.write_answer("q", "beginner", 60, call_json=call)
     assert answer["reviewed"] is False and answer["title"] == ANSWER["title"]
+    assert answer["numbers"] == [] and "Key numbers" not in answer["markdown"]
     assert call.calls == ["answer_draft", "answer_review"]
+
+
+def test_number_tokens_pick_out_specific_figures():
+    assert aw.number_tokens("In June 2022 inflation peaked at 9.1%; a $200,000 loan at 4 % costs $8,000.") == \
+        ["2022", "9.1", "200000", "4", "8000"]
+    # Counting words, ordinals and digits inside names are not claims.
+    assert aw.number_tokens("Two of 3 steps, the 2nd one, H2O") == []
+    assert aw.number_tokens("8000.0 and 5.250") == ["8000", "5.25"]
+
+
+def test_narration_may_not_add_numbers_the_answer_lacks():
+    board = good_storyboard()
+    board["scenes"][2]["narration"] += " Banks paid 7.5% in 1981."
+    result = sb.check_storyboard(board, ANSWER, sb.scene_budget(56))
+    assert any("1981, 7.5" in p for p in result["global_problems"])
+
+
+FACT_ANSWER = dict(
+    ANSWER,
+    direct_answer="US inflation peaked at 9.1% in June 2022, and the Fed raised rates through 2023 to bring it down.",
+    numbers=["US inflation peaked at 9.1% in June 2022", "Say you invest $1,000"],
+)
+
+
+def test_every_number_must_be_accounted_for_claim_by_claim():
+    claims = CLAIMS + [{"claim": "US inflation peaked at 9.1% in June 2022", "status": "corrected", "confidence": "high"}]
+    with pytest.raises(ValueError, match="not in any claim: 2023"):
+        aw.check_claims(claims, FACT_ANSWER)
+    hedge = claims + [{"claim": "raised rates through 2023", "status": "verified", "confidence": "medium"}]
+    with pytest.raises(ValueError, match="not with high confidence"):
+        aw.check_claims(hedge, FACT_ANSWER)
+    # A removed claim does not account for a number still in the answer.
+    removed = claims + [{"claim": "raised rates through 2023", "status": "removed", "confidence": "low"}]
+    with pytest.raises(ValueError, match="2023"):
+        aw.check_claims(removed, FACT_ANSWER)
+    ok = claims + [{"claim": "raised rates through 2023", "status": "hedged", "confidence": "medium"}]
+    facts = aw.check_claims(ok, FACT_ANSWER)
+    # Key numbers keep only facts verified or corrected with high confidence.
+    assert facts["numbers"] == ["US inflation peaked at 9.1% in June 2022"]
+    assert facts["counts"]["corrected"] == 1 and facts["counts"]["hedged"] == 1
+
+
+def test_a_review_without_a_complete_fact_check_is_sent_back():
+    incomplete = {"calculations": [], "issues": [], "claims": CLAIMS, "answer": FACT_ANSWER}
+    complete = dict(incomplete, claims=CLAIMS + [
+        {"claim": "US inflation peaked at 9.1% in June 2022", "status": "verified", "confidence": "high"},
+        {"claim": "raised rates through 2023", "status": "verified", "confidence": "high"},
+    ])
+    call = fake_call({"answer_draft": [ANSWER], "answer_review": [incomplete, complete]})
+    answer = aw.write_answer("q", "beginner", 60, call_json=call)
+    assert answer["reviewed"] is True
+    assert answer["numbers"] == ["US inflation peaked at 9.1% in June 2022"]
+    assert answer["fact_check"]["counts"]["verified"] == 2
 
 
 # ----------------------------------------------------------------------------
@@ -254,7 +315,7 @@ def test_full_job_publishes_answer_scenes_and_transcript(tmp_path, monkeypatch, 
     monkeypatch.setattr(app_module, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path / "out")
     monkeypatch.setattr(app_module, "resolve_backend", lambda: "kokoro")
-    reviewed = {"calculations": [], "issues": [], "answer": ANSWER}
+    reviewed = {"calculations": [], "issues": [], "claims": CLAIMS, "answer": ANSWER}
     call = fake_call({"answer_draft": [ANSWER], "answer_review": [reviewed], "storyboard": [good_storyboard()]})
     import director
     monkeypatch.setattr(director, "_call_json", call)

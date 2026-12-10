@@ -205,6 +205,14 @@ def check_storyboard(raw: Any, answer: Dict[str, Any], budget: Dict[str, Any]) -
     t_low, t_high = budget["total_words_range"]
     if not t_low <= total <= t_high:
         global_problems.append(f"total narration is {total} words; it must be {t_low}-{t_high} to fit the video length")
+    from answer_writer import _answer_texts, number_tokens
+
+    # The narration may only state numbers the fact-checked answer states.
+    known = {n for text in _answer_texts(answer) for n in number_tokens(text)}
+    new_numbers = sorted({n for s in scenes for n in number_tokens(s["narration"]) if n not in known})
+    if new_numbers:
+        global_problems.append("narration states numbers the answer does not: " + ", ".join(new_numbers)
+                               + "; use only the answer's numbers")
     covered = {c for s in scenes for c in s["covers"]}
     missing = [tag for tag in required_covers(answer) if tag not in covered]
     if missing:
