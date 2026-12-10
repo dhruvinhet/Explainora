@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 import uuid
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -273,6 +274,53 @@ def _job_cancel_requested(job_id: str) -> bool:
 def _raise_if_job_canceled(job_id: str) -> None:
     if _job_cancel_requested(job_id):
         raise JobCanceled("Video generation was canceled")
+
+
+# Render leases. A worker (or the inline web renderer) owns a running job while
+# its id is in ``video_jobs.locked_by``. Every durable write made during the
+# render is conditional on that lease; the first rejected write or heartbeat
+# marks the lease lost and stops the render cooperatively, so a stale attempt
+# can neither overwrite its replacement nor publish after a cancellation.
+_job_leases: Dict[str, str] = {}
+_lost_job_leases: set = set()
+_job_lease_lock = threading.Lock()
+
+
+@contextmanager
+def _job_lease(job_id: str, worker_id: str):
+    with _job_lease_lock:
+        previous = _job_leases.get(job_id)
+        _job_leases[job_id] = worker_id
+        if previous is None:
+            _lost_job_leases.discard(job_id)
+    try:
+        yield
+    finally:
+        with _job_lease_lock:
+            if previous is None:
+                _job_leases.pop(job_id, None)
+                _lost_job_leases.discard(job_id)
+            else:
+                _job_leases[job_id] = previous
+
+
+def _job_lease_owner(job_id: str) -> Optional[str]:
+    with _job_lease_lock:
+        return _job_leases.get(job_id)
+
+
+def _job_lease_lost(job_id: str) -> bool:
+    with _job_lease_lock:
+        return job_id in _lost_job_leases
+
+
+def _lose_job_lease(job_id: str) -> None:
+    with _job_lease_lock:
+        if job_id not in _job_leases:
+            return
+        _lost_job_leases.add(job_id)
+    app.logger.warning("Render lease lost for job %s; stopping this attempt", job_id)
+    _request_job_cancellation(job_id)
 
 
 import llm_provider as _llm_provider_module  # noqa: E402
@@ -545,7 +593,12 @@ def readiness_check():
 def _set_job(job_id: str, **changes: Any) -> None:
     with _jobs_lock:
         _jobs.setdefault(job_id, {}).update(changes)
-    supabase_store.update_job(job_id, changes)
+    owner = _job_lease_owner(job_id)
+    if owner and _job_lease_lost(job_id):
+        return
+    written = supabase_store.update_job(job_id, changes, owner=owner)
+    if owner and written is False:
+        _lose_job_lease(job_id)
 
 
 def _get_job(job_id: str) -> Dict[str, Any]:
@@ -590,6 +643,8 @@ def _set_job_plan(job_id: str, plan: Dict[str, Any]) -> None:
         coverage=list(plan.get("must_cover", [])),
         scenes=scenes,
     )
+    if _job_lease_lost(job_id):
+        return
     supabase_store.replace_scenes(_get_job(job_id).get("user_id"), job_id, scenes)
 
 
@@ -604,6 +659,8 @@ def _update_job_scene(job_id: str, scene_index: int, **changes: Any) -> None:
                 scene.update(changes)
                 break
         job["scenes"] = scenes
+    if _job_lease_lost(job_id):
+        return
     supabase_store.update_scene(job_id, scene_index, changes)
 
 
@@ -1244,6 +1301,38 @@ def _render_scene_segments(job_id: str, visual_assets, audio_files, durations, j
     return _parallel_map(items, worker, workers=min(MAX_VISUAL_WORKERS, 3))
 
 
+def _publish_completed_video(
+    job_id: str, payload: Dict[str, Any], manifest: Dict[str, Any], **completed: Any,
+) -> None:
+    """Publish a finished render and mark it completed, only while owned.
+
+    The lease is confirmed before any upload. Marking the job completed is a
+    lease-guarded write, so a cancellation or stale recovery that lands while
+    the files upload makes that write fail; the attempt then withdraws what it
+    published instead of leaving a video behind for a job it no longer owns.
+    """
+    user_id = payload.get("user_id")
+    owner = _job_lease_owner(job_id)
+    _raise_if_job_canceled(job_id)
+    if owner and supabase_store.enabled and not supabase_store.job_lease_active(job_id, owner):
+        _lose_job_lease(job_id)
+        raise JobCanceled("This render no longer owns the job")
+    supabase_store.complete_video(user_id, job_id, manifest)
+    if not _job_cancel_requested(job_id):
+        _set_job(
+            job_id,
+            status="completed",
+            stage="completed",
+            error=None,
+            progress=100,
+            detail="Video ready",
+            **completed,
+        )
+    if _job_cancel_requested(job_id) or (owner and _job_lease_lost(job_id)):
+        supabase_store.withdraw_unowned_video(user_id, job_id)
+        raise JobCanceled("The job was canceled or reassigned while it was published")
+
+
 def _run_video_job(job_id: str, payload: Dict[str, Any]) -> None:
     job_dir = WORK_DIR / job_id
     output_dir = OUTPUT_DIR / job_id
@@ -1385,17 +1474,10 @@ def _run_video_job(job_id: str, payload: Dict[str, Any]) -> None:
         manifest["evaluation_url"] = f"/outputs/{job_id}/{evaluation_path.name}"
         manifest_path = output_dir / "manifest.json"
         write_manifest(manifest_path, manifest)
-        _raise_if_job_canceled(job_id)
-        supabase_store.complete_video(payload.get("user_id"), job_id, manifest)
-        _raise_if_job_canceled(job_id)
-
-        _set_job(
+        _publish_completed_video(
             job_id,
-            status="completed",
-            stage="completed",
-            error=None,
-            progress=100,
-            detail="Video ready",
+            payload,
+            manifest,
             final_duration_seconds=final_duration,
             output_url=f"/outputs/{job_id}/final.mp4",
             manifest_url=f"/outputs/{job_id}/manifest.json",
@@ -2080,6 +2162,9 @@ def run_owned_job(
                 if on_heartbeat is not None:
                     on_heartbeat(job_id)
                 if not supabase_store.heartbeat_job(job_id, worker_id) and supabase_store.enabled:
+                    # The row is no longer running under this worker (stale
+                    # recovery or cancellation). Stop the render as well.
+                    _lose_job_lease(job_id)
                     return
             except Exception:  # noqa: BLE001 - stale recovery is the safety net
                 continue
@@ -2097,23 +2182,26 @@ def run_owned_job(
         threading.Thread(target=heartbeat, daemon=True),
         threading.Thread(target=watch_cancellation, daemon=True),
     ]
-    if supabase_store.enabled:
-        for thread in threads:
-            thread.start()
-    try:
-        if payload.get("mode") == "streaming" and ENABLE_STREAMING:
-            _run_streaming_video_job(job_id, payload)
-        else:
-            _run_video_job(job_id, payload)
-    except Exception as exc:  # noqa: BLE001 - the runners normally record this
-        _set_job(job_id, status="failed", stage="failed",
-                 detail="Video generation failed", error=str(exc))
-    finally:
-        job_done.set()
-        for thread in threads:
-            if thread.is_alive():
-                thread.join(timeout=1)
-        _clear_job_cancellation(job_id)
+    with _job_lease(job_id, worker_id):
+        if _job_lease_lost(job_id):
+            return  # Lost before rendering began (canceled or recovered).
+        if supabase_store.enabled:
+            for thread in threads:
+                thread.start()
+        try:
+            if payload.get("mode") == "streaming" and ENABLE_STREAMING:
+                _run_streaming_video_job(job_id, payload)
+            else:
+                _run_video_job(job_id, payload)
+        except Exception as exc:  # noqa: BLE001 - the runners normally record this
+            _set_job(job_id, status="failed", stage="failed",
+                     detail="Video generation failed", error=str(exc))
+        finally:
+            job_done.set()
+            for thread in threads:
+                if thread.is_alive():
+                    thread.join(timeout=1)
+            _clear_job_cancellation(job_id)
 
 
 def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
@@ -2263,17 +2351,10 @@ def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
         manifest_path.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        _raise_if_job_canceled(job_id)
-        supabase_store.complete_video(payload.get("user_id"), job_id, manifest)
-        _raise_if_job_canceled(job_id)
-
-        _set_job(
+        _publish_completed_video(
             job_id,
-            status="completed",
-            stage="completed",
-            error=None,
-            progress=100,
-            detail="Video ready",
+            payload,
+            manifest,
             mode="streaming",
             final_duration_seconds=result["final_duration_seconds"],
             output_url=f"/outputs/{job_id}/final.mp4",

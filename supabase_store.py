@@ -347,9 +347,19 @@ class SupabaseStore:
                 )
             return None
 
-    def update_job(self, job_id: str, changes: Dict[str, Any]) -> None:
+    def update_job(
+        self, job_id: str, changes: Dict[str, Any], owner: Optional[str] = None,
+    ) -> Optional[bool]:
+        """Write job state. Returns True/False when a row was/was not updated.
+
+        ``owner`` is the worker id holding the render lease. Owned writes only
+        apply while the row is still ``running`` and locked by that worker, so
+        a stale attempt can never overwrite its replacement or revive a
+        canceled job. ``False`` therefore means the lease is gone; ``None``
+        means nothing was written or the outcome is unknown.
+        """
         if not self.enabled:
-            return
+            return None
         allowed = {"status", "stage", "progress", "detail", "runtime_config", "llm_usage"}
         row = {key: value for key, value in changes.items() if key in allowed and value is not None}
         if "error" in changes:
@@ -374,15 +384,61 @@ class SupabaseStore:
                 "locked_at": None,
                 "heartbeat_at": None,
             })
-        if row:
+        if not row:
+            return None
+
+        def write():
             # Cancellation is terminal. A worker may finish an in-flight render
             # after the user cancels, but it must never revive that database row.
-            self._safe(
-                "update job",
-                lambda: self.client.table("video_jobs").update(row).eq("id", job_id).neq(
-                    "status", "canceled"
-                ).execute(),  # type: ignore[union-attr]
+            query = self.client.table("video_jobs").update(row).eq("id", job_id).neq(  # type: ignore[union-attr]
+                "status", "canceled"
             )
+            if owner:
+                query = query.eq("status", "running").eq("locked_by", owner[:200])
+            return query.execute()
+
+        response = self._safe("update job", write)
+        if response is None:
+            return None
+        return bool(response.data)
+
+    def job_lease_active(self, job_id: str, owner: str) -> bool:
+        """True while ``owner`` still holds the running lease for the job."""
+        if not self.enabled:
+            return True
+        response = self.client.table("video_jobs").select("id").eq(  # type: ignore[union-attr]
+            "id", job_id
+        ).eq("status", "running").eq("locked_by", owner[:200]).execute()
+        return bool(response.data)
+
+    def withdraw_unowned_video(self, user_id: Optional[str], job_id: str) -> None:
+        """Undo a publication that finished after the worker lost its lease.
+
+        Nothing is removed once the job is ``completed`` (its current owner
+        published it). Otherwise the video and asset rows go; the stored files
+        are removed only when the job is terminally canceled or failed, because
+        a replacement attempt that is still running writes to the same paths.
+        """
+        if not self.enabled or not user_id:
+            return
+        response = self.client.table("video_jobs").select("status").eq(  # type: ignore[union-attr]
+            "id", job_id
+        ).maybe_single().execute()
+        row = response.data if response else None
+        status = str((row or {}).get("status") or "")
+        if status == "completed":
+            return
+        self.client.table("video_assets").delete().eq("job_id", job_id).eq(  # type: ignore[union-attr]
+            "user_id", user_id
+        ).execute()
+        self.client.table("videos").delete().eq("id", job_id).eq(  # type: ignore[union-attr]
+            "user_id", user_id
+        ).execute()
+        if status in {"canceled", "failed"} or not row:
+            storage = self.client.storage.from_("video-assets")  # type: ignore[union-attr]
+            paths = self._storage_paths_below("video-assets", f"{user_id}/videos/{job_id}")
+            for start in range(0, len(paths), 100):
+                storage.remove(paths[start:start + 100])
 
     def cancel_job(self, user_id: Optional[str], job_id: str) -> Dict[str, Any]:
         """Atomically cancel an owned active job and release its quota slot."""

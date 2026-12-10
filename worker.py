@@ -24,6 +24,7 @@ from app import (
     DOC_MAX_CHARS,
     DOC_UPLOAD_DIR,
     _extract_document_text,
+    _job_lease,
     _set_job,
     run_owned_job,
 )
@@ -121,6 +122,13 @@ def run_once() -> bool:
         return False
     job_id = str(job["id"])
     _touch_health("busy", job_id)
+    # Every status write for this claim is conditional on the worker's lease.
+    with _job_lease(job_id, WORKER_ID):
+        _run_claimed_job(job, job_id)
+    return True
+
+
+def _run_claimed_job(job: dict, job_id: str) -> None:
     downloaded_path: Path | None = None
     try:
         payload, downloaded_path = _hydrate_payload(job)
@@ -155,7 +163,6 @@ def run_once() -> bool:
         if downloaded_path:
             downloaded_path.unlink(missing_ok=True)
         _touch_health("idle")
-    return True
 
 
 def main() -> None:
