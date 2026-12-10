@@ -366,3 +366,60 @@ def build_storyboard(
             "repairs": repairs,
         },
     }
+
+
+# ----------------------------------------------------------------------------
+# "Explain this part simpler": rewrite one scene
+# ----------------------------------------------------------------------------
+
+SIMPLIFY_SYSTEM_PROMPT = """A viewer found one scene of an explainer video hard to follow and asked for it to be
+explained more simply. Rewrite that one scene for them.
+
+- Same idea and same facts as the original scene and the written answer; do not add new claims.
+- Simpler: everyday words, short sentences, one thing at a time, and a concrete everyday example or comparison.
+  Define any technical term in plain words the moment it is used.
+- Similar length: keep the narration within the given word range.
+- The diagram must show what the narration explains, with fewer and plainer labels if that helps.
+  Mark every phrase that is a diagram label with double square brackets in the narration and copy it into the
+  diagram exactly as written (1-4 words, in the order spoken). Headings (comparison titles, the parts object,
+  the cycle center, the verdict) need not be said. A different template is fine if it shows the idea better.
+
+""" + TEMPLATE_GUIDE + """
+
+Return exactly one JSON object for the scene:
+{"title": "max 60 chars", "narration": "...", "template": "...", "visual": {...}, "covers": [...], "key_terms": [...]}"""
+
+
+def simplify_scene(
+    scene: Dict[str, Any],
+    answer: Dict[str, Any],
+    audience: str,
+    budget: Dict[str, Any],
+    *,
+    job_id: Optional[str] = None,
+    call_json: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """A simpler version of ``scene`` and the repair kind applied (if any).
+
+    The model must return a drawable scene with narration in range; labels it
+    failed to say are repaired like any other scene (trimmed or reported)."""
+    call = call_json or _default_call()
+    original = {k: scene.get(k) for k in ("title", "narration", "template", "visual", "covers", "key_terms")}
+    answer_view = {k: v for k, v in answer.items() if k in ("title", "direct_answer", "steps", "example", "analogy", "key_terms")}
+    words = {"scene_words_range": budget["scene_words_range"]}
+
+    def valid(data: Dict[str, Any]) -> None:
+        normalized, problems = check_scene(data, budget)
+        hard = [p for p in problems if not p.startswith("these diagram labels are not said")]
+        if normalized is None or hard:
+            raise ValueError("; ".join(hard or problems))
+        if _norm_text(normalized["narration"]) == _norm_text(scene.get("narration", "")):
+            raise ValueError("the narration must be rewritten, not repeated")
+
+    raw = call(SIMPLIFY_SYSTEM_PROMPT, {"audience": audience or "general learner", "scene": original,
+                                        "answer": answer_view, "budget": words}, 4000, "scene_simplify", job_id, valid, 3)
+    normalized, problems = check_scene(raw, budget)
+    normalized = dict(normalized, covers=normalized["covers"] or list(scene.get("covers") or []))
+    repaired, kind = repair_scene(normalized) if problems else (normalized, None)
+    repaired.pop("marked_narration", None)
+    return repaired, kind

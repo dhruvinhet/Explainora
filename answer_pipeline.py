@@ -380,3 +380,96 @@ def transcript(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             ],
         })
     return out
+
+
+# ----------------------------------------------------------------------------
+# Scene redo ("explain this part simpler")
+# ----------------------------------------------------------------------------
+
+def _stored_record(job_dir: Path, index: int) -> Optional[Dict[str, Any]]:
+    scene_dir = job_dir / "segments" / f"scene_{index + 1:03d}"
+    try:
+        record = json.loads((scene_dir / "scene.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if (scene_dir / "segment.mp4").is_file() and isinstance(record, dict) else None
+
+
+def redo_scene(manifest: Dict[str, Any], scene_index: int, *, job_id: str, job_dir: Path, output_dir: Path,
+               call_json: Optional[Callable[..., Dict[str, Any]]] = None,
+               cancel_check: Callable[[], None] = lambda: None) -> Dict[str, Any]:
+    """Rewrite one scene more simply, re-render it and rebuild the video.
+
+    Returns the updated manifest (also written to ``output_dir``) and leaves
+    the new ``final.mp4`` in ``output_dir``. Scenes whose rendered files are no
+    longer on this machine are rendered again from the manifest so the result
+    is always complete."""
+    from incremental_video_assembler import IncrementalVideoAssembler
+    from storyboard import simplify_scene
+    from tts_engine import audio_duration_seconds
+
+    plan = manifest.get("plan") or {}
+    scenes = [dict(s) for s in plan.get("scenes") or []]
+    if not 0 <= scene_index < len(scenes):
+        raise ValueError("That scene does not exist")
+    request = manifest.get("request") or {}
+    budget = manifest.get("storyboard_budget") or scene_budget(float(request.get("target_duration_seconds") or 60))
+    new_scene, kind = simplify_scene(scenes[scene_index], manifest.get("answer") or {}, str(request.get("audience") or ""),
+                                     budget, job_id=job_id, call_json=call_json)
+    cancel_check()
+    scenes[scene_index] = {**scenes[scene_index], **new_scene, "index": scene_index, "id": scene_index + 1,
+                           "simplified": True}
+    stored = {i: _stored_record(job_dir, i) for i in range(len(scenes)) if i != scene_index}
+    missing = [i for i in range(len(scenes)) if i == scene_index or stored.get(i) is None]
+    hooks = Hooks(cancel_check=cancel_check)
+    rendered = render_scenes(scenes, job_id=job_id, job_dir=job_dir, style=request.get("style"),
+                             captions=bool(manifest.get("captions_burned_in")), hooks=hooks, only=missing)
+    records = {**{i: r for i, r in stored.items() if r is not None}, **{r["index"]: r for r in rendered}}
+    ordered = [records[i] for i in range(len(scenes))]
+
+    assembly_dir = job_dir / f"redo-{int(time.time() * 1000)}"
+    assembly_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        assembler = IncrementalVideoAssembler(assembly_dir)
+        for record in ordered:
+            assembler.add_scene(job_dir / "segments" / f"scene_{record['index'] + 1:03d}" / "segment.mp4",
+                                scene_id=record["index"] + 1)
+        stream = assembler.finish()
+        offsets = assembler.scene_offsets()
+        staged = output_dir / "final.redo.mp4"
+        shutil.copy2(stream, staged)
+        final_duration = round(audio_duration_seconds(staged), 3)
+        os.replace(staged, output_dir / "final.mp4")
+    finally:
+        shutil.rmtree(assembly_dir, ignore_errors=True)
+    for record, offset in zip(ordered, offsets):
+        record["start_seconds"] = offset["start_seconds"]
+
+    storyboard_quality = dict((manifest.get("quality_details") or {}).get("storyboard") or {})
+    repairs = [r for r in storyboard_quality.get("repairs", []) if r.get("scene") != scene_index + 1]
+    if kind:
+        repairs.append({"scene": scene_index + 1, "kind": kind, "problems": ["after simplifying"]})
+    storyboard_quality["repairs"] = repairs
+    report = quality_report({"scenes": scenes, "quality": storyboard_quality}, ordered)
+
+    updated = json.loads(json.dumps(manifest))
+    updated["plan"]["scenes"] = [
+        {k: s.get(k) for k in ("id", "index", "title", "narration", "template", "visual", "covers", "simplified") if k in s}
+        for s in scenes
+    ]
+    updated["segments"] = [
+        {"scene_id": r["index"] + 1, "duration_seconds": r["duration_seconds"], "narration": r["narration"],
+         "template": r["template"], "timing_source": r.get("timing_source")}
+        for r in ordered
+    ]
+    updated["transcript"] = transcript(ordered)
+    updated["final_duration_seconds"] = final_duration
+    quality = dict(updated.get("quality") or {})
+    quality.update({"visual_warnings": report["visual_warnings"],
+                    "status": "pass" if not report["visual_warnings"] else "warn"})
+    updated["quality"] = quality
+    updated["quality_details"] = {k: v for k, v in report.items()}
+    updated.setdefault("scene_redos", []).append({"scene_index": scene_index, "repair": kind,
+                                                  "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    (output_dir / "manifest.json").write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
+    return updated

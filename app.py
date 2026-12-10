@@ -577,6 +577,11 @@ def _validated_video_request(data: Dict[str, Any]) -> Tuple[Dict[str, Any], Opti
     except ValueError:
         return {}, _video_request_error("sketch must be true or false", "sketch")
 
+    try:
+        review = bool(_bool_field(data.get("review", False)))
+    except ValueError:
+        return {}, _video_request_error("review must be true or false", "review")
+
     source_document_id = data.get("source_document_id")
     if source_document_id in (None, ""):
         source_document_id = None
@@ -594,6 +599,7 @@ def _validated_video_request(data: Dict[str, Any]) -> Tuple[Dict[str, Any], Opti
         "mode": mode.strip().lower(),
         "captions": captions,
         "sketch": sketch,
+        "review": review,
         "source_document_id": source_document_id,
     }, None
 
@@ -2280,6 +2286,8 @@ def video_detail(job_id: str):
             detail = _database_video_detail(row, supabase_store.scene_records(user_id, job_id), job, document)
             if not detail:
                 return jsonify({"error": "Video storage is temporarily unavailable"}), 503
+            detail.update(_interactive_video_fields(detail.get("manifest") or {}))
+            detail["feedback"] = _video_feedback_for(user_id, job_id)
             return jsonify(detail)
         except Exception as exc:
             app.logger.error("Unable to load durable video %s: %s", job_id, type(exc).__name__)
@@ -2287,7 +2295,10 @@ def video_detail(job_id: str):
     manifest = _load_video_manifest(job_id)
     if manifest is None:
         return jsonify({"error": "video not found"}), 404
-    return jsonify(_manifest_video_detail(job_id, manifest))
+    detail = _manifest_video_detail(job_id, manifest)
+    detail.update(_interactive_video_fields(manifest))
+    detail["feedback"] = _video_feedback_for(user_id, job_id)
+    return jsonify(detail)
 
 
 @app.get("/api/videos/<job_id>/download")
@@ -2417,6 +2428,8 @@ def _video_payload(
         # cuts the per-scene element budget; the director always stays on
         # the strong 120b model.
         "quality_mode": fields["quality_mode"],
+        # Answer-first pipeline: wait for the owner to approve the script.
+        "review": bool(fields.get("review")),
         "user_id": user_id,
         "source_document_id": source_document_id,
     }
@@ -2719,7 +2732,9 @@ def run_owned_job(
             for thread in threads:
                 thread.start()
         try:
-            if payload.get("mode") == "streaming" and ENABLE_STREAMING:
+            if VIDEO_PIPELINE == "answer":
+                _run_answer_video_job(job_id, payload)
+            elif payload.get("mode") == "streaming" and ENABLE_STREAMING:
                 _run_streaming_video_job(job_id, payload)
             else:
                 _run_video_job(job_id, payload)
@@ -2961,6 +2976,623 @@ def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
             pass
 
 
+# ----------------------------------------------------------------------------
+# Answer-first pipeline (default). VIDEO_PIPELINE=legacy restores the earlier
+# director/visual-planner runners for a rollback without a deploy of code.
+# ----------------------------------------------------------------------------
+
+VIDEO_PIPELINE = os.environ.get("VIDEO_PIPELINE", "answer").strip().lower()
+if VIDEO_PIPELINE not in {"answer", "legacy"}:
+    VIDEO_PIPELINE = "answer"
+# When the owner asks to review the script, the render waits this long for an
+# approval and then continues with the script as written.
+REVIEW_WAIT_SECONDS = max(30, int(os.environ.get("REVIEW_WAIT_SECONDS", "600")))
+# "Explain this part simpler": at most this many redos per video (failed ones
+# do not count) and one at a time per user; enforced by create_scene_redo in
+# the database and mirrored here for local mode. Redos use no video credit.
+SCENE_REDO_LIMIT = 3
+SCENE_REDO_RATE_LIMIT = max(1, int(os.environ.get("SCENE_REDO_RATE_LIMIT", "6")))
+SCENE_ASK_RATE_LIMIT = max(1, int(os.environ.get("SCENE_ASK_RATE_LIMIT", "30")))
+_local_redos: Dict[str, Dict[str, Any]] = {}
+_local_feedback: Dict[Tuple[str, str], Dict[str, Any]] = {}
+_local_redos_lock = threading.Lock()
+
+_ANSWER_VIEW_KEYS = ("title", "direct_answer", "steps", "example", "numbers", "analogy", "misconception",
+                     "key_terms", "takeaways", "markdown", "reviewed")
+
+
+def _answer_view(answer: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: answer.get(key) for key in _ANSWER_VIEW_KEYS if key in answer}
+
+
+def _script_view(
+    answer: Dict[str, Any], storyboard: Optional[Dict[str, Any]] = None, *,
+    awaiting_review: bool = False, review_deadline: Optional[str] = None,
+) -> Dict[str, Any]:
+    """What the owner sees while the video is made: the answer, then the script."""
+    view: Dict[str, Any] = {"answer": _answer_view(answer), "storyboard": None,
+                            "awaiting_review": awaiting_review, "review_deadline": review_deadline}
+    if storyboard:
+        view["storyboard"] = {
+            "title": storyboard.get("title"),
+            "budget": {"scene_words_range": (storyboard.get("budget") or {}).get("scene_words_range")},
+            "scenes": [
+                {"index": index, "title": scene["title"], "narration": scene["narration"],
+                 "template": scene.get("template")}
+                for index, scene in enumerate(storyboard.get("scenes") or [])
+            ],
+        }
+    return view
+
+
+def _plan_from_storyboard(storyboard: Dict[str, Any], answer: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "title": storyboard.get("title") or answer.get("title"),
+        "scope_summary": answer.get("direct_answer", ""),
+        "must_cover": [step["heading"] for step in answer.get("steps") or []],
+        "scenes": [
+            {"id": index + 1, "index": index, "title": scene["title"], "narration": scene["narration"],
+             "template": scene.get("template"), "visual": scene.get("visual"), "covers": scene.get("covers", [])}
+            for index, scene in enumerate(storyboard.get("scenes") or [])
+        ],
+    }
+
+
+def _publish_outline(job_id: str, answer: Dict[str, Any]) -> None:
+    """The written answer is the first useful thing: show it within seconds."""
+    _set_job(
+        job_id,
+        title=str(answer.get("title") or ""),
+        description=str(answer.get("direct_answer") or ""),
+        coverage=[step["heading"] for step in answer.get("steps") or []],
+        script=_script_view(answer),
+        stage="planning", progress=9, detail="Answer written; turning it into scenes",
+    )
+
+
+def _job_script_review(job_id: str) -> Optional[Dict[str, Any]]:
+    if supabase_store.enabled:
+        return supabase_store.script_review(job_id)
+    review = _get_job(job_id).get("script_review")
+    return review if isinstance(review, dict) else None
+
+
+def _await_script_review(job_id: str, answer: Dict[str, Any], storyboard: Dict[str, Any]) -> Dict[str, Any]:
+    """Wait for the owner's approval (with edits) or continue after the wait."""
+    import answer_pipeline as ap
+
+    deadline = time.time() + REVIEW_WAIT_SECONDS
+    deadline_iso = datetime.fromtimestamp(deadline, timezone.utc).isoformat().replace("+00:00", "Z")
+    _set_job(job_id, status="running", stage="review", progress=12,
+             detail="Review the script, or it starts automatically",
+             script=_script_view(answer, storyboard, awaiting_review=True, review_deadline=deadline_iso))
+    while time.time() < deadline:
+        _raise_if_job_canceled(job_id)
+        try:
+            review = _job_script_review(job_id)
+        except Exception as exc:  # noqa: BLE001 - keep waiting; the deadline still applies
+            app.logger.warning("Script review read failed for %s: %s", job_id, type(exc).__name__)
+            review = None
+        if review and review.get("approved"):
+            try:
+                return ap.apply_script_edits(storyboard, review.get("edits") or {})
+            except ValueError as exc:
+                app.logger.warning("Ignoring unusable script edits for %s: %s", job_id, exc)
+                return storyboard
+        time.sleep(1.0)
+    return storyboard
+
+
+def _scene_media_url(job_id: str, index: int, name: str) -> str:
+    return f"/segments/{job_id}/scene_{index + 1:03d}/{name}"
+
+
+def _run_answer_video_job(job_id: str, payload: Dict[str, Any]) -> None:
+    """Answer first, then the video: write and review the answer, turn it into
+    a storyboard, and render word-cued scenes that appear in Studio as each is
+    finished."""
+    import answer_pipeline as ap
+    from run_log import get_summary, log_stage_ts
+
+    job_dir = WORK_DIR / job_id
+    output_dir = OUTPUT_DIR / job_id
+    captions = _captions_burned_in(payload)
+    started = time.time()
+    timings: Dict[str, float] = {}
+    state: Dict[str, Any] = {"answer": {}, "done": 0, "total": 1}
+    state_lock = threading.Lock()
+
+    def stage(name: str, progress: int, detail: str) -> None:
+        _set_job(job_id, status="running", stage=name, progress=progress, detail=detail)
+
+    def answer_ready(answer: Dict[str, Any]) -> None:
+        state["answer"] = answer
+        timings["first_outline_seconds"] = round(time.time() - started, 2)
+        _publish_outline(job_id, answer)
+
+    def script_ready(storyboard: Dict[str, Any]) -> None:
+        timings["script_ready_seconds"] = round(time.time() - started, 2)
+        state["total"] = max(1, len(storyboard.get("scenes") or []))
+        _set_job_plan(job_id, _plan_from_storyboard(storyboard, state["answer"]))
+        _set_job(job_id, script=_script_view(state["answer"], storyboard))
+
+    def review(storyboard: Dict[str, Any]) -> Dict[str, Any]:
+        reviewed = _await_script_review(job_id, state["answer"], storyboard)
+        if reviewed is not storyboard:
+            _set_job_plan(job_id, _plan_from_storyboard(reviewed, state["answer"]))
+        _set_job(job_id, script=_script_view(state["answer"], reviewed))
+        return reviewed
+
+    def scene_started(index: int) -> None:
+        _update_job_scene(job_id, index, status="active")
+
+    def scene_ready(index: int, info: Dict[str, Any]) -> None:
+        with state_lock:
+            state["done"] += 1
+            done, total = state["done"], state["total"]
+        if done == 1:
+            timings["first_scene_seconds"] = round(time.time() - started, 2)
+        _update_job_scene(
+            job_id, index, status="done",
+            image_url=_scene_media_url(job_id, index, "scene.png"),
+            video_url=_scene_media_url(job_id, index, "segment.mp4"),
+            duration_seconds=info.get("duration_seconds"),
+        )
+        _set_job(job_id, status="running", stage="rendering", progress=min(92, 14 + round(78 * done / total)),
+                 detail=f"{done}/{total} scenes ready to watch")
+
+    hooks = ap.Hooks(
+        stage=stage, answer_ready=answer_ready, script_ready=script_ready,
+        review=review if payload.get("review") else None,
+        scene_started=scene_started, scene_ready=scene_ready,
+        cancel_check=lambda: _raise_if_job_canceled(job_id), timings=timings,
+    )
+    try:
+        _raise_if_job_canceled(job_id)
+        log_stage_ts(job_id, "started", "answer-first video generation")
+        result = ap.run(payload, job_id=job_id, job_dir=job_dir, output_dir=output_dir, captions=captions, hooks=hooks)
+        _raise_if_job_canceled(job_id)
+        log_stage_ts(job_id, "completed", "answer-first video generation completed")
+        llm_usage = get_summary(job_id)
+        answer, storyboard, records = result["answer"], result["storyboard"], result["scenes"]
+        target_seconds = float(payload["duration_seconds"])
+        request_data = {
+            "prompt": payload["prompt"],
+            "target_duration_seconds": target_seconds,
+            "audience": payload.get("audience", "general learner"),
+            "source_document": bool(str(payload.get("source_text", "")).strip()),
+            "style": str(payload.get("style", "")).strip().lower() or None,
+            "review": bool(payload.get("review")),
+        }
+        plan = _plan_from_storyboard(storyboard, answer)
+        manifest: Dict[str, Any] = {
+            "job_id": job_id,
+            "mode": "answer_first",
+            "pipeline": "answer_first",
+            "request": request_data,
+            "tts_backend": resolve_backend(),
+            "final_duration_seconds": result["final_duration_seconds"],
+            "llm_usage": llm_usage,
+            "scene_count": len(records),
+            "stream_url": f"/segments/{job_id}/stream.mp4",
+            "segments": [
+                {"scene_id": r["index"] + 1, "duration_seconds": r["duration_seconds"], "narration": r["narration"],
+                 "template": r["template"], "timing_source": r.get("timing_source")}
+                for r in records
+            ],
+            "plan": plan,
+            "answer": answer,
+            "takeaways": answer.get("takeaways", []),
+            "transcript": ap.transcript(records),
+            "storyboard_budget": storyboard.get("budget"),
+            "timings": result["timings"],
+        }
+        evaluation_path = ap.write_evaluation(
+            output_dir / "evaluation.json", job_id=job_id, request=request_data, answer=answer,
+            storyboard=storyboard, records=records, report=result["report"], timings=result["timings"],
+            final_duration=result["final_duration_seconds"],
+        )
+        manifest.update(_published_video_metadata(payload, evaluation_path))
+        manifest["quality_details"] = result["report"]
+        manifest["evaluation_url"] = f"/outputs/{job_id}/evaluation.json"
+        (output_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        _publish_completed_video(
+            job_id, payload, manifest,
+            mode="answer_first",
+            final_duration_seconds=result["final_duration_seconds"],
+            output_url=f"/outputs/{job_id}/final.mp4",
+            manifest_url=f"/outputs/{job_id}/manifest.json",
+            evaluation_url=f"/outputs/{job_id}/evaluation.json",
+            llm_usage=llm_usage,
+            llm_cost_usd=llm_usage.get("estimated_usd_cost"),
+            llm_cost_inr=llm_usage.get("estimated_inr_cost"),
+            plan_summary={
+                "title": plan["title"], "scope_summary": plan["scope_summary"], "must_cover": plan["must_cover"],
+                "out_of_scope": [], "scene_count": len(records),
+                "narration_words": sum(len(r["narration"].split()) for r in records),
+            },
+        )
+        if socketio is not None:
+            socketio.emit("job_completed", {
+                "job_id": job_id,
+                "final_duration_seconds": result["final_duration_seconds"],
+                "target_duration_seconds": target_seconds,
+                "scene_count": len(records),
+                "segment_count": len(records),
+                "output_url": f"/outputs/{job_id}/final.mp4",
+                "evaluation_url": f"/outputs/{job_id}/evaluation.json",
+                "llm_usage": llm_usage,
+                "llm_cost_usd": llm_usage.get("estimated_usd_cost"),
+                "llm_cost_inr": llm_usage.get("estimated_inr_cost"),
+            }, to=f"job:{job_id}")
+    except JobCanceled:
+        _set_local_job_canceled(job_id)
+    except Exception as exc:
+        if _job_cancel_requested(job_id):
+            _set_local_job_canceled(job_id)
+            return
+        evaluation = _write_preflight_failure_evaluation(job_id, output_dir, payload, exc)
+        try:
+            log_stage_ts(job_id, "failed", str(exc)[:300])
+        except Exception:
+            pass
+        traceback.print_exc()
+        _set_job(job_id, status="failed", stage="failed", detail=str(exc), error=str(exc),
+                 evaluation_url=f"/outputs/{job_id}/evaluation.json" if evaluation else None)
+        try:
+            if socketio is not None:
+                socketio.emit("job_failed", {
+                    "job_id": job_id, "error": str(exc),
+                    "evaluation_url": f"/outputs/{job_id}/evaluation.json" if evaluation else None,
+                }, to=f"job:{job_id}")
+        except Exception:
+            pass
+
+
+def _job_review_state(job_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    if supabase_store.enabled:
+        record = supabase_store.job_status_record(user_id, job_id)
+        return {"stage": record.get("stage"), "status": record.get("status"), "script": record.get("script"),
+                "script_review": record.get("script_review")} if record else None
+    job = _get_job(job_id)
+    return job or None
+
+
+@app.route("/api/jobs/<job_id>/script", methods=["POST"])
+def approve_job_script(job_id: str):
+    """Approve the script (optionally with title/narration edits) so rendering starts."""
+    import answer_pipeline as ap
+
+    user_id, denied = _authorized_job(job_id)
+    if denied:
+        return denied
+    data, invalid = _json_object()
+    if invalid:
+        return invalid
+    edits = data.get("edits") if data.get("edits") is not None else {}
+    try:
+        job = _job_review_state(job_id, user_id)
+    except Exception as exc:
+        app.logger.error("Unable to load job %s for review: %s", job_id, type(exc).__name__)
+        return jsonify({"error": "Job status is temporarily unavailable"}), 503
+    script = (job or {}).get("script") or {}
+    storyboard = script.get("storyboard") if isinstance(script, dict) else None
+    if not job or job.get("status") != "running" or job.get("stage") != "review" or not storyboard \
+            or not script.get("awaiting_review"):
+        return jsonify({"error": "This script is no longer waiting for review"}), 409
+    if job.get("script_review"):
+        return jsonify({"error": "This script was already approved"}), 409
+    try:
+        ap.apply_script_edits({"title": storyboard.get("title"), "scenes": storyboard.get("scenes") or [],
+                               "budget": storyboard.get("budget") or {}}, edits)
+    except (ValueError, KeyError, TypeError) as exc:
+        return jsonify({"error": str(exc) or "Those edits cannot be used", "field": "edits"}), 400
+    review = {"approved": True, "edits": edits, "approved_at": _utc_now_iso()}
+    if supabase_store.enabled:
+        try:
+            if not supabase_store.set_script_review(user_id, job_id, review):
+                return jsonify({"error": "This script is no longer waiting for review"}), 409
+        except Exception as exc:
+            app.logger.error("Unable to store script review for %s: %s", job_id, type(exc).__name__)
+            return jsonify({"error": "The approval could not be saved. Try again."}), 503
+    else:
+        with _jobs_lock:
+            _jobs.setdefault(job_id, {})["script_review"] = review
+    return jsonify({"approved": True}), 200
+
+
+# ---- Interactive video: video context, scene redo, questions, feedback -----
+
+def _owned_video_manifest(user_id: Optional[str], job_id: str) -> Optional[Dict[str, Any]]:
+    if supabase_store.enabled:
+        row = supabase_store.video_record(user_id, job_id)
+        manifest = (row or {}).get("manifest")
+        return manifest if isinstance(manifest, dict) else None
+    return _load_video_manifest(job_id)
+
+
+def _interactive_video_fields(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """Answer, takeaways and word-timed transcript for the video page."""
+    if manifest.get("pipeline") != "answer_first":
+        return {"interactive": False}
+    answer = manifest.get("answer") if isinstance(manifest.get("answer"), dict) else {}
+    used = len(manifest.get("scene_redos") or [])
+    return {
+        "interactive": True,
+        "answer": {"title": answer.get("title"), "directAnswer": answer.get("direct_answer"),
+                   "markdown": answer.get("markdown")},
+        "takeaways": [str(t) for t in manifest.get("takeaways") or []],
+        "transcript": manifest.get("transcript") or [],
+        "sceneRedo": {"limit": SCENE_REDO_LIMIT},
+        "sceneRedosUsed": used,
+    }
+
+
+def _local_redo_view(redo: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: redo.get(key) for key in ("id", "scene_index", "status", "detail", "error_message",
+                                           "created_at", "completed_at")}
+
+
+def _update_redo(redo: Dict[str, Any], **changes: Any) -> None:
+    if supabase_store.enabled:
+        supabase_store.update_scene_redo(str(redo["id"]), changes)
+        return
+    with _local_redos_lock:
+        stored = _local_redos.get(str(redo["id"]))
+        if stored is not None:
+            stored.update(changes)
+            if changes.get("status") in {"completed", "failed"}:
+                stored["completed_at"] = _utc_now_iso()
+
+
+def run_scene_redo(redo: Dict[str, Any]) -> None:
+    """Render one claimed scene redo and publish the updated video."""
+    import answer_pipeline as ap
+
+    video_id, scene_index = str(redo["video_id"]), int(redo["scene_index"])
+    user_id = redo.get("user_id")
+    try:
+        manifest = _owned_video_manifest(user_id, video_id)
+        if not manifest or manifest.get("pipeline") != "answer_first":
+            raise RuntimeError("This video can no longer be changed")
+        _update_redo(redo, detail="Writing a simpler version")
+        output_dir = OUTPUT_DIR / video_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        updated = ap.redo_scene(manifest, scene_index, job_id=video_id, job_dir=WORK_DIR / video_id,
+                                output_dir=output_dir)
+        _update_redo(redo, detail="Publishing the new scene")
+        scene = dict(updated["plan"]["scenes"][scene_index])
+        scene["duration_seconds"] = updated["segments"][scene_index]["duration_seconds"]
+        supabase_store.replace_video_scene(user_id, video_id, updated, scene)
+        _update_redo(redo, status="completed", detail="Scene updated")
+    except Exception as exc:  # noqa: BLE001 - recorded on the redo; a failed redo is not counted
+        traceback.print_exc()
+        _update_redo(redo, status="failed", detail="Scene redo failed",
+                     error_message=str(exc)[:500] or "The scene could not be redone")
+
+
+def _drain_scene_redos() -> None:
+    """Inline mode: run queued redos in this process."""
+    if supabase_store.enabled:
+        while True:
+            redo = supabase_store.claim_scene_redo(INLINE_WORKER_ID)
+            if not redo:
+                return
+            run_scene_redo(redo)
+
+
+@app.route("/api/videos/<job_id>/scenes/<int:scene_index>/simplify", methods=["POST"])
+def simplify_video_scene(job_id: str, scene_index: int):
+    user_id, denied = _authorized_job(job_id)
+    if denied:
+        return denied
+    try:
+        manifest = _owned_video_manifest(user_id, job_id)
+    except Exception as exc:
+        app.logger.error("Unable to load video %s: %s", job_id, type(exc).__name__)
+        return jsonify({"error": "Video is temporarily unavailable"}), 503
+    if not manifest:
+        return jsonify({"error": "video not found"}), 404
+    if manifest.get("pipeline") != "answer_first":
+        return jsonify({"error": "Scenes of this video cannot be redone"}), 409
+    if not 0 <= scene_index < len((manifest.get("plan") or {}).get("scenes") or []):
+        return jsonify({"error": "That scene does not exist"}), 404
+    try:
+        rate = supabase_store.consume_rate_limit(f"scene-redo:{user_id or request.remote_addr or 'local'}",
+                                                 SCENE_REDO_RATE_LIMIT, 3600)
+    except Exception as exc:
+        app.logger.error("Scene redo rate limit failed: %s", type(exc).__name__)
+        return jsonify({"error": "Request protection is temporarily unavailable"}), 503
+    if not rate.get("allowed", False):
+        return jsonify({"error": "Too many scene redos. Try again later."}), 429
+    redo_id = uuid.uuid4().hex[:12]
+    if supabase_store.enabled:
+        try:
+            result = supabase_store.create_scene_redo(user_id, job_id, scene_index, redo_id)
+        except Exception as exc:
+            app.logger.error("Scene redo creation failed: %s", type(exc).__name__)
+            return jsonify({"error": "Scene redo is temporarily unavailable"}), 503
+        if not result.get("allowed"):
+            reason = result.get("reason")
+            status, message = {
+                "not_found": (404, "video not found"),
+                "bad_scene": (404, "That scene does not exist"),
+                "busy": (409, "Another scene is being redone. Try again when it finishes."),
+                "limit": (429, f"This video has used its {SCENE_REDO_LIMIT} scene redos"),
+            }.get(reason, (503, "Scene redo is temporarily unavailable"))
+            return jsonify({"error": message, "reason": reason}), status
+        remaining = int(result.get("remaining", 0))
+        if JOB_EXECUTION_MODE != "queue":
+            threading.Thread(target=_drain_scene_redos, daemon=True).start()
+    else:
+        with _local_redos_lock:
+            mine = [r for r in _local_redos.values() if r["user_id"] == user_id]
+            if any(r["status"] in {"queued", "running"} for r in mine):
+                return jsonify({"error": "Another scene is being redone. Try again when it finishes.",
+                                "reason": "busy"}), 409
+            used = sum(1 for r in mine if r["video_id"] == job_id and r["status"] != "failed")
+            if used >= SCENE_REDO_LIMIT:
+                return jsonify({"error": f"This video has used its {SCENE_REDO_LIMIT} scene redos",
+                                "reason": "limit"}), 429
+            redo = {"id": redo_id, "video_id": job_id, "user_id": user_id, "scene_index": scene_index,
+                    "status": "running", "detail": "Rewriting the scene", "created_at": _utc_now_iso()}
+            _local_redos[redo_id] = redo
+            remaining = SCENE_REDO_LIMIT - used - 1
+        threading.Thread(target=run_scene_redo, args=(dict(redo),), daemon=True).start()
+    return jsonify({"redo": {"id": redo_id, "scene_index": scene_index, "status": "queued"},
+                    "remaining": remaining}), 202
+
+
+@app.route("/api/videos/<job_id>/redos", methods=["GET"])
+def video_scene_redos(job_id: str):
+    user_id, denied = _authorized_job(job_id)
+    if denied:
+        return denied
+    if supabase_store.enabled:
+        redos = supabase_store.scene_redos(user_id, job_id)
+    else:
+        with _local_redos_lock:
+            redos = sorted((_local_redo_view(r) for r in _local_redos.values() if r["video_id"] == job_id),
+                           key=lambda r: str(r.get("created_at")), reverse=True)
+    return jsonify({"redos": redos, "limit": SCENE_REDO_LIMIT})
+
+
+SCENE_ASK_SYSTEM_PROMPT = """You are Eko, the tutor inside an explainer video. The viewer paused on one scene and
+asked a question. Answer it clearly for their level in 2-5 sentences, using the scene and the written answer as
+your source. If the question is outside the video's topic, say briefly that you can only help with this video.
+Return exactly {"reply": "..."}."""
+
+
+@app.route("/api/videos/<job_id>/ask", methods=["POST"])
+def ask_about_scene(job_id: str):
+    """Eko answers a question about one scene of the viewer's video."""
+    user_id, denied = _authorized_job(job_id)
+    if denied:
+        return denied
+    data, invalid = _json_object()
+    if invalid:
+        return invalid
+    question = data.get("question")
+    if not isinstance(question, str) or not 1 <= len(question.strip()) <= 500:
+        return jsonify({"error": "Enter a question of up to 500 characters", "field": "question"}), 400
+    try:
+        scene_index = int(data.get("scene_index"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "scene_index is required", "field": "scene_index"}), 400
+    try:
+        manifest = _owned_video_manifest(user_id, job_id)
+    except Exception as exc:
+        app.logger.error("Unable to load video %s: %s", job_id, type(exc).__name__)
+        return jsonify({"error": "Video is temporarily unavailable"}), 503
+    scenes = ((manifest or {}).get("plan") or {}).get("scenes") or []
+    if not manifest or not 0 <= scene_index < len(scenes):
+        return jsonify({"error": "That scene does not exist"}), 404
+    try:
+        rate = supabase_store.consume_rate_limit(f"scene-ask:{user_id or request.remote_addr or 'local'}",
+                                                 SCENE_ASK_RATE_LIMIT, 3600)
+    except Exception as exc:
+        app.logger.error("Scene question rate limit failed: %s", type(exc).__name__)
+        return jsonify({"error": "Request protection is temporarily unavailable"}), 503
+    if not rate.get("allowed", False):
+        return jsonify({"error": "Too many questions. Try again later."}), 429
+    scene = scenes[scene_index]
+    answer = manifest.get("answer") if isinstance(manifest.get("answer"), dict) else {}
+    context = {
+        "audience": (manifest.get("request") or {}).get("audience"),
+        "video_question": (manifest.get("request") or {}).get("prompt"),
+        "scene": {"number": scene_index + 1, "title": scene.get("title"), "narration": scene.get("narration")},
+        "written_answer": answer.get("markdown") or answer.get("direct_answer") or "",
+        "question": question.strip(),
+    }
+
+    def valid(reply: Dict[str, Any]) -> None:
+        if not isinstance(reply.get("reply"), str) or not reply["reply"].strip():
+            raise ValueError("reply must be a non-empty string")
+
+    try:
+        from director import _call_json
+
+        reply = _call_json(SCENE_ASK_SYSTEM_PROMPT, context, 1200, "scene_question", job_id, valid, 2)
+    except Exception as exc:  # noqa: BLE001 - provider trouble is reported, not raised
+        app.logger.warning("Scene question failed for %s: %s", job_id, type(exc).__name__)
+        return jsonify({"error": "Eko couldn't answer just now. Try again in a moment."}), 503
+    return jsonify({"reply": reply["reply"].strip()[:2000], "scene_index": scene_index})
+
+
+@app.route("/api/videos/<job_id>/feedback", methods=["POST"])
+def video_feedback(job_id: str):
+    """Thumbs up/down with an optional note on what was unclear."""
+    user_id, denied = _authorized_job(job_id)
+    if denied:
+        return denied
+    data, invalid = _json_object()
+    if invalid:
+        return invalid
+    rating = data.get("rating")
+    if rating not in (1, -1) or isinstance(rating, bool):
+        return jsonify({"error": "rating must be 1 or -1", "field": "rating"}), 400
+    unclear = data.get("unclear")
+    if unclear is not None and not isinstance(unclear, str):
+        return jsonify({"error": "unclear must be text", "field": "unclear"}), 400
+    unclear = (unclear or "").strip() or None
+    if unclear and len(unclear) > 1000:
+        return jsonify({"error": "Keep the note under 1000 characters", "field": "unclear"}), 400
+    if supabase_store.enabled:
+        try:
+            if not supabase_store.save_feedback(user_id, job_id, int(rating), unclear):
+                return jsonify({"error": "video not found"}), 404
+        except Exception as exc:
+            app.logger.error("Unable to store feedback for %s: %s", job_id, type(exc).__name__)
+            return jsonify({"error": "Feedback could not be saved. Try again."}), 503
+    else:
+        if _load_video_manifest(job_id) is None:
+            return jsonify({"error": "video not found"}), 404
+        with _local_redos_lock:
+            _local_feedback[(job_id, str(user_id))] = {"video_id": job_id, "rating": int(rating), "unclear": unclear,
+                                                       "updated_at": _utc_now_iso()}
+    return jsonify({"rating": int(rating), "unclear": unclear}), 200
+
+
+def _video_feedback_for(user_id: Optional[str], job_id: str) -> Optional[Dict[str, Any]]:
+    if supabase_store.enabled:
+        try:
+            return supabase_store.feedback_for_video(user_id, job_id)
+        except Exception as exc:  # noqa: BLE001 - the video page works without it
+            app.logger.warning("Unable to load feedback for %s: %s", job_id, type(exc).__name__)
+            return None
+    with _local_redos_lock:
+        stored = _local_feedback.get((job_id, str(user_id)))
+    return {"rating": stored["rating"], "unclear": stored["unclear"]} if stored else None
+
+
+@app.route("/api/admin/feedback", methods=["GET"])
+def admin_feedback():
+    """Admin view: newest viewer feedback with simple totals."""
+    _, denied = _require_admin()
+    if denied:
+        return denied
+    if supabase_store.enabled:
+        try:
+            rows = supabase_store.feedback_records(500)
+        except Exception as exc:
+            app.logger.error("Unable to load feedback: %s", type(exc).__name__)
+            return jsonify({"error": "Feedback is temporarily unavailable"}), 503
+    else:
+        with _local_redos_lock:
+            rows = list(_local_feedback.values())
+    items = []
+    for row in rows:
+        video = row.get("videos") if isinstance(row.get("videos"), dict) else {}
+        items.append({"videoId": row.get("video_id"), "title": video.get("title"), "audience": video.get("audience"),
+                      "rating": row.get("rating"), "unclear": row.get("unclear"),
+                      "updatedAt": row.get("updated_at") or row.get("created_at")})
+    up = sum(1 for item in items if item["rating"] == 1)
+    down = sum(1 for item in items if item["rating"] == -1)
+    return jsonify({"summary": {"total": len(items), "up": up, "down": down,
+                                "withNotes": sum(1 for item in items if item["unclear"])},
+                    "items": items})
+
+
 @app.route("/api/jobs/<job_id>", methods=["DELETE"])
 def cancel_job(job_id: str):
     if not re.fullmatch(r"[0-9a-f]{12}", job_id):
@@ -3044,6 +3676,8 @@ def _durable_job_status(job_id: str, record: Dict[str, Any]) -> Optional[Dict[st
         "style": record.get("style"),
         "target_duration_seconds": record.get("requested_duration_seconds"),
         "created_at": record.get("created_at"),
+        "script": record.get("script") if isinstance(record.get("script"), dict) else None,
+        "review_submitted": bool(record.get("script_review")),
         "scenes": [
             {
                 "index": int(scene.get("scene_index", index)),
@@ -3096,6 +3730,8 @@ def job_status(job_id: str):
             return jsonify({"error": "Video storage is temporarily unavailable"}), 503
     else:
         job = _get_job(job_id)
+        if job:
+            job["review_submitted"] = bool(job.pop("script_review", None))
     if not job:
         # In-memory job state is intentionally lightweight and disappears when
         # the development server reloads. Completed artifacts are authoritative;

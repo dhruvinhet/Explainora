@@ -21,6 +21,7 @@ from pathlib import Path
 
 from app import (
     DOC_DIRECTOR_ANCHOR_CHARS,
+    run_scene_redo,
     DOC_MAX_CHARS,
     DOC_UPLOAD_DIR,
     _extract_document_text,
@@ -123,12 +124,29 @@ def _hydrate_payload(job: dict) -> tuple[dict, Path | None]:
 def run_once() -> bool:
     job = supabase_store.claim_job(WORKER_ID)
     if not job:
-        return False
+        return run_redo_once()
     job_id = str(job["id"])
     _touch_health("busy", job_id)
     # Every status write for this claim is conditional on the worker's lease.
     with _job_lease(job_id, WORKER_ID):
         _run_claimed_job(job, job_id)
+    return True
+
+
+def run_redo_once() -> bool:
+    """Claim and render one "explain this part simpler" scene redo."""
+    try:
+        redo = supabase_store.claim_scene_redo(WORKER_ID)
+    except Exception as exc:  # noqa: BLE001 - e.g. before the migration; retried next poll
+        LOGGER.warning("scene_redo_claim_failed", extra={"error": type(exc).__name__})
+        return False
+    if not redo:
+        return False
+    _touch_health("busy", str(redo.get("video_id")))
+    try:
+        run_scene_redo(redo)
+    finally:
+        _touch_health("idle")
     return True
 
 

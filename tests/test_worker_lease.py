@@ -100,7 +100,7 @@ def test_rejected_heartbeat_stops_the_render(monkeypatch):
                 raise app_module.JobCanceled("stopped")
             threading.Event().wait(0.01)
 
-    monkeypatch.setattr(app_module, "_run_video_job", render)
+    monkeypatch.setattr(app_module, "_run_answer_video_job", render)
     app_module.run_owned_job("beefbeefbeef", {"mode": "batch"}, "worker-1")
     assert stopped.is_set()
 

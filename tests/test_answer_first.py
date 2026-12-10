@@ -231,3 +231,66 @@ def test_run_renders_every_scene_in_order_with_word_timed_transcript(tmp_path, m
     assert [t["scene_index"] for t in transcript] == [0, 1, 2, 3]
     assert transcript[1]["words"][0]["s"] >= transcript[1]["start_seconds"]
     assert all("[[" not in w["w"] for t in transcript for w in t["words"])
+
+
+@pytest.fixture
+def fake_tts(monkeypatch):
+    import tts_engine
+
+    def fake_synthesize(text, wav, job_id=None):
+        words = text.split()
+        _silent_wav(Path(wav), 0.3 * len(words) + 0.4)
+        spans = [{"word": w, "start": 0.2 + 0.3 * i, "end": 0.45 + 0.3 * i} for i, w in enumerate(words)]
+        Path(str(wav)[:-4] + ".words.json").write_text(json.dumps({"source": "kokoro_durations", "words": spans}))
+
+    monkeypatch.setattr(tts_engine, "synthesize", fake_synthesize)
+
+
+def test_full_job_publishes_answer_scenes_and_transcript(tmp_path, monkeypatch, fake_tts):
+    import app as app_module
+
+    job_id = "feedfeed0001"
+    monkeypatch.setattr(app_module.supabase_store, "enabled", False)
+    monkeypatch.setattr(app_module, "WORK_DIR", tmp_path / "work")
+    monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path / "out")
+    monkeypatch.setattr(app_module, "resolve_backend", lambda: "kokoro")
+    reviewed = {"calculations": [], "issues": [], "answer": ANSWER}
+    call = fake_call({"answer_draft": [ANSWER], "answer_review": [reviewed], "storyboard": [good_storyboard()]})
+    import director
+    monkeypatch.setattr(director, "_call_json", call)
+    published = []
+    monkeypatch.setattr(app_module, "_publish_completed_video",
+                        lambda jid, payload, manifest, **done: published.append((manifest, done)))
+    with app_module._jobs_lock:
+        app_module._jobs[job_id] = {"status": "running", "scenes": []}
+    app_module._run_answer_video_job(job_id, {"prompt": "Why does compound interest grow faster?",
+                                              "duration_seconds": 56, "audience": "beginner", "style": "clean"})
+    job = app_module._get_job(job_id)
+    assert job.get("status") != "failed", job.get("error")
+    manifest, done = published[0]
+    assert manifest["pipeline"] == "answer_first" and manifest["answer"]["title"] == ANSWER["title"]
+    assert [s["index"] for s in manifest["plan"]["scenes"]] == [0, 1, 2, 3]
+    assert len(manifest["transcript"]) == 4 and manifest["takeaways"] == ANSWER["takeaways"]
+    assert manifest["quality"]["visual_warnings"] == []
+    assert manifest["timings"]["first_outline_seconds"] <= manifest["timings"]["script_ready_seconds"]
+    assert job["script"]["answer"]["direct_answer"] == ANSWER["direct_answer"]
+    assert [s["status"] for s in job["scenes"]] == ["done"] * 4
+    assert job["scenes"][0]["video_url"] == f"/segments/{job_id}/scene_001/segment.mp4"
+    assert done["final_duration_seconds"] > 10
+
+    # Explain scene 2 more simply: only that scene changes, the video is rebuilt.
+    simpler = {"title": "Interest on interest", "narration": "Each year the bank pays you a little extra. Then "
+               "[[interest earns interest]] because the extra money also gets paid. So [[the pile grows faster]] each year." + FILLER,
+               "template": "process", "visual": {"steps": [{"label": "interest earns interest"}, {"label": "the pile grows faster"}]},
+               "covers": ["step:2"]}
+    before = (tmp_path / "work" / job_id / "segments" / "scene_001" / "segment.mp4").stat().st_mtime_ns
+    redo_call = fake_call({"scene_simplify": [simpler]})
+    updated = ap.redo_scene(manifest, 1, job_id=job_id, job_dir=tmp_path / "work" / job_id,
+                            output_dir=tmp_path / "out" / job_id, call_json=redo_call)
+    assert updated["plan"]["scenes"][1]["title"] == "Interest on interest" and updated["plan"]["scenes"][1]["simplified"]
+    assert updated["plan"]["scenes"][0] == manifest["plan"]["scenes"][0]
+    assert (tmp_path / "work" / job_id / "segments" / "scene_001" / "segment.mp4").stat().st_mtime_ns == before
+    assert updated["transcript"][1]["words"][0]["w"] == "Each"
+    assert updated["scene_redos"][0]["scene_index"] == 1
+    on_disk = json.loads((tmp_path / "out" / job_id / "manifest.json").read_text())
+    assert on_disk["final_duration_seconds"] == updated["final_duration_seconds"] > 10
