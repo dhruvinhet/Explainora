@@ -136,3 +136,24 @@ def test_a_diagram_that_cannot_be_laid_out_is_a_visual_error(monkeypatch):
     monkeypatch.setitem(dt._BUILDERS, "process", broken)
     with pytest.raises(dt.VisualError, match="cannot be drawn"):
         dt.validate_visual("process", SAMPLES["process"])
+
+
+def test_icons_come_from_the_label_head_noun_or_not_at_all():
+    from diagram_icons import ICONS, icon_for
+
+    assert icon_for("memory B cells") == "cell"
+    assert icon_for("TLS encryption") == "lock"
+    assert icon_for("Fermat") is None  # no concept named: no icon rather than a wrong one
+    assert icon_for("Fermat", "rises every year") == "calendar"
+    assert set(ICONS) >= {"money", "lock", "virus", "cycle"}
+
+
+def test_cards_carry_their_colour_and_icon():
+    import diagram_templates as dt
+
+    data = dt.validate_visual("process", {"steps": [{"label": "wages rise", "detail": "labour costs"},
+                                                    {"label": "prices rise"}]})
+    diagram = dt.build_diagram("process", data, "Cost push", dt.THEMES["clean"])
+    svg = diagram.frame({e.id: 1.0 for e in diagram.elements}, None)
+    assert 'url(#dots)' in svg and dt.THEMES["clean"]["palette"][0] in svg
+    assert 'stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6' in svg  # the "rise" icon

@@ -30,6 +30,8 @@ from functools import lru_cache
 from html import escape
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from diagram_icons import icon_for, icon_svg
+
 WIDTH = 1280
 HEIGHT = 720
 MARGIN_X = 64
@@ -379,7 +381,10 @@ class Diagram:
         t = self.theme
         body = [
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}">',
+            f'<defs><pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">'
+            f'<circle cx="2" cy="2" r="1.4" fill="{t["grid"]}"/></pattern></defs>',
             f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{t["background"]}"/>',
+            f'<rect width="{WIDTH}" height="{HEIGHT}" fill="url(#dots)"/>',
             _title_svg(self.title, t),
             self.backdrop,
         ]
@@ -394,15 +399,24 @@ class Diagram:
 
 def _title_svg(title: str, t: Dict[str, Any]) -> str:
     size, lines = fit(title, WIDTH - 2 * MARGIN_X, 46, 34, 24, weight=700, max_lines=1)
+    width = text_width(lines[0], size, 700) if lines else 0
     return (
         f'<rect x="{MARGIN_X}" y="44" width="6" height="44" rx="3" fill="{t["accent"]}"/>'
         + text_block(lines, MARGIN_X + 22, 46, size, t["ink"], weight=700)
+        + f'<rect x="{MARGIN_X + 22}" y="98" width="{min(width, 220):.1f}" height="4" rx="2" fill="{t["accent"]}" fill-opacity="0.35"/>'
     )
+
+
+def ease_back(p: float) -> float:
+    """Ease-out with a small overshoot, so a card settles into place."""
+    p = max(0.0, min(1.0, p))
+    c = 1.5
+    return 1 + (c + 1) * (p - 1) ** 3 + c * (p - 1) ** 2
 
 
 def _appear(fragment: str, p: float, cx: float, cy: float, rise: float = 14.0) -> str:
     e = ease(p)
-    scale = 0.94 + 0.06 * e
+    scale = 0.9 + 0.1 * ease_back(p)
     dy = (1 - e) * rise
     return (
         f'<g opacity="{min(1.0, p * 1.6):.3f}" transform="translate({cx:.1f} {cy + dy:.1f}) '
@@ -410,18 +424,41 @@ def _appear(fragment: str, p: float, cx: float, cy: float, rise: float = 14.0) -
     )
 
 
+def _mix(color: str, base: str, amount: float) -> str:
+    """``amount`` of ``color`` over ``base`` (both #RRGGBB)."""
+    try:
+        c = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+        b = [int(base[i:i + 2], 16) for i in (1, 3, 5)]
+    except (ValueError, IndexError):
+        return base
+    return "#" + "".join(f"{round(bv + (cv - bv) * amount):02X}" for cv, bv in zip(c, b))
+
+
 def _card(x: float, y: float, w: float, h: float, t: Dict[str, Any], focus: bool, color: Optional[str] = None,
           fill: Optional[str] = None) -> str:
+    """A raised card: soft shadow, a light tint of its colour and a colour
+    band along the top, so each item reads as its own coloured object."""
     stroke = color or t["border"]
     halo = ""
     if focus:
-        halo = (f'<rect x="{x - 6:.1f}" y="{y - 6:.1f}" width="{w + 12:.1f}" height="{h + 12:.1f}" rx="20" '
-                f'fill="{t["accent"]}" fill-opacity="0.14"/>')
+        halo = (f'<rect x="{x - 7:.1f}" y="{y - 7:.1f}" width="{w + 14:.1f}" height="{h + 14:.1f}" rx="21" '
+                f'fill="{t["accent"]}" fill-opacity="0.16"/>')
         stroke = t["accent"]
-    return halo + (
-        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="16" fill="{fill or t["surface"]}" '
-        f'stroke="{stroke}" stroke-width="{3 if focus else 1.6}"/>'
-    )
+    shadow = (f'<rect x="{x + 1:.1f}" y="{y + 5:.1f}" width="{w:.1f}" height="{h:.1f}" rx="16" fill="#0B1533" '
+              f'fill-opacity="0.07"/>')
+    body_fill = fill or (_mix(color, t["surface"], 0.07) if color else t["surface"])
+    card = (f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="16" fill="{body_fill}" '
+            f'stroke="{stroke}" stroke-width="{3 if focus else 2}"/>')
+    band = ""
+    if color and not fill and h >= 60:
+        band = (f'<path d="M {x + 1:.1f} {y + 17:.1f} a 16 16 0 0 1 16 -16 h {w - 34:.1f} a 16 16 0 0 1 16 16 '
+                f'v -6 h {-(w - 2):.1f} z" fill="{color}"/>')
+    return halo + shadow + card + band
+
+
+def _icon_disc(name: str, cx: float, cy: float, r: float, color: str, t: Dict[str, Any]) -> str:
+    return (f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{_mix(color, t["surface"], 0.16)}"/>'
+            + icon_svg(name, cx, cy, r * 1.15, color, 2.2))
 
 
 def _polyline_prefix(points: Sequence[Tuple[float, float]], p: float) -> List[Tuple[float, float]]:
@@ -472,27 +509,38 @@ def _label_card(x: float, y: float, w: float, h: float, label: str, detail: str,
     """A card with a bold label and optional detail; a number badge sits above
     the text in tall cards and beside it in short ones."""
     pad = 18
-    stacked = bool(number) and h >= 150
-    inset = 40 if number and not stacked else 0
-    top_reserved = 44 if stacked else 0
+    icon = icon_for(label, detail)
+    stacked = bool(number or icon) and h >= 150
+    lead = bool(number or icon) and not stacked and w >= 170
+    inset = 46 if lead else 0
+    top_reserved = 64 if stacked else 0
     inner_x = x + pad + inset
     inner_w = w - 2 * pad - inset
     room = h - 2 * pad - top_reserved
-    label_size, label_lines = fit(label, inner_w, room * 0.5 if detail else room, 26, 16, weight=700, max_lines=2)
+    label_size, label_lines = fit(label, inner_w, room * 0.5 if detail else room, 28, 16, weight=700, max_lines=2)
     lh = block_height(label_lines, label_size)
+    accent = color or t["accent"]
     svg = _card(x, y, w, h, t, focus, color)
-    if number:
-        svg += _badge(x + pad + 15, y + pad + 15, number, color or t["accent"], t)
+    if stacked:
+        if number:
+            svg += _badge(x + pad + 17, y + pad + 26, number, accent, t, r=18)
+        if icon:
+            svg += _icon_disc(icon, x + w - pad - 28 if number else x + pad + 28, y + pad + 28, 28, accent, t)
+    elif lead:
+        if number:
+            svg += _badge(x + pad + 17, y + h / 2, number, accent, t, r=18)
+        else:
+            svg += _icon_disc(icon, x + pad + 19, y + h / 2, 20, accent, t)
     anchor = "start" if align == "start" else "middle"
     anchor_x = inner_x if align == "start" else x + w / 2
     if detail:
-        detail_size, detail_lines = fit(detail, inner_w, room - lh - 8, 19, 13, max_lines=4)
+        detail_size, detail_lines = fit(detail, inner_w, room - lh - 8, 20, 13, max_lines=4)
         dh = block_height(detail_lines, detail_size)
-        top = y + pad + top_reserved + (0 if stacked else max(0.0, (room - lh - 8 - dh) / 2))
+        top = y + pad + top_reserved + max(0.0, (room - lh - 8 - dh) / (3 if stacked else 2))
         svg += text_block(label_lines, anchor_x, top, label_size, t["ink"], weight=700, anchor=anchor)
         svg += text_block(detail_lines, anchor_x, top + lh + 8, detail_size, t["muted"], anchor=anchor)
     else:
-        top = y + pad + top_reserved + (0 if stacked else (room - lh) / 2)
+        top = y + pad + top_reserved + (room - lh) / (3 if stacked else 2)
         svg += text_block(label_lines, anchor_x, top, label_size, t["ink"], weight=700, anchor=anchor)
     return svg
 
@@ -508,7 +556,7 @@ def _process(data: Dict[str, Any], d: Diagram, box) -> None:
     n = len(steps)
     rows = [steps] if n <= 4 else [steps[: (n + 1) // 2], steps[(n + 1) // 2:]]
     gap = 64
-    row_h = min(250, (ch - (len(rows) - 1) * 70) / len(rows))
+    row_h = min(300, (ch - (len(rows) - 1) * 70) / len(rows))
     rects: List[Tuple[float, float, float, float]] = []
     for r, row in enumerate(rows):
         count = len(rows[0])
@@ -571,15 +619,19 @@ def _comparison(data: Dict[str, Any], d: Diagram, box) -> None:
             py = y0 + head_h + 12 + i * slot
 
             def row(p, f, x=x, py=py, point=point, color=color):
-                text_x = x + 52
-                label_size, label_lines = fit(point["label"], w - 80, slot * 0.5, 24, 15, weight=700, max_lines=2)
+                text_x = x + 58
+                label_size, label_lines = fit(point["label"], w - 84, slot * 0.5, 27, 15, weight=700, max_lines=2)
                 frag = ""
                 if f:
                     frag += f'<rect x="{x + 12:.1f}" y="{py + 4:.1f}" width="{w - 24:.1f}" height="{slot - 8:.1f}" rx="12" fill="{t["accent_soft"]}"/>'
-                frag += f'<circle cx="{x + 30:.1f}" cy="{py + slot / 2:.1f}" r="7" fill="{color}"/>'
+                glyph = icon_for(point["label"], point["detail"])
+                if glyph and slot >= 56:
+                    frag += _icon_disc(glyph, x + 30, py + slot / 2, 17, color, t)
+                else:
+                    frag += f'<circle cx="{x + 30:.1f}" cy="{py + slot / 2:.1f}" r="7" fill="{color}"/>'
                 lh = block_height(label_lines, label_size)
                 if point["detail"]:
-                    dsize, dlines = fit(point["detail"], w - 80, slot - lh - 18, 18, 12, max_lines=3)
+                    dsize, dlines = fit(point["detail"], w - 84, slot - lh - 18, 20, 12, max_lines=3)
                     top = py + (slot - lh - 6 - block_height(dlines, dsize)) / 2
                     frag += text_block(label_lines, text_x, top, label_size, t["ink"], weight=700)
                     frag += text_block(dlines, text_x, top + lh + 6, dsize, t["muted"])
@@ -608,7 +660,7 @@ def _parts(data: Dict[str, Any], d: Diagram, box) -> None:
     if data["layout"] == "layers":
         band_w = cw * 0.46
         gap = 10
-        band_h = min(96, (ch - 50 - gap * (len(parts) - 1)) / len(parts))
+        band_h = min(124, (ch - 50 - gap * (len(parts) - 1)) / len(parts))
         total = len(parts) * band_h + (len(parts) - 1) * gap
         top = y0 + 50 + (ch - 50 - total) / 2
 
@@ -638,7 +690,7 @@ def _parts(data: Dict[str, Any], d: Diagram, box) -> None:
             d.elements.append(Element(f"part_{i}", part["label"], band))
         return
     cx, cy = x0 + cw / 2, y0 + ch / 2
-    radius = min(ch / 2 - 30, 150)
+    radius = min(ch / 2 - 30, 165)
 
     def whole(p, f):
         size, lines = fit(data["object"], radius * 1.6, radius * 1.2, 30, 16, weight=800, max_lines=3)
@@ -655,7 +707,7 @@ def _parts(data: Dict[str, Any], d: Diagram, box) -> None:
         slot = ch / max(1, len(group))
         for j, part in enumerate(group):
             index = parts.index(part)
-            card_h = min(slot - 16, 118)
+            card_h = min(slot - 16, 150)
             y = y0 + j * slot + (slot - card_h) / 2
             x = x0 if side == "left" else x0 + cw - card_w
             anchor = (x + card_w, y + card_h / 2) if side == "left" else (x, y + card_h / 2)
@@ -678,8 +730,8 @@ def _cycle(data: Dict[str, Any], d: Diagram, box) -> None:
     stages = data["stages"]
     n = len(stages)
     cx, cy = x0 + cw / 2, y0 + ch / 2
-    rx, ry = min(cw / 2 - 170, 380), ch / 2 - 62
-    node_w, node_h = 270, 104
+    rx, ry = min(cw / 2 - 180, 390), ch / 2 - 70
+    node_w, node_h = 300, 124
     angles = [-math.pi / 2 + 2 * math.pi * i / n for i in range(n)]
     centers = [(cx + rx * math.cos(a), cy + ry * math.sin(a)) for a in angles]
     if data.get("center"):
@@ -838,18 +890,18 @@ def _timeline(data: Dict[str, Any], d: Diagram, box) -> None:
     axis_y = y0 + ch / 2
     d.backdrop += f'<line x1="{x0:.1f}" y1="{axis_y:.1f}" x2="{x0 + cw:.1f}" y2="{axis_y:.1f}" stroke="{t["line"]}" stroke-width="4" stroke-linecap="round"/>'
     slot = cw / n
-    card_w = min(300, slot * (1.7 if n > 3 else 0.9))
+    card_w = min(330, slot * (1.7 if n > 3 else 0.9))
     max_h = ch / 2 - 40
     for i, event in enumerate(events):
         x = x0 + slot * (i + 0.5)
         above = i % 2 == 0
         color = t["palette"][i % len(t["palette"])]
-        when_size, when_lines = fit(event["when"], card_w - 30, 34, 26, 16, weight=800, max_lines=1)
-        label_size, label_lines = fit(event["label"], card_w - 30, 56, 22, 14, weight=700, max_lines=2)
+        when_size, when_lines = fit(event["when"], card_w - 30, 40, 32, 16, weight=800, max_lines=1)
+        label_size, label_lines = fit(event["label"], card_w - 30, 64, 25, 14, weight=700, max_lines=2)
         used = 14 + when_size * 1.25 + 4 + block_height(label_lines, label_size)
         dsize, dlines = (0.0, [])
         if event["detail"]:
-            dsize, dlines = fit(event["detail"], card_w - 30, max_h - used - 22, 17, 12, max_lines=3)
+            dsize, dlines = fit(event["detail"], card_w - 30, max_h - used - 22, 19, 12, max_lines=3)
             used += 6 + block_height(dlines, dsize)
         card_h = min(max_h, used + 16)
         cy = axis_y - 30 - card_h if above else axis_y + 30
@@ -860,7 +912,7 @@ def _timeline(data: Dict[str, Any], d: Diagram, box) -> None:
             stem = (f'<line x1="{x:.1f}" y1="{axis_y:.1f}" x2="{x:.1f}" y2="{(cy + card_h) if above else cy:.1f}" stroke="{color}" stroke-width="3"/>'
                     f'<circle cx="{x:.1f}" cy="{axis_y:.1f}" r="{12 if f else 10}" fill="{color}" stroke="{t["background"]}" stroke-width="4"/>')
             body = _card(cx_card, cy, card_w, card_h, t, f, color)
-            body += text_block(when[1], cx_card + 16, cy + 14, when[0], color, weight=800)
+            body += text_block(when[1], cx_card + 16, cy + 18, when[0], color, weight=800)
             label_top = cy + 18 + when[0] * 1.25
             body += text_block(label[1], cx_card + 16, label_top, label[0], t["ink"], weight=700)
             if detail[1]:
@@ -877,14 +929,35 @@ def _keyterm(data: Dict[str, Any], d: Diagram, box) -> None:
     has_formula = bool(data["formula"])
     term_h = 200 if has_formula else ch
 
+    icon = icon_for(data["term"], data["definition"]) or "book"
+
     def term(p, f):
-        size, lines = fit(data["term"], cw - 60, 70, 54, 30, weight=800, max_lines=1)
-        dsize, dlines = fit(data["definition"], cw - 60, term_h - size * 1.3 - 50, 28, 17, max_lines=5)
-        top = y0 + (18 if has_formula else (ch - size * 1.3 - 16 - block_height(dlines, dsize)) / 2)
-        frag = (_card(x0, top - 18, cw, size * 1.3 + 36 + block_height(dlines, dsize) + 10, t, f, t["accent"])
-                + text_block(lines, x0 + 30, top, size, t["accent"], weight=800)
-                + text_block(dlines, x0 + 30, top + size * 1.3 + 12, dsize, t["ink"]))
-        return _appear(frag, p, x0 + cw / 2, top + 60)
+        if has_formula:
+            size, lines = fit(data["term"], cw - 160, 70, 54, 30, weight=800, max_lines=1)
+            dsize, dlines = fit(data["definition"], cw - 160, term_h - size * 1.3 - 50, 28, 17, max_lines=5)
+            top = y0 + 18
+            height = size * 1.3 + 36 + block_height(dlines, dsize) + 10
+            frag = (_card(x0, top - 18, cw, height, t, f, t["accent"])
+                    + _icon_disc(icon, x0 + 62, top - 18 + height / 2, 36, t["accent"], t)
+                    + text_block(lines, x0 + 124, top, size, t["accent"], weight=800)
+                    + text_block(dlines, x0 + 124, top + size * 1.3 + 12, dsize, t["ink"]))
+            return _appear(frag, p, x0 + cw / 2, top + 60)
+        # A definition on its own: one large card in the middle of the frame.
+        w = min(cw, 980)
+        x = x0 + (cw - w) / 2
+        text_w = w - 210
+        size, lines = fit(data["term"], text_w, 140, 60, 32, weight=800, max_lines=2)
+        dsize, dlines = fit(data["definition"], text_w, ch * 0.45, 34, 20, max_lines=5)
+        inner = block_height(lines, size) + 34 + block_height(dlines, dsize)
+        h = min(ch, max(260.0, inner + 110))
+        y = y0 + (ch - h) / 2
+        ty = y + (h - inner) / 2
+        frag = (_card(x, y, w, h, t, f, t["accent"])
+                + _icon_disc(icon, x + 100, y + h / 2, 56, t["accent"], t)
+                + text_block(lines, x + 180, ty, size, t["accent"], weight=800)
+                + f'<rect x="{x + 180:.1f}" y="{ty + block_height(lines, size) + 12:.1f}" width="72" height="5" rx="2.5" fill="{t["accent"]}" fill-opacity="0.45"/>'
+                + text_block(dlines, x + 180, ty + block_height(lines, size) + 34, dsize, t["ink"]))
+        return _appear(frag, p, x + w / 2, y + h / 2)
 
     d.elements.append(Element("term", data["term"], term))
     if not has_formula:
