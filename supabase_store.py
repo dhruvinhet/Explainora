@@ -716,24 +716,26 @@ class SupabaseStore:
             data = data[0] if data else None
         return data if isinstance(data, dict) else {"allowed": False, "retry_after_seconds": window_seconds}
 
-    def quota_status(self, user_id: Optional[str], *, refresh_period: bool = True) -> Optional[Dict[str, Any]]:
+    def quota_status(self, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Read the caller's plan usage without changing it.
+
+        Period resets happen only inside ``create_video_job_with_quota``, which
+        locks the profile row and reserves the job in the same transaction. A
+        reset written here, outside that transaction, could overwrite another
+        request's reservation increment.
+        """
         if not self.enabled or not user_id:
             return None
         try:
             profile = self.client.table("profiles").select("current_plan_id,videos_used,plan_reset_at").eq("id", user_id).single().execute().data  # type: ignore[union-attr]
             plan = self.client.table("plan_catalog").select("video_limit").eq("id", profile["current_plan_id"]).single().execute().data  # type: ignore[union-attr]
             reset_at = datetime.fromisoformat(str(profile["plan_reset_at"]).replace("Z", "+00:00"))
-            now = datetime.now(timezone.utc)
             used = int(profile.get("videos_used", 0))
-            next_reset = reset_at.isoformat()
-            if reset_at <= now:
+            next_reset: Optional[str] = reset_at.isoformat()
+            if reset_at <= datetime.now(timezone.utc):
+                # The period has ended: the next reservation starts a new one.
                 used = 0
-                if refresh_period:
-                    next_reset = (now + timedelta(days=30)).isoformat()
-                    self.client.table("profiles").update({"videos_used": 0, "plan_period_start": _now(), "plan_reset_at": next_reset}).eq("id", user_id).execute()  # type: ignore[union-attr]
-                else:
-                    # The next generation establishes a new 30-day period.
-                    next_reset = None
+                next_reset = None
             limit = int(plan["video_limit"])
             return {"allowed": used < limit, "used": used, "limit": limit, "reset_at": next_reset, "plan_id": profile["current_plan_id"]}
         except Exception as exc:

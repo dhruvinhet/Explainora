@@ -134,7 +134,7 @@ def test_account_quota_requires_auth_and_uses_the_authenticated_account(monkeypa
     assert client.get("/api/account/quota").status_code == 401
     quota_status.assert_not_called()
     response = client.get("/api/account/quota?user_id=user-b", headers={"Authorization": "Bearer valid"})
-    quota_status.assert_called_once_with("user-a", refresh_period=False)
+    quota_status.assert_called_once_with("user-a")
     assert response.headers["Cache-Control"] == "no-store"
     assert response.get_json()["quota"] == {
         "planId": "pro", "limit": 10, "remaining": 7, "resetsAt": "2027-01-15T00:00:00+00:00",
@@ -153,7 +153,7 @@ def test_reading_expired_quota_does_not_change_the_period():
     }
     catalog.select.return_value.eq.return_value.single.return_value.execute.return_value.data = {"video_limit": 5}
 
-    result = store.quota_status("user-a", refresh_period=False)
+    result = store.quota_status("user-a")
 
     assert result["used"] == 0 and result["limit"] == 5
     assert result["reset_at"] is None

@@ -1845,7 +1845,7 @@ def account_quota():
     if not supabase_store.enabled:
         return jsonify(quota=None)
 
-    status = supabase_store.quota_status(user_id, refresh_period=False)
+    status = supabase_store.quota_status(user_id)
     if not status or status.get("error"):
         return jsonify(error="Plan usage is temporarily unavailable."), 503
     response = jsonify(quota={
