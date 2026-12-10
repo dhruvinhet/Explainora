@@ -134,7 +134,7 @@ def test_pooled_create_fails_over_transient_connection_error(monkeypatch):
             excluded = exclude_keys or set()
             return next((entry for entry in entries if entry.key not in excluded), None)
 
-    monkeypatch.setattr("api_key_pool.provider_pool", lambda provider: Pool())
+    monkeypatch.setattr("api_key_pool.provider_pool", lambda provider, model=None: Pool())
     response = llm_provider.pooled_create(
         None,
         LLMConfig("cerebras", "gpt-oss-120b", "key", "https://example.test/v1", {}),

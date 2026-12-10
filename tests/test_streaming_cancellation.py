@@ -85,7 +85,7 @@ def test_cancel_stops_a_call_waiting_for_groq_capacity(monkeypatch):
         def seconds_until_capacity(self, estimated):
             return 40.0
 
-    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: FullPool())
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider, model=None: FullPool())
     monkeypatch.setattr(llm_provider, "capacity_overflow_target", lambda config: None)
     slept = []
     monkeypatch.setattr("time.sleep", lambda seconds: slept.append(seconds))

@@ -141,7 +141,7 @@ def test_cerebras_429_immediately_fails_over_to_next_key(monkeypatch):
         FakeEntry("cerebras-b", success),
     ])
     monkeypatch.setattr(openai, "RateLimitError", FakeRateLimitError)
-    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: pool)
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider, model=None: pool)
     config = SimpleNamespace(provider="cerebras", model="gpt-oss-120b")
 
     result = llm_provider.pooled_create(
@@ -174,3 +174,15 @@ def test_pooled_key_clients_have_a_bounded_timeout(monkeypatch):
         pool = api_key_pool.APIKeyPool(provider)
         for entry in pool.entries():
             assert float(getattr(entry.client.timeout, "read", entry.client.timeout) or 0) <= 120
+
+
+def test_cerebras_models_have_separate_request_limits(monkeypatch):
+    import api_key_pool
+
+    monkeypatch.setenv("CEREBRAS_API_KEYS", "csk-test-a")
+    monkeypatch.setenv("CEREBRAS_DIRECTOR_MODEL", "gpt-oss-120b")
+    writer = api_key_pool.provider_pool("cerebras", "gpt-oss-120b")
+    reviewer = api_key_pool.provider_pool("cerebras", "qwen-3.8-27b")
+    assert writer is api_key_pool.provider_pool("cerebras") and reviewer is not writer
+    assert reviewer is api_key_pool.provider_pool("cerebras", "qwen-3.8-27b")
+    assert reviewer._rpm_limit == 300

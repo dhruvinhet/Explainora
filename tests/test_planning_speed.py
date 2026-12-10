@@ -88,7 +88,7 @@ def test_saturated_groq_pool_overflows_instead_of_waiting(monkeypatch):
             return 45.0
 
     import api_key_pool
-    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: FullPool())
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider, model=None: FullPool())
     sent = {}
 
     class Completions:
@@ -144,7 +144,7 @@ def test_failed_overflow_falls_back_to_waiting_for_groq(monkeypatch):
         def reconcile(self, *a):
             pass
 
-    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: Pool())
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider, model=None: Pool())
 
     class PaymentRequired(Exception):
         status_code = 402
@@ -246,7 +246,7 @@ def _cerebras_then_groq(monkeypatch, groq_finish, primary_checkouts_until_free=1
             pass
 
     pools = {"cerebras": CerebrasPool(), "groq": GroqPool()}
-    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider: pools[provider])
+    monkeypatch.setattr(api_key_pool, "provider_pool", lambda provider, model=None: pools[provider])
     groq = LLMConfig(provider="groq", model="openai/gpt-oss-120b", api_key="g",
                      base_url="https://api.groq.com/openai/v1", default_headers={})
     monkeypatch.setattr(llm_provider, "capacity_overflow_target", lambda config: (groq, GroqEntry.client))

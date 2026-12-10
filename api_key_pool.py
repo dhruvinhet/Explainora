@@ -46,6 +46,7 @@ Environment:
 """
 
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -220,12 +221,16 @@ class _KeyEntry:
 class APIKeyPool:
     """Thread-safe pool of API-key clients with per-minute TPM accounting."""
 
-    def __init__(self, role: str = "groq") -> None:
+    def __init__(self, role: str = "groq", model: Optional[str] = None) -> None:
         self._role = role
         self.provider = role if role in {"groq", "cerebras"} else "groq"
+        self.model = model
         self._lock = threading.Lock()
         self._entries: List[_KeyEntry] = []
         prefix = self.provider.upper()
+        if model:
+            # A model with its own provider limits reads CEREBRAS_<MODEL>_*_LIMIT.
+            prefix += "_" + re.sub(r"[^A-Z0-9]+", "_", model.upper()).strip("_")
         default_tpm = "0" if self.provider == "groq" else "1000000000"
         self._tpm_limit: float = float(os.environ.get(f"{prefix}_TPM_LIMIT", default_tpm)) or 0
         if not self._tpm_limit:
@@ -234,7 +239,8 @@ class APIKeyPool:
         # Groq's published free limits for the configured GPT-OSS/Qwen models
         # are 30 RPM, 1K RPD, 8K TPM and 200K TPD. Environment values remain
         # authoritative for developer/enterprise tiers.
-        self._rpm_limit = max(1, int(os.environ.get(f"{prefix}_RPM_LIMIT", "5" if self.provider == "cerebras" else "30")))
+        default_rpm = _MODEL_RPM_DEFAULTS.get(model or "", "5" if self.provider == "cerebras" else "30")
+        self._rpm_limit = max(1, int(os.environ.get(f"{prefix}_RPM_LIMIT", default_rpm)))
         self._rph_limit = max(1, int(os.environ.get(f"{prefix}_RPH_LIMIT", "150" if self.provider == "cerebras" else str(unlimited))))
         self._rpd_limit = max(1, int(os.environ.get(f"{prefix}_RPD_LIMIT", "2400" if self.provider == "cerebras" else "1000")))
         self._tpd_limit = max(1.0, float(os.environ.get(f"{prefix}_TPD_LIMIT", "1000000000" if self.provider == "cerebras" else "200000")))
@@ -459,10 +465,23 @@ def cerebras_pool() -> APIKeyPool:
     return CEREBRAS_POOL
 
 
-def provider_pool(provider: str) -> Optional[APIKeyPool]:
+# Cerebras sets request limits per model: the answer reviewer (Qwen 3.8 27B,
+# 300 requests/min) must not use up the writer's gpt-oss-120b allowance
+# (5 requests/min on the trial tier), so each other model has its own pool.
+_MODEL_RPM_DEFAULTS = {"qwen-3.8-27b": "300"}
+_MODEL_POOLS: Dict[str, APIKeyPool] = {}
+_MODEL_POOLS_LOCK = threading.Lock()
+
+
+def provider_pool(provider: str, model: Optional[str] = None) -> Optional[APIKeyPool]:
     if provider == "groq":
         return groq_pool()
     if provider == "cerebras":
+        if model and model != get_llm_config("director", "cerebras").model:
+            with _MODEL_POOLS_LOCK:
+                if model not in _MODEL_POOLS:
+                    _MODEL_POOLS[model] = APIKeyPool("cerebras", model=model)
+                return _MODEL_POOLS[model]
         return cerebras_pool()
     return None
 

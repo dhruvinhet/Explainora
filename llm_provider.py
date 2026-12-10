@@ -481,7 +481,7 @@ def pooled_create(client, config: "LLMConfig", kwargs: dict, max_key_failovers: 
         try:
             from api_key_pool import provider_pool
 
-            pool = provider_pool(config.provider)
+            pool = provider_pool(config.provider, config.model)
         except Exception:  # noqa: BLE001 — pool is an optimization
             pool = None
 
