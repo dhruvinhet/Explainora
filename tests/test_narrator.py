@@ -74,7 +74,7 @@ def test_sentences_voice_in_parallel_but_keep_their_order(monkeypatch):
     voiced, sr = tts_engine._kokoro_speech(text, 1.0)
     plan = tts_engine.prosody_plan(tts_engine.speech_prep(text))
     assert peak[0] == 2
-    assert [round(float(audio.max()), 3) for audio, _ in voiced] == [
+    assert [round(float(audio.max()), 3) for audio, *_ in voiced] == [
         round(0.5 + len(item["text"]) / 1000, 3) for item in plan
     ]
-    assert [pause for _, pause in voiced] == [item["pause"] for item in plan]
+    assert [pause for _, pause, *_ in voiced] == [item["pause"] for item in plan]

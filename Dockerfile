@@ -17,6 +17,23 @@ ENV VITE_SUPABASE_URL=${VITE_SUPABASE_URL} \
     VITE_PUBLIC_DEMO_TITLE=${VITE_PUBLIC_DEMO_TITLE}
 RUN npm run build
 
+# The narrator (Kokoro-82M, Apache-2.0) is deliberately not stored in Git.
+# Pin both downloads to immutable release URLs and verify their content in
+# BuildKit so an upstream change cannot silently alter production narration.
+# The graph is then given one extra output (its existing phoneme-duration
+# tensor, see word_timing.derive_timed_model) so narration carries word
+# timings; the audio it produces is identical. Only the derived copy ships.
+FROM python:3.12-slim-bookworm AS voices
+WORKDIR /voices
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install onnx==1.23.2 ml_dtypes==0.7.0 numpy==2.5.3 protobuf==7.36.1 typing_extensions==4.16.0
+ADD --checksum=sha256:7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5 \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx \
+    /voices/kokoro-v1.0.onnx
+COPY word_timing.py /voices/
+RUN python -c "from pathlib import Path; from word_timing import derive_timed_model; derive_timed_model(Path('kokoro-v1.0.onnx'), Path('kokoro-v1.0-timed.onnx'))" \
+    && rm kokoro-v1.0.onnx
+
 FROM python:3.12-slim-bookworm AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -28,6 +45,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     USE_STREAMING=0 \
     TTS_BACKEND=kokoro \
     KOKORO_MODEL=/app/voices/kokoro-v1.0.onnx \
+    KOKORO_TIMED_MODEL=/app/voices/kokoro-v1.0.onnx \
     KOKORO_VOICES=/app/voices/voices-v1.0.bin \
     KOKORO_VOICE=af_heart \
     ESPEAK_BIN=espeak-ng \
@@ -61,13 +79,9 @@ COPY requirements.txt requirements.lock ./
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --upgrade pip && pip install -r requirements.lock
 
-# The narrator (Kokoro-82M, Apache-2.0) is deliberately not stored in Git.
-# Pin both downloads to immutable release URLs and verify their content in
-# BuildKit so an upstream change cannot silently alter production narration.
 RUN mkdir -p /app/voices
-ADD --checksum=sha256:7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5 \
-    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx \
-    /app/voices/kokoro-v1.0.onnx
+# Same path as before, so existing KOKORO_MODEL overrides keep working.
+COPY --from=voices /voices/kokoro-v1.0-timed.onnx /app/voices/kokoro-v1.0.onnx
 ADD --checksum=sha256:bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d \
     https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin \
     /app/voices/voices-v1.0.bin

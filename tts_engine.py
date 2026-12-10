@@ -374,7 +374,12 @@ def _kokoro():
         # idle ONNX threads must sleep, not spin, or they burn the cores the
         # other stages need.
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        session = ort.InferenceSession(KOKORO_MODEL, options, providers=["CPUExecutionProvider"])
+        # The timed copy of the model also reports how long each phoneme is
+        # spoken (identical audio), which gives word-accurate timings.
+        from word_timing import timed_kokoro_model
+
+        model_path = timed_kokoro_model(KOKORO_MODEL) or KOKORO_MODEL
+        session = ort.InferenceSession(str(model_path), options, providers=["CPUExecutionProvider"])
         _kokoro_model = Kokoro.from_session(session, KOKORO_VOICES)
     return _kokoro_model
 
@@ -450,14 +455,19 @@ def prosody_plan(text: str) -> List[Dict[str, Any]]:
 
 
 def _trim(samples, sr: int):
+    return _trim_with_offset(samples, sr)[0]
+
+
+def _trim_with_offset(samples, sr: int):
+    """Trimmed samples and the number of samples cut from the start."""
     import numpy as np
 
     loud = np.flatnonzero(np.abs(samples) > 0.01)
     if loud.size == 0:
-        return samples
+        return samples, 0
     lead = max(0, loud[0] - int(0.03 * sr))
     tail = min(len(samples), loud[-1] + int(0.06 * sr))
-    return samples[lead:tail]
+    return samples[lead:tail], int(lead)
 
 
 def prewarm_narrator() -> None:
@@ -506,8 +516,36 @@ def designed_pause_seconds(text: str) -> float:
     return round(sum(item["pause"] for item in prosody_plan(speech_prep(normalize_tts_text(text)))), 3)
 
 
+def _sentence_word_spans(model, sentence: str, timings, lead_seconds: float, duration: float):
+    """Spoken-word spans of one voiced sentence, in seconds of its trimmed take."""
+    from word_timing import proportional_word_spans, word_spans_from_phonemes
+
+    words = sentence.split()
+    if not words:
+        return [], "kokoro_durations"
+    if timings:
+        phonemes = "".join(t.phoneme for t in timings)
+        starts = [max(0.0, t.start - lead_seconds) for t in timings]
+        ends = [max(0.0, t.end - lead_seconds) for t in timings]
+        word_phonemes = None
+        from word_timing import _groups
+
+        if len(_groups(phonemes)) != len(words):
+            with _kokoro_lock:
+                word_phonemes = [model.tokenizer.phonemize(word, KOKORO_LANG) for word in words]
+        spans = word_spans_from_phonemes(words, phonemes, starts, ends, word_phonemes)
+        for span in spans:
+            span["start"] = round(min(duration, span["start"]), 4)
+            span["end"] = round(min(duration, max(span["start"], span["end"])), 4)
+        return spans, "kokoro_durations"
+    return proportional_word_spans(words, 0.0, duration), "estimated"
+
+
 def _kokoro_speech(speech_text: str, rate_scale: float):
-    """Voiced sentences of one take (cached, so re-timing pauses costs no inference)."""
+    """Voiced sentences of one take (cached, so re-timing pauses costs no inference).
+
+    Each item is ``(audio, pause, word_spans, timing_source)``.
+    """
     import numpy as np
 
     key = (speech_text, round(rate_scale, 4))
@@ -520,9 +558,15 @@ def _kokoro_speech(speech_text: str, rate_scale: float):
         phonemes = [model.tokenizer.phonemize(item["text"], KOKORO_LANG) for item in plan]
     def voice(item, ph):
         # ONNX inference runs outside the lock, so sentences voice in parallel
-        audio, rate = model.create(ph, voice=KOKORO_VOICE, is_phonemes=True,
-                                   speed=max(0.5, min(2.0, KOKORO_SPEED * item["speed"] / rate_scale)))
-        return _trim(np.asarray(audio, dtype=np.float32), rate), rate
+        speed = max(0.5, min(2.0, KOKORO_SPEED * item["speed"] / rate_scale))
+        if getattr(model, "has_timings", False):
+            audio, rate, timings = model.create_timed(ph, voice=KOKORO_VOICE, is_phonemes=True, speed=speed)
+        else:
+            audio, rate = model.create(ph, voice=KOKORO_VOICE, is_phonemes=True, speed=speed)
+            timings = []
+        trimmed, lead = _trim_with_offset(np.asarray(audio, dtype=np.float32), rate)
+        spans, source = _sentence_word_spans(model, item["text"], timings, lead / rate, len(trimmed) / rate)
+        return trimmed, rate, spans, source
 
     # Each sentence is an independent inference, so the takes are identical
     # whether voiced one after another or side by side. Queueing sentences
@@ -532,8 +576,8 @@ def _kokoro_speech(speech_text: str, rate_scale: float):
     futures = [_sentence_pool().submit(voice, item, ph) for item, ph in zip(plan, phonemes)]
     voiced, sr = [], 24000
     for item, future in zip(plan, futures):
-        audio, sr = future.result()
-        voiced.append((audio, item["pause"]))
+        audio, sr, spans, source = future.result()
+        voiced.append((audio, item["pause"], spans, source))
     with _take_cache_lock:
         if len(_take_cache) > 32:
             _take_cache.clear()
@@ -544,12 +588,24 @@ def _kokoro_speech(speech_text: str, rate_scale: float):
 def _synthesize_kokoro(speech_text: str, output_wav: Path, rate_scale: float, pause_scale: float = 1.0) -> None:
     import numpy as np
 
+    from word_timing import write_timings
+
     voiced, sr = _kokoro_speech(speech_text, rate_scale)
     pieces = []
-    for audio, pause in voiced:
+    words: List[Dict[str, Any]] = []
+    sources = set()
+    offset = 0
+    for audio, pause, spans, source in voiced:
+        start = offset / sr
+        words.extend({"word": span["word"], "start": round(start + span["start"], 4),
+                      "end": round(start + span["end"], 4)} for span in spans)
+        sources.add(source)
         pieces.append(audio)
+        offset += len(audio)
         if pause:
-            pieces.append(np.zeros(int(sr * pause * rate_scale * pause_scale), dtype=np.float32))
+            silence = np.zeros(int(sr * pause * rate_scale * pause_scale), dtype=np.float32)
+            pieces.append(silence)
+            offset += len(silence)
     audio = np.concatenate(pieces) if pieces else np.zeros(int(0.2 * sr), dtype=np.float32)
     pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
     with wave.open(str(output_wav), "wb") as handle:
@@ -557,6 +613,7 @@ def _synthesize_kokoro(speech_text: str, output_wav: Path, rate_scale: float, pa
         handle.setsampwidth(2)
         handle.setframerate(sr)
         handle.writeframes(pcm.tobytes())
+    write_timings(output_wav, words, "kokoro_durations" if sources == {"kokoro_durations"} else "estimated")
 
 
 # =========================================================
@@ -660,6 +717,11 @@ def synthesize(
     #
     # File input is explicitly UTF-8.
     # =====================================================
+
+    # eSpeak reports no timings; a sidecar left by an earlier take is stale.
+    from word_timing import timings_path
+
+    timings_path(output_wav).unlink(missing_ok=True)
 
     text_file = (
         output_wav
@@ -805,6 +867,8 @@ def synthesize_to_duration(
     ``pause_scale`` and ``passes`` (voiced takes; pause re-timing is free).
     """
 
+    from word_timing import move_timings, timings_path
+
     output_wav = Path(output_wav)
     try:
         target = float(target_seconds or 0.0)
@@ -838,6 +902,7 @@ def synthesize_to_duration(
         if not best or abs(seconds - aim) < abs(best["seconds"] - aim):
             if path != output_wav:
                 os.replace(path, output_wav)
+                move_timings(path, output_wav)
             best = {"seconds": seconds, "rate": rate_scale, "pause": pause_scale}
         return seconds
 
@@ -869,6 +934,7 @@ def synthesize_to_duration(
             voiced += 1
     finally:
         candidate.unlink(missing_ok=True)
+        timings_path(candidate).unlink(missing_ok=True)
     return {
         "duration_seconds": best.get("seconds", 0.0),
         "base_seconds": round(base, 4) if voiced else 0.0,
