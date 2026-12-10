@@ -3,28 +3,30 @@ answer_writer.py - Write the best possible written answer before any video.
 
 Test viewers preferred a chat assistant's plain written answer to our video,
 so the video is now built from a written answer instead of the other way
-round. Two LLM calls:
+round:
 
-1. Draft: a direct answer, the mechanism as ordered steps, a concrete worked
-   example with real numbers, an analogy, the key terms and the takeaways,
-   pitched at the stated audience and sized to the requested video length.
-2. Critique and revise: an editor lists concrete problems (vagueness, missing
-   or out-of-order steps, wrong or unsupported facts, audience misfit, an
-   example without numbers) and returns the corrected answer. Facts are
-   checked one claim at a time: every specific number in the corrected answer
-   must belong to a claim the editor marked verified or corrected (with high
-   confidence), hedged, or illustrative; anything else is rejected and sent
-   back. The key-numbers list keeps only verified or corrected facts.
+1. Draft: the writer model gives a direct answer, the mechanism as ordered
+   steps, a worked example, an analogy, key terms and takeaways, pitched at
+   the stated audience and sized to the requested video length. Every number
+   it derives by arithmetic is listed as a calculation that code re-checks.
+2. Review: a different, independent reviewer model reads the draft for
+   reasoning errors - wrong mechanisms or causes, outdated practice presented
+   as current, wrong comparisons and arithmetic, wrong facts, analogies that
+   map wrongly, overclaims, and audience misfit - and returns structured
+   issues with fixes. It also judges each key number.
+3. Revise (only when there are issues): the writer fixes exactly those issues
+   without adding new unsupported figures. After a major issue the reviewer
+   reads the revision once more; anything it still finds gets one last fix.
 
 The revised answer is stored on the job and is the single source the
-storyboard turns into scenes, so the video cannot say less than the answer.
+storyboard turns into scenes, so the narration cannot say less than the answer.
 """
 
 from __future__ import annotations
 
 import math
 import re
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 ANSWER_SCHEMA_TEXT = """{
   "title": "short title naming the question's subject (max 70 chars)",
@@ -35,7 +37,8 @@ ANSWER_SCHEMA_TEXT = """{
   "analogy": "one everyday analogy that maps onto the mechanism (say where it breaks down if it matters)",
   "misconception": "the most common wrong belief about this and why it is wrong (or empty string)",
   "key_terms": [{"term": "1-4 words", "definition": "one plain sentence"}],
-  "takeaways": ["one complete sentence the viewer should remember"]
+  "takeaways": ["one complete sentence the viewer should remember"],
+  "calculations": [{"expression": "1000 * (1 + 0.05) ^ 10", "result": 1628.89}]
 }"""
 
 WRITER_SYSTEM_PROMPT = """You are an expert teacher writing the single best answer to a learner's question.
@@ -58,56 +61,57 @@ Rules:
 - The analogy must map onto the steps, not decorate them.
 - Fit the audience: define every technical term the audience may not know, in key_terms and in the text
   where it first appears; skip what they certainly know; never talk down.
+- Comparisons and arithmetic must be exact: "doubles" means x2 or more, "X times" must be the real ratio.
+  List every number you derive by arithmetic (growth, totals, ratios, percentages, conversions) in
+  "calculations" as an expression using only numbers, + - * / ^ ( ) and exp, ln, log10, log2, sqrt, with its
+  result; a computer re-checks each one. Use [] when nothing is calculated.
+- Describe how things are done today; when an older method is still worth mentioning, say it is older.
+- Avoid absolutes ("always", "never", "only") unless they are strictly true.
 - Respect the size limits given in the request (they come from the video length).
 - If source_document is provided, base the answer on it and do not contradict it.
 - Plain text only inside strings (no markdown, no bullet characters).
 Return exactly one JSON object with this shape:
 """ + ANSWER_SCHEMA_TEXT
 
-CRITIC_SYSTEM_PROMPT = """You are a demanding editor and subject expert reviewing a written answer before it becomes
-an explainer video. Find every concrete problem, then fix all of them.
+REVIEW_TYPES = ("mechanism", "currency", "comparison", "fact", "analogy", "overclaim", "audience")
 
-Check:
-1. Facts, one claim at a time (see FACT CHECK below).
-2. Directness: does direct_answer actually answer the question in the first sentence?
-3. Completeness: a missing step, a jump in reasoning, a step that depends on something not yet explained.
-4. Vagueness: filler phrases, hand-waving words, steps that name a thing without saying how it works.
-5. Concreteness: the example must be walked through concretely, with numbers where the topic has quantities; numbers
-   must be real or clearly illustrative. Never invent figures just to have numbers.
-6. Audience fit: jargon left undefined, or content far too basic/advanced for the stated audience.
-7. Size: keep within the limits in the request; cut repetition before cutting substance.
+REVIEWER_SYSTEM_PROMPT = """You are a strict senior reviewer checking a short explainer for the stated audience.
+Another model wrote it. Find real errors in its reasoning and facts; do not comment on style.
 
-FACT CHECK. List in "claims" every specific factual claim of the draft, one entry each: every date or year,
-number, statistic, measurement, rate, size, version, and every named person, organisation, law, product or
-event. You cannot look anything up, so judge each claim on its own from what you reliably know, and give it
-a status:
-- "verified": you are highly confident it is exactly right as written (confidence must be "high").
-- "corrected": it was wrong and the answer now states a value you are highly confident of ("high").
-- "hedged": you are not highly confident of the exact value, so the answer now states it approximately or
-  less specifically ("about", "roughly", "more than", "in the early 2020s", a range like "20-30 years") in a
-  form you ARE confident is true. The sentence of the answer that shows the figure must carry that hedge.
-- "removed": you cannot confirm it, so it is no longer in the answer.
-- "illustrative": an assumed value, allowed only where the answer presents it as an assumption ("say",
-  "suppose", "for example"). A real-world figure is never illustrative: verify, hedge or remove it.
-Numbers that are results of your "calculations" need no claim of their own.
-Precise dates of events, peak or record values, exact statistics, "first/largest" claims and figures that
-change over time are where mistakes happen; check them hardest. When in doubt, hedge or remove. Write each
-claim as it reads in the corrected answer (removed claims as they read in the draft), with its numbers
-copied exactly. Every number in the corrected answer must belong to a claim that is verified, corrected,
-hedged or illustrative. The "numbers" list may only hold verified or corrected facts (never illustrative
-values); keep it to the few figures that matter most, or leave it empty.
+Check every sentence for:
+1. mechanism: a cause, effect or process that is wrong, reversed or misattributed (for example a supply-side
+   factor presented as a cause of demand).
+2. currency: a method, standard, product or practice presented as how it is done today when it has been
+   replaced (say what replaced it).
+3. comparison: "more than", "doubles", "X times", "faster", percentages and any arithmetic; recompute them.
+4. fact: a wrong number, unit, size, date, name or definition.
+5. analogy: an analogy or mental model whose mapping gives a wrong picture (wrong roles, positions or direction).
+6. overclaim: "always", "never", "only", "guarantees" and similar absolutes that are not true, or one
+   simplified option presented as the only one.
+7. audience: jargon or a jump the audience cannot follow, only when it blocks understanding.
 
-Before correcting, recompute every number in the answer that comes from a calculation (growth, totals,
-percentages, unit conversions, worked-example arithmetic). List each one in "calculations" as an expression
-using only numbers, + - * / ^ ( ) and exp, ln, log10, log2, sqrt, with its result; the corrected answer must use
-these results (rounded as the answer shows them).
-Each expression is evaluated by a computer and the answer is rejected if a result is wrong.
+Rules:
+- Report an issue only when you are confident it is wrong or misleading for this audience. Simplifications
+  that stay true are fine.
+- quote: the exact problem text, copied verbatim (at most 25 words).
+- fix: the corrected statement in plain words.
+- severity: "major" if a reader would learn something false, "minor" if it is imprecise or unclear.
+- key_numbers: judge every entry of the request's key_numbers list: "correct" only if you are highly
+  confident it is exactly right, otherwise "wrong" or "unsure".
 
-Return exactly one JSON object:
-{"claims": [{"claim": "TLS 1.3 was published in 2018", "status": "verified", "confidence": "high"}],
- "calculations": [{"expression": "5000 * (1 + 0.06) ^ 40", "result": 51428.59}],
- "issues": ["specific problem found"], "answer": <the full corrected answer>}.
-The corrected answer must use the same shape as the draft:
+Return JSON only:
+{"issues": [{"type": "mechanism|currency|comparison|fact|analogy|overclaim|audience", "severity": "major|minor",
+  "quote": "...", "problem": "...", "fix": "..."}],
+ "key_numbers": [{"index": 0, "verdict": "correct|wrong|unsure"}]}
+Use "issues": [] when there is nothing to fix."""
+
+REVISER_SYSTEM_PROMPT = """You are the author of the answer below. An independent reviewer found the listed
+issues. Fix every one of them, everywhere the same mistake appears (direct answer, steps, example, analogy,
+misconception, key terms, takeaways). Change nothing else: keep the structure, the size and everything that was
+right. Do not add new figures except results of your calculations or values given in the fixes. Recompute any
+arithmetic you change and list every calculated number in "calculations" (expression with numbers, + - * / ^ ( )
+and exp, ln, log10, log2, sqrt; a computer re-checks each one).
+Return exactly one JSON object with the same shape as the answer:
 """ + ANSWER_SCHEMA_TEXT
 
 
@@ -268,19 +272,9 @@ def check_calculations(calculations: Any) -> List[Dict[str, Any]]:
 
 
 # ----------------------------------------------------------------------------
-# Fact check: every specific number must be accounted for, claim by claim
+# Numbers in the answer
 # ----------------------------------------------------------------------------
 
-CLAIM_STATUSES = ("verified", "corrected", "hedged", "removed", "illustrative")
-_CONFIDENT = ("verified", "corrected")
-_ASSUMPTION = re.compile(r"\b(say|suppose|supposing|imagine|assume|assuming|let's|lets|hypothetical|"
-                         r"for instance|for example|e\.g|if you|if your|if we|if a|if an|if the|picture)\b",
-                         re.IGNORECASE)
-_RANGE = re.compile(r"\d\s*(?:-|‐|‑|–|—|to)\s*\d")  # "20-30 years" is itself approximate
-_HEDGE = re.compile(r"\b(about|around|roughly|approximately|nearly|almost|over|under|more than|less than|at least|"
-                    r"up to|between|a few|some|several|typically|usually|often|commonly|generally|close to|or so|"
-                    r"early|mid|late|order of|tens of|hundreds of|thousands of|millions of|"
-                    r"billions of)\b|~|≈", re.IGNORECASE)
 _NUMBER = re.compile(r"(?<![A-Za-z0-9.])(?<![A-Za-z][-‐‑–])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?!\d)(\s?%)?(st|nd|rd|th)?")
 
 
@@ -312,90 +306,17 @@ def _answer_texts(answer: Dict[str, Any]) -> List[str]:
     return texts
 
 
-_SENTENCE = re.compile(r"(?<=[.!?;:])\s+(?=[A-Z0-9\"'(])")
-
-
-def _sentences(text: str) -> List[str]:
-    return [part for part in _SENTENCE.split(text) if part.strip()]
-
-
-def check_claims(claims: Any, answer: Dict[str, Any],
-                 calculations: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Validate the editor's claim-by-claim fact check against the corrected
-    answer; raise ValueError naming what is unaccounted for.
-
-    Every number the answer states must be a verified, corrected or hedged
-    fact, the result of a calculation the code re-checked, or an assumed
-    value inside a worked example that presents it as an assumption.
-    Returns the cleaned claims and the answer's key-numbers list reduced to
-    facts the editor verified (or corrected) with high confidence."""
-    if not isinstance(claims, list):
-        raise ValueError("claims must be a list with one entry per specific factual claim")
-    cleaned, problems = [], []
-    for item in claims[:80]:
-        if not isinstance(item, dict) or not _clean(item.get("claim"), 300):
-            raise ValueError("each claim needs claim, status and confidence")
-        status = str(item.get("status") or "").strip().lower()
-        confidence = str(item.get("confidence") or "").strip().lower()
-        claim = _clean(item.get("claim"), 300)
-        if status not in CLAIM_STATUSES:
-            problems.append(f"claim {claim!r} has status {status!r}; use one of {', '.join(CLAIM_STATUSES)}")
-        elif status in _CONFIDENT and confidence != "high":
-            problems.append(f"claim {claim!r} is {status} but not with high confidence: hedge it or remove it")
-        cleaned.append({"claim": claim, "status": status, "confidence": confidence})
-    hedged = {n for c in cleaned if c["status"] == "hedged" for n in number_tokens(c["claim"])}
-    assumed = {n for c in cleaned if c["status"] == "illustrative" for n in number_tokens(c["claim"])}
-    confirmed = {n for c in cleaned if c["status"] in _CONFIDENT for n in number_tokens(c["claim"])}
-    # Results of re-checked arithmetic are accounted for as the answer rounds them.
-    computed = set()
+def _computed_tokens(calculations: Optional[List[Dict[str, Any]]]) -> set:
+    """Number tokens a checked calculation accounts for (its inputs and its
+    result as the text may round it)."""
+    tokens = set()
     for calc in calculations or []:
         value = float(calc["result"])
         for digits in range(0, 4):
-            computed.update(number_tokens(f"{round(value, digits):.{digits}f}"))
-            computed.update(number_tokens(f"{round(100 * value, digits):.{digits}f}%"))
-    # The inputs of a worked calculation are assumed values: fine where the
-    # text presents them as an assumption, like any illustrative value.
-    assumed |= {n for calc in calculations or [] for n in number_tokens(calc.get("expression"))}
-    # An assumed value is acceptable only where the text presents it as an
-    # assumption: a worked example that says so, or a sentence that does.
-    example = str(answer.get("example") or "")
-    example_assumes = bool(_ASSUMPTION.search(example))
-    stated, unmarked, exact = [], [], []
-    # The key-numbers list is not checked here: it is cut down to confirmed facts below.
-    for text in _answer_texts(dict(answer, numbers=[])):
-        in_assuming_example = text == example and example_assumes
-        for sentence in _sentences(str(text)):
-            assumes = in_assuming_example or bool(_ASSUMPTION.search(sentence))
-            approximate = bool(_HEDGE.search(sentence) or _RANGE.search(sentence))
-            for n in number_tokens(sentence):
-                if n in confirmed or n in computed or n in stated or n in unmarked:
-                    continue
-                if n in hedged:
-                    # An uncertain figure must read as approximate where it is shown.
-                    if not (approximate or assumes) and len(exact) < 4:
-                        exact.append(f"{n} in {_clean(sentence, 160)!r}")
-                    continue
-                if n in assumed and assumes:
-                    continue
-                (unmarked if n in assumed else stated).append(n)
-    if stated:
-        problems.append("these numbers in the answer are not accounted for by a verified, corrected or hedged "
-                        "claim or a calculation: " + ", ".join(stated) + "; list each in claims with its status "
-                        "(assumed example values as illustrative), or take it out")
-    if exact:
-        problems.append("these hedged figures are still stated exactly in the answer: " + "; ".join(exact) +
-                        " - write them approximately there (about, roughly, more than, a range, early 2020s...) "
-                        "or remove them")
-    if unmarked:
-        problems.append("assumed values (" + ", ".join(unmarked) + ") are presented as facts: put them in a "
-                        "sentence that says they are assumptions (\"say\", \"suppose\", \"for example\") or check "
-                        "them as facts")
-    if problems:
-        raise ValueError("; ".join(problems[:12]))
-    key_numbers = [n for n in answer.get("numbers") or []
-                   if number_tokens(n) and set(number_tokens(n)) <= confirmed]
-    counts = {status: sum(1 for c in cleaned if c["status"] == status) for status in CLAIM_STATUSES}
-    return {"claims": cleaned, "numbers": key_numbers, "counts": counts}
+            tokens.update(number_tokens(f"{round(value, digits):.{digits}f}"))
+            tokens.update(number_tokens(f"{round(100 * value, digits):.{digits}f}%"))
+        tokens.update(number_tokens(calc.get("expression")))
+    return tokens
 
 
 def answer_markdown(answer: Dict[str, Any]) -> str:
@@ -420,6 +341,60 @@ def _default_call() -> Callable[..., Dict[str, Any]]:
     return _call_json
 
 
+def _default_review_call() -> Tuple[Callable[..., Dict[str, Any]], str]:
+    """The reviewer model's call and its name; the writer's chain when no
+    separate reviewer is configured or reachable."""
+    from director import _call_json
+    from llm_provider import reviewer_config
+
+    config = reviewer_config()
+    if config is None:
+        return _call_json, "writer"
+
+    def call(system, payload, max_tokens, stage, job_id, validator, attempts):
+        try:
+            return _call_json(system, payload, max_tokens, stage, job_id, validator, attempts, candidates=[config])
+        except Exception as exc:  # noqa: BLE001 - a review by the writer beats no review
+            print(f"[answer] reviewer {config.provider}/{config.model} failed, reviewing with the writer: "
+                  f"{type(exc).__name__}: {str(exc)[:160]}")
+            return _call_json(system, payload, max_tokens, stage, job_id, validator, attempts)
+
+    return call, f"{config.provider}/{config.model}"
+
+
+def check_review(data: Any, key_number_count: int) -> Dict[str, Any]:
+    """The reviewer's issues and key-number verdicts, cleaned; raises
+    ValueError when the response is not a review."""
+    if not isinstance(data, dict) or not isinstance(data.get("issues"), list):
+        raise ValueError('return {"issues": [...], "key_numbers": [...]}')
+    issues = []
+    for item in data["issues"][:12]:
+        if not isinstance(item, dict):
+            continue
+        quote, fix = _clean(item.get("quote"), 300), _clean(item.get("fix"), 400)
+        if not quote or not fix:
+            continue
+        kind = str(item.get("type") or "").strip().lower()
+        severity = str(item.get("severity") or "").strip().lower()
+        issues.append({
+            "type": kind if kind in REVIEW_TYPES else "fact",
+            "severity": severity if severity in ("major", "minor") else "major",
+            "quote": quote, "problem": _clean(item.get("problem"), 400), "fix": fix,
+        })
+    if data["issues"] and not issues:
+        raise ValueError("every issue needs the exact quote and a concrete fix")
+    verdicts: Dict[int, str] = {}
+    for item in data.get("key_numbers") or []:
+        if isinstance(item, dict):
+            try:
+                index = int(item.get("index"))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= index < key_number_count:
+                verdicts[index] = str(item.get("verdict") or "").strip().lower()
+    return {"issues": issues, "verdicts": verdicts}
+
+
 def write_answer(
     prompt: str,
     audience: str,
@@ -428,10 +403,17 @@ def write_answer(
     source_text: str = "",
     job_id: Optional[str] = None,
     call_json: Optional[Callable[..., Dict[str, Any]]] = None,
+    review_call: Optional[Callable[..., Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Draft, critique and revise the written answer. Returns the answer
-    (with ``markdown``, the editor's ``issues`` and the ``draft``)."""
+    """Draft, review and (when needed) revise the written answer. Returns the
+    answer with ``markdown``, the fixed issues and a ``fact_check`` record."""
     call = call_json or _default_call()
+    if review_call is not None:
+        reviewer = "custom"
+    elif call_json is not None:
+        review_call, reviewer = call_json, "writer"
+    else:
+        review_call, reviewer = _default_review_call()
     limits = answer_limits(target_seconds)
     request = {
         "question": prompt,
@@ -442,61 +424,86 @@ def write_answer(
     if source_text.strip():
         request["source_document"] = source_text.strip()
 
-    def valid_answer(data: Dict[str, Any]) -> None:
-        normalize_answer(data, limits)
-
-    draft_raw = call(WRITER_SYSTEM_PROMPT, request, 6000, "answer_draft", job_id, valid_answer, 3)
-    draft = normalize_answer(draft_raw, limits)
-
-    last: Dict[str, Any] = {}
-
-    def valid_review(data: Dict[str, Any]) -> None:
-        calculations = check_calculations(data.get("calculations"))
-        corrected = normalize_answer(data.get("answer"), limits)
-        # Remember the newest corrected answer whose arithmetic is right.
-        last.update(answer=corrected, calculations=calculations, data=data)
-        check_claims(data.get("claims"), corrected, calculations)
-
-    def finish(answer: Dict[str, Any], data: Dict[str, Any], calculations: List[Dict[str, Any]],
-               facts: Optional[Dict[str, Any]], unresolved: Optional[str]) -> Dict[str, Any]:
-        issues = data.get("issues")
-        issues = issues if isinstance(issues, list) else [issues] if issues else []
-        answer["issues_fixed"] = [_clean(i, 300) for i in issues if _clean(i, 300)][:12]
-        answer["calculations"] = calculations
-        # Key numbers only ever hold facts confirmed with high confidence.
-        answer["numbers"] = facts["numbers"] if facts else []
-        claims = data.get("claims") if isinstance(data.get("claims"), list) else []
-        answer["fact_check"] = {
-            "claims": facts["claims"] if facts else [
-                {"claim": _clean(c.get("claim"), 300), "status": str(c.get("status") or ""),
-                 "confidence": str(c.get("confidence") or "")} for c in claims[:80] if isinstance(c, dict)],
-            "counts": facts["counts"] if facts else None,
-            "complete": unresolved is None,
-            "unresolved": unresolved,
-        }
-        answer["reviewed"] = True
+    def parse(raw: Any) -> Dict[str, Any]:
+        answer = normalize_answer(raw, limits)
+        answer["calculations"] = check_calculations(raw.get("calculations"))
         return answer
 
+    draft = parse(call(WRITER_SYSTEM_PROMPT, request, 6000, "answer_draft", job_id, parse, 3))
+
+    verdicts: Dict[str, str] = {}  # key-number text -> the latest reviewer verdict
+
+    def review(answer: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
+        numbers = list(answer.get("numbers") or [])
+        payload = {
+            "question": prompt, "audience": request["audience"],
+            "answer": answer_markdown(dict(answer, numbers=[])),
+            "key_numbers": [{"index": i, "text": n} for i, n in enumerate(numbers)],
+        }
+        if source_text.strip():
+            payload["source_document"] = source_text.strip()
+        result = check_review(review_call(REVIEWER_SYSTEM_PROMPT, payload, 8000, stage, job_id,
+                                          lambda data: check_review(data, len(numbers)), 2), len(numbers))
+        for index, verdict in result["verdicts"].items():
+            verdicts[numbers[index]] = verdict
+        return result["issues"]
+
+    def revise(answer: Dict[str, Any], issues: List[Dict[str, Any]]) -> Dict[str, Any]:
+        # A fix may only bring in figures the draft, the reviewer's fixes or
+        # a re-checked calculation account for.
+        allowed = {n for text in _answer_texts(answer) for n in number_tokens(text)}
+        allowed |= {n for issue in issues for n in number_tokens(issue["fix"] + " " + issue["problem"])}
+
+        def valid(raw: Dict[str, Any]) -> Dict[str, Any]:
+            revised = parse(raw)
+            known = allowed | _computed_tokens(revised["calculations"])
+            new = sorted({n for text in _answer_texts(revised) for n in number_tokens(text)} - known)
+            if new:
+                raise ValueError("the revision adds figures nobody checked: " + ", ".join(new)
+                                 + "; fix only the listed issues")
+            return revised
+
+        payload = {**request, "answer": {k: v for k, v in answer.items() if k != "markdown"}, "issues": issues}
+        return valid(call(REVISER_SYSTEM_PROMPT, payload, 6000, "answer_revise", job_id, valid, 2))
+
+    answer, found, remaining, rounds, unresolved = draft, [], [], 0, None
     try:
-        review = call(CRITIC_SYSTEM_PROMPT, {**request, "draft": draft}, 9000, "answer_review", job_id, valid_review, 3)
-        calculations = check_calculations(review.get("calculations"))
-        answer = normalize_answer(review["answer"], limits)
-        answer = finish(answer, review, calculations, check_claims(review.get("claims"), answer, calculations), None)
-    except Exception as exc:  # noqa: BLE001 - fall back to the best answer we have
-        if last.get("answer"):
-            # The editor's corrected answer is kept even when its claim ledger
-            # never fully balanced: its facts were reviewed and its arithmetic
-            # re-checked, which the draft's were not. The gap is recorded.
-            print(f"[answer] fact check incomplete, keeping the corrected answer: {str(exc)[:200]}")
-            answer = finish(dict(last["answer"]), last["data"], last["calculations"], None, str(exc)[:500])
-        else:
+        found = review(draft, "answer_review")
+        rounds = 1
+        if found:
+            answer = revise(draft, found)
+            if any(issue["severity"] == "major" for issue in found):
+                # One re-review, only after a major issue: did the fix hold?
+                again = review(answer, "answer_review_again")
+                rounds = 2
+                if again:
+                    found = found + again
+                    try:
+                        answer = revise(answer, again)
+                    except Exception as exc:  # noqa: BLE001 - keep the first revision
+                        remaining = again
+                        unresolved = f"second revision failed: {str(exc)[:300]}"
+    except Exception as exc:  # noqa: BLE001 - keep the best answer we have
+        if rounds == 0:
             print(f"[answer] review failed, keeping the draft: {type(exc).__name__}: {str(exc)[:200]}")
-            answer = dict(draft)
-            # Unchecked figures are not promoted as key numbers.
-            answer["numbers"] = []
-            answer["issues_fixed"] = []
-            answer["calculations"] = []
-            answer["fact_check"] = None
-            answer["reviewed"] = False
+        else:
+            print(f"[answer] revision failed: {type(exc).__name__}: {str(exc)[:200]}")
+            remaining = found if answer is draft else []
+        unresolved = f"{type(exc).__name__}: {str(exc)[:400]}"
+
+    answer = dict(answer)
+    # Key numbers only hold figures the reviewer judged correct as written.
+    answer["numbers"] = [n for n in answer.get("numbers") or [] if verdicts.get(n) == "correct"]
+    answer["issues_fixed"] = [f"{i['type']}: {i['problem'] or i['quote']} -> {i['fix']}"[:400]
+                              for i in found if i not in remaining][:12]
+    answer["fact_check"] = {
+        "reviewer": reviewer,
+        "review_rounds": rounds,
+        "issues": found,
+        "remaining": remaining,
+        "complete": unresolved is None and rounds > 0,
+        "unresolved": unresolved,
+    }
+    answer["reviewed"] = rounds > 0
     answer["markdown"] = answer_markdown(answer)
     return answer

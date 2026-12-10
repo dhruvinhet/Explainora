@@ -27,17 +27,11 @@ ANSWER = {
 }
 
 
-CLAIMS = [
-    {"claim": "Invest $1,000 at 10% a year", "status": "illustrative", "confidence": "high"},
-    {"claim": "after 1 year you have $1,100 and after 2 years $1,210", "status": "illustrative", "confidence": "high"},
-]
-
-
 def fake_call(responses):
     """call_json stand-in that validates each scripted response like the real one."""
     calls = []
 
-    def call(system, payload, max_tokens, stage, job_id, validator, attempts):
+    def call(system, payload, max_tokens, stage, job_id, validator, attempts, **kwargs):
         calls.append(stage)
         last = None
         for _ in range(attempts):
@@ -77,27 +71,89 @@ def test_calculations_are_checked_deterministically():
         aw.evaluate_expression("__import__('os').system('true')")
 
 
-def test_write_answer_uses_the_reviewed_answer():
-    reviewed = dict(ANSWER, direct_answer=ANSWER["direct_answer"] + " Time matters most.")
-    call = fake_call({
-        "answer_draft": [ANSWER],
-        "answer_review": [{"calculations": [{"expression": "1000*1.1^2", "result": 1210}], "issues": "fixed a number",
-                           "claims": CLAIMS, "answer": reviewed}],
-    })
+DRAFT = dict(ANSWER, calculations=[{"expression": "1000*1.1^2", "result": 1210}])
+ISSUE = {"type": "comparison", "severity": "major", "quote": "grows faster every year",
+         "problem": "overstated", "fix": "grows by a larger amount each year"}
+CLEAN = {"issues": [], "key_numbers": [{"index": 0, "verdict": "correct"}]}
+
+
+def test_a_clean_review_keeps_the_draft_with_one_review():
+    call = fake_call({"answer_draft": [DRAFT], "answer_review": [CLEAN]})
     answer = aw.write_answer("Why does compound interest grow faster?", "beginner", 60, call_json=call)
-    assert answer["reviewed"] is True
-    assert answer["issues_fixed"] == ["fixed a number"]
-    assert answer["direct_answer"].endswith("Time matters most.")
+    assert call.calls == ["answer_draft", "answer_review"]
+    assert answer["reviewed"] is True and answer["fact_check"]["complete"] is True
+    assert answer["numbers"] == ANSWER["numbers"] and answer["issues_fixed"] == []
+    assert answer["calculations"][0]["result"] == pytest.approx(1210)
     assert "## " in answer["markdown"] and "$1,210" in answer["markdown"]
 
 
-def test_write_answer_rejects_wrong_arithmetic_and_keeps_the_draft():
-    wrong = {"calculations": [{"expression": "1000*1.1^2", "result": 1500}], "issues": [], "claims": CLAIMS, "answer": ANSWER}
-    call = fake_call({"answer_draft": [ANSWER], "answer_review": [wrong, wrong, wrong]})
+def test_major_issues_are_revised_then_re_reviewed_once():
+    revised = dict(DRAFT, direct_answer=DRAFT["direct_answer"].replace("grows faster every year",
+                                                                       "grows by a larger amount each year"))
+    call = fake_call({"answer_draft": [DRAFT], "answer_review": [{"issues": [ISSUE], "key_numbers": []}],
+                      "answer_revise": [revised], "answer_review_again": [CLEAN]})
     answer = aw.write_answer("q", "beginner", 60, call_json=call)
-    assert answer["reviewed"] is False and answer["title"] == ANSWER["title"]
-    assert answer["numbers"] == [] and "Key numbers" not in answer["markdown"]
-    assert call.calls == ["answer_draft", "answer_review"]
+    assert call.calls == ["answer_draft", "answer_review", "answer_revise", "answer_review_again"]
+    assert "larger amount" in answer["direct_answer"]
+    assert answer["fact_check"]["review_rounds"] == 2 and answer["fact_check"]["remaining"] == []
+    assert answer["issues_fixed"] and answer["issues_fixed"][0].startswith("comparison:")
+    assert answer["numbers"] == ANSWER["numbers"]  # judged correct on the re-review
+
+
+def test_minor_issues_are_revised_without_a_re_review():
+    minor = dict(ISSUE, severity="minor")
+    call = fake_call({"answer_draft": [DRAFT], "answer_review": [{"issues": [minor], "key_numbers": []}],
+                      "answer_revise": [DRAFT]})
+    answer = aw.write_answer("q", "beginner", 60, call_json=call)
+    assert call.calls == ["answer_draft", "answer_review", "answer_revise"]
+    assert answer["numbers"] == []  # never judged correct, so not promoted
+
+
+def test_wrong_arithmetic_is_rejected_in_the_draft():
+    wrong = dict(ANSWER, calculations=[{"expression": "1000*1.1^2", "result": 1500}])
+    call = fake_call({"answer_draft": [wrong, DRAFT], "answer_review": [CLEAN]})
+    answer = aw.write_answer("q", "beginner", 60, call_json=call)
+    assert answer["calculations"][0]["result"] == pytest.approx(1210)
+
+
+def test_a_revision_may_not_add_unchecked_figures():
+    invented = dict(DRAFT, direct_answer=DRAFT["direct_answer"] + " Banks paid 7.5% in 1981.")
+    call = fake_call({"answer_draft": [DRAFT], "answer_review": [{"issues": [ISSUE], "key_numbers": []}],
+                      "answer_revise": [invented, invented]})
+    answer = aw.write_answer("q", "beginner", 60, call_json=call)
+    # The failed revision keeps the draft and records the issue as unresolved.
+    assert answer["title"] == ANSWER["title"] and "1981" not in answer["markdown"]
+    assert answer["fact_check"]["complete"] is False and answer["fact_check"]["remaining"] == [ISSUE]
+    assert "1981" in answer["fact_check"]["unresolved"]
+
+
+def test_a_failed_review_keeps_the_draft_unreviewed():
+    call = fake_call({"answer_draft": [DRAFT], "answer_review": [{"verdict": "fine"}, {"oops": 1}]})
+    answer = aw.write_answer("q", "beginner", 60, call_json=call)
+    assert answer["reviewed"] is False and answer["numbers"] == [] and "Key numbers" not in answer["markdown"]
+
+
+def test_the_reviewer_is_a_separate_configurable_model(monkeypatch):
+    import llm_provider
+
+    monkeypatch.setenv("CEREBRAS_API_KEY", "test-key")
+    monkeypatch.delenv("REVIEWER_PROVIDER", raising=False)
+    monkeypatch.delenv("REVIEWER_MODEL", raising=False)
+    config = llm_provider.reviewer_config()
+    assert (config.provider, config.model) == ("cerebras", "qwen-3.8-27b")
+    monkeypatch.setenv("REVIEWER_MODEL", "other-model")
+    assert llm_provider.reviewer_config().model == "other-model"
+    monkeypatch.setenv("REVIEWER_PROVIDER", "none")
+    assert llm_provider.reviewer_config() is None
+
+
+def test_review_issues_are_cleaned():
+    review = aw.check_review({"issues": [ISSUE, {"quote": "x"}, dict(ISSUE, type="weird", severity="")],
+                              "key_numbers": [{"index": 0, "verdict": "Correct"}, {"index": 9, "verdict": "correct"}]}, 1)
+    assert [i["type"] for i in review["issues"]] == ["comparison", "fact"]
+    assert review["issues"][1]["severity"] == "major" and review["verdicts"] == {0: "correct"}
+    with pytest.raises(ValueError):
+        aw.check_review({"issues": [{"quote": "x"}]}, 0)
 
 
 def test_number_tokens_pick_out_specific_figures():
@@ -115,83 +171,12 @@ def test_narration_may_not_add_numbers_the_answer_lacks():
     assert any("1981, 7.5" in p for p in result["global_problems"])
 
 
-FACT_ANSWER = dict(
-    ANSWER,
-    direct_answer="US inflation peaked at 9.1% in June 2022, and the Fed raised rates through 2023 to bring it down.",
-    numbers=["US inflation peaked at 9.1% in June 2022", "Say you invest $1,000"],
-)
-
-
-def test_every_number_must_be_accounted_for_claim_by_claim():
-    claims = CLAIMS + [{"claim": "US inflation peaked at 9.1% in June 2022", "status": "corrected", "confidence": "high"}]
-    with pytest.raises(ValueError, match=r"not accounted for .*calculation: 2023(;|$)"):
-        aw.check_claims(claims, FACT_ANSWER)
-    hedge = claims + [{"claim": "raised rates through 2023", "status": "verified", "confidence": "medium"}]
-    with pytest.raises(ValueError, match="not with high confidence"):
-        aw.check_claims(hedge, FACT_ANSWER)
-    # A removed claim does not account for a number still in the answer.
-    removed = claims + [{"claim": "raised rates through 2023", "status": "removed", "confidence": "low"}]
-    with pytest.raises(ValueError, match="2023"):
-        aw.check_claims(removed, FACT_ANSWER)
-    # A hedged figure must read as approximate where the answer shows it.
-    hedged = claims + [{"claim": "raised rates until about 2023", "status": "hedged", "confidence": "medium"}]
-    with pytest.raises(ValueError, match="still stated exactly in the answer: 2023 in"):
-        aw.check_claims(hedged, FACT_ANSWER)
-    softened = dict(FACT_ANSWER, direct_answer=FACT_ANSWER["direct_answer"].replace("through 2023", "into about 2023"))
-    facts = aw.check_claims(hedged, softened)
-    # Key numbers keep only facts verified or corrected with high confidence.
-    assert facts["numbers"] == ["US inflation peaked at 9.1% in June 2022"]
-    assert facts["counts"]["corrected"] == 1 and facts["counts"]["hedged"] == 1
-
-
-def test_assumed_values_must_be_presented_as_assumptions():
-    stated_as_fact = dict(ANSWER, example="A dose activates 10,000 T cells and 100 B cells within a week of the shot.")
-    claims = [{"claim": "10,000 T cells and 100 B cells", "status": "illustrative", "confidence": "high"}]
-    with pytest.raises(ValueError, match="assumed values"):
-        aw.check_claims(claims, stated_as_fact)
-    # Outside an assuming sentence an assumed value is never enough.
-    elsewhere = dict(ANSWER, direct_answer=ANSWER["direct_answer"] + " Banks pay 10% today.")
-    with pytest.raises(ValueError, match="presented as facts"):
-        aw.check_claims(CLAIMS, elsewhere)
-    # A sentence that says it is an example may use them anywhere.
-    marked = dict(ANSWER, misconception=ANSWER["misconception"] + " For example, at 10% the gap widens.")
-    aw.check_claims(CLAIMS, marked)
-
-
-def test_results_of_checked_calculations_need_no_claim():
-    softmax = dict(ANSWER, example="Suppose the scores are 2.3 and 1.8. Softmax gives 0.62 for the first word.")
-    claims = [{"claim": "scores 2.3 and 1.8", "status": "illustrative", "confidence": "high"}]
-    with pytest.raises(ValueError, match="0.62"):
-        aw.check_claims(claims, softmax)
-    calcs = aw.check_calculations([{"expression": "exp(2.3)/(exp(2.3)+exp(1.8))", "result": 0.6225}])
-    aw.check_claims(claims, softmax, calcs)
+def test_calculations_support_functions_and_scientific_notation():
+    assert aw.evaluate_expression("exp(2.3)/(exp(2.3)+exp(1.8))") == pytest.approx(0.6225, abs=1e-3)
     with pytest.raises(ValueError, match="must use only"):
         aw.evaluate_expression("__import__('os')")
     assert aw.evaluate_expression("1e12 * 0.10") == pytest.approx(1e11)
     assert aw.evaluate_expression("2.5E-3 * 4") == pytest.approx(0.01)
-
-
-def test_a_review_without_a_complete_fact_check_is_sent_back():
-    incomplete = {"calculations": [], "issues": [], "claims": CLAIMS, "answer": FACT_ANSWER}
-    complete = dict(incomplete, claims=CLAIMS + [
-        {"claim": "US inflation peaked at 9.1% in June 2022", "status": "verified", "confidence": "high"},
-        {"claim": "raised rates through 2023", "status": "verified", "confidence": "high"},
-    ])
-    call = fake_call({"answer_draft": [ANSWER], "answer_review": [incomplete, complete]})
-    answer = aw.write_answer("q", "beginner", 60, call_json=call)
-    assert answer["reviewed"] is True
-    assert answer["numbers"] == ["US inflation peaked at 9.1% in June 2022"]
-    assert answer["fact_check"]["counts"]["verified"] == 2
-
-
-def test_an_unbalanced_fact_check_keeps_the_corrected_answer_not_the_draft():
-    corrected = dict(FACT_ANSWER, title="Corrected title")
-    incomplete = {"calculations": [], "issues": ["fixed a date"], "claims": CLAIMS, "answer": corrected}
-    call = fake_call({"answer_draft": [ANSWER], "answer_review": [dict(incomplete) for _ in range(3)]})
-    answer = aw.write_answer("q", "beginner", 60, call_json=call)
-    assert answer["title"] == "Corrected title" and answer["reviewed"] is True
-    assert answer["fact_check"]["complete"] is False and "2023" in answer["fact_check"]["unresolved"]
-    assert answer["numbers"] == []  # nothing unconfirmed is promoted
 
 
 # ----------------------------------------------------------------------------
@@ -202,7 +187,8 @@ def scene(title, narration, template, visual, covers):
     return {"title": title, "narration": narration, "template": template, "visual": visual, "covers": covers}
 
 
-FILLER = " This matters because the effect keeps growing every single year you wait and leave the money invested."
+FILLER = (" This matters because the effect keeps growing every single year you wait and leave the money"
+          " invested for the long run.")
 
 
 def good_storyboard():
@@ -245,7 +231,7 @@ def test_repair_trims_unsaid_items_or_falls_back():
 
 def test_build_storyboard_repairs_then_reports(monkeypatch):
     bad = good_storyboard()
-    bad["scenes"][1]["narration"] = "First the bank adds money, then it grows again the next year." + FILLER
+    bad["scenes"][1]["narration"] = "First the bank adds money to the balance, then it grows again the next year." + FILLER
     relabelled = good_storyboard()
     relabelled["scenes"][1] = dict(bad["scenes"][1], visual={"steps": [{"label": "bank adds money"}, {"label": "grows again"}]})
     call = fake_call({"storyboard": [{"storyboard": bad}], "storyboard_repair": [relabelled]})
@@ -273,7 +259,7 @@ def test_an_unsaid_label_is_never_fixed_by_splicing_it_into_the_narration():
 
 def test_build_storyboard_keeps_best_and_marks_unsynced_when_repair_fails():
     bad = good_storyboard()
-    bad["scenes"][1]["narration"] = "First the bank adds money, then it grows again the next year." + FILLER
+    bad["scenes"][1]["narration"] = "First the bank adds money to the balance, then it grows again the next year." + FILLER
     call = fake_call({"storyboard": [bad], "storyboard_repair": []})
     result = sb.build_storyboard(ANSWER, "q", "beginner", 56, call_json=call)
     kinds = {r["scene"]: r["kind"] for r in result["quality"]["repairs"]}
@@ -372,8 +358,7 @@ def test_full_job_publishes_answer_scenes_and_transcript(tmp_path, monkeypatch, 
     monkeypatch.setattr(app_module, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(app_module, "OUTPUT_DIR", tmp_path / "out")
     monkeypatch.setattr(app_module, "resolve_backend", lambda: "kokoro")
-    reviewed = {"calculations": [], "issues": [], "claims": CLAIMS, "answer": ANSWER}
-    call = fake_call({"answer_draft": [ANSWER], "answer_review": [reviewed], "storyboard": [good_storyboard()]})
+    call = fake_call({"answer_draft": [ANSWER], "answer_review": [{"issues": []}], "storyboard": [good_storyboard()]})
     import director
     monkeypatch.setattr(director, "_call_json", call)
     published = []
@@ -418,69 +403,44 @@ def test_full_job_publishes_answer_scenes_and_transcript(tmp_path, monkeypatch, 
 # Length: each scene keeps its share of the requested duration
 # ----------------------------------------------------------------------------
 
-def test_allowances_split_the_requested_length_by_words():
+def test_allowances_split_the_requested_length_by_speaking_time():
     scenes = [{"narration": "one two three four"}, {"narration": "one two three four five six seven eight"}]
     allowed = ap.with_allowances(scenes, 13.2)
-    assert [s["allow_seconds"] for s in allowed] == [4.0, 8.0]  # 13.2 s minus two 0.6 s holds
+    assert sum(s["allow_seconds"] for s in allowed) == pytest.approx(12.0)  # 13.2 s minus two 0.6 s holds
+    assert allowed[1]["allow_seconds"] > allowed[0]["allow_seconds"]
 
 
-def test_fit_scene_length_keeps_labels_and_adds_no_numbers():
-    scene = {"title": "How it works", "template": "process",
-             "narration": "First interest is added to the balance at 10% each year, and then interest earns interest "
-                          "the next year, and the year after that, and so on for as long as you leave the money alone.",
-             "visual": {"steps": [{"label": "interest is added"}, {"label": "interest earns interest"}]}}
-    lost_label = {"narration": "First interest is added at 10% each year and grows on itself after that."}
-    new_number = {"narration": "First interest is added at 12% each year; then interest earns interest every year."}
-    good = {"narration": "First interest is added at 10% each year, then interest earns interest every next year."}
-    call = fake_call({"scene_length_fit": [new_number, lost_label]})
-    with pytest.raises(RuntimeError, match="keep these phrases"):
-        sb.fit_scene_length(scene, 15, call_json=call)
-    call = fake_call({"scene_length_fit": [new_number, good]})
-    assert sb.fit_scene_length(scene, 15, call_json=call) == good["narration"]
+def test_storyboard_length_is_checked_by_estimated_speaking_time():
+    budget = sb.scene_budget(56)
+    board = good_storyboard()
+    assert not any("must run" in p for p in sb.check_storyboard(board, ANSWER, budget)["global_problems"])
+    long = good_storyboard()
+    for scene in long["scenes"]:
+        scene["narration"] += FILLER * 2
+    problems = sb.check_storyboard(long, ANSWER, budget)["global_problems"]
+    assert any("must run" in p and "cut about" in p for p in problems)
 
 
-def test_a_scene_over_its_allowance_is_rewritten_and_revoiced(tmp_path, monkeypatch, fake_tts):
-    import storyboard
-
+def test_a_scene_off_its_allowance_is_paced_within_a_natural_range(tmp_path, fake_tts):
     scene = {"title": "T", "template": "keyterm", "visual": {"term": "balance", "definition": "d"},
-             "narration": " ".join(["the balance grows"] * 10), "allow_seconds": 5.0}
+             "narration": " ".join(["the balance grows"] * 10), "allow_seconds": 9.0}
     wav = tmp_path / "narration.wav"
     voice = ap.narrate(scene["narration"], wav, job_id="j")
-    assert voice["seconds"] > 9
-    asked = []
-
-    def fake_fit(s, target_words, **kwargs):
-        asked.append(target_words)
-        return "the balance grows a little every year"
-
-    monkeypatch.setattr(storyboard, "fit_scene_length", fake_fit)
-    fitted = ap._fit_to_allowance(scene, voice, wav, job_id="j", audience="")
-    assert asked == [16] and scene["narration"] == "the balance grows a little every year"
-    assert fitted["seconds"] < voice["seconds"] and scene["length_fit"]["result"] == "fitted"
-    assert ap.narrate.__name__ and json.loads((tmp_path / "narration.words.json").read_text())["words"][0]["word"] == "the"
-    # Within the allowance nothing changes; an owner-edited scene is never rewritten.
-    within = dict(scene, allow_seconds=fitted["seconds"])
-    assert ap._fit_to_allowance(within, fitted, wav, job_id="j", audience="") is fitted
+    paced = ap._fit_pace(scene, voice, wav)
+    tempo = scene["length_fit"]["tempo"]
+    assert scene["length_fit"]["result"] == "paced" and 1 < tempo <= ap.PACE_MAX
+    assert paced["seconds"] == pytest.approx(voice["seconds"] / tempo, rel=0.03)
+    assert paced["words"][-1]["end"] == pytest.approx(voice["words"][-1]["end"] / tempo, abs=0.01)
+    assert scene["narration"] == " ".join(["the balance grows"] * 10)  # never rewritten
+    # Far off: the pace changes by at most the natural range.
+    far = dict(scene, allow_seconds=1.0)
+    ap._fit_pace(far, paced, wav)
+    assert far["length_fit"]["tempo"] == ap.PACE_MAX
+    # Within the allowance nothing changes; an owner-edited scene keeps its pace.
+    within = dict(scene, allow_seconds=paced["seconds"])
+    assert ap._fit_pace(within, paced, wav) is paced
     edited = dict(scene, edited=True, allow_seconds=1.0)
-    assert ap._fit_to_allowance(edited, fitted, wav, job_id="j", audience="") is fitted
-
-
-def test_a_slow_length_fit_is_abandoned_at_its_deadline(tmp_path, monkeypatch, fake_tts):
-    import threading
-
-    import storyboard
-
-    scene = {"title": "T", "template": "keyterm", "visual": {"term": "balance", "definition": "d"},
-             "narration": " ".join(["the balance grows"] * 10), "allow_seconds": 5.0}
-    wav = tmp_path / "narration.wav"
-    voice = ap.narrate(scene["narration"], wav, job_id="j")
-    release = threading.Event()
-    monkeypatch.setattr(storyboard, "fit_scene_length", lambda *a, **k: release.wait(5) and "late")
-    monkeypatch.setattr(ap, "FIT_DEADLINE_SECONDS", 0.2)
-    assert ap._fit_to_allowance(scene, voice, wav, job_id="j", audience="") is voice
-    release.set()
-    assert scene["length_fit"]["result"] == "failed" and "within" in scene["length_fit"]["error"]
-    assert scene["narration"].startswith("the balance grows the balance")
+    assert ap._fit_pace(edited, paced, wav) is paced
 
 
 def test_repair_salvages_drawable_data_before_any_fallback():

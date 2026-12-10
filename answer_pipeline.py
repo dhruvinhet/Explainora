@@ -1,7 +1,8 @@
 """
 answer_pipeline.py - The answer-first video pipeline.
 
-1. ``answer_writer`` writes and critiques the written answer (stored on the job).
+1. ``answer_writer`` writes the answer; a separate reviewer model checks its
+   reasoning and the writer fixes what it finds (stored on the job).
 2. ``storyboard`` turns the answer into scenes: narration + a template diagram.
 3. Optionally the owner reviews/edits the script before rendering.
 4. Scenes are voiced and rendered in parallel; each finished scene is
@@ -24,7 +25,6 @@ import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -35,10 +35,12 @@ from scene_renderer import render_scene
 from storyboard import build_storyboard, scene_budget
 
 SCENE_WORKERS = max(1, int(os.environ.get("SCENE_WORKERS", "3")))
-# A voiced scene longer than its share of the requested length by more than
-# FIT_OVER (or shorter by more than FIT_UNDER) is rewritten to fit, once.
-FIT_OVER = 1.07
-FIT_UNDER = 0.90
+# A voiced scene whose speech misses its share of the requested length is
+# brought onto it by its speaking pace, within a range that still sounds
+# natural (PACE_MIN slower to PACE_MAX faster). The storyboard's length check
+# keeps the narration within that range of the target.
+PACE_MIN = 0.90
+PACE_MAX = 1.10
 TTS_WORKERS = max(1, int(os.environ.get("TTS_WORKERS", "2")))
 _tts_slots = threading.BoundedSemaphore(TTS_WORKERS)
 
@@ -141,65 +143,40 @@ def narrate(narration: str, wav: Path, *, job_id: Optional[str]) -> Dict[str, An
 # Rendering
 # ----------------------------------------------------------------------------
 
-# The length fit is optional polish: a rewrite that has not come back within
-# this many seconds (rate limits, a slow provider) is abandoned and the scene
-# renders with its first narration, so the fit can never stall a video.
-FIT_DEADLINE_SECONDS = max(5.0, float(os.environ.get("SCENE_FIT_DEADLINE_SECONDS", "40")))
-_fit_pool = None
-_fit_pool_lock = threading.Lock()
-
-
-def _fit_executor():
-    global _fit_pool
-    with _fit_pool_lock:
-        if _fit_pool is None:
-            _fit_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="length_fit")
-        return _fit_pool
-
-
-def _fit_to_allowance(scene: Dict[str, Any], voice: Dict[str, Any], wav: Path, *, job_id: str,
-                      audience: str) -> Dict[str, Any]:
-    """Rewrite and re-voice a scene whose speech misses its time allowance.
+def _fit_pace(scene: Dict[str, Any], voice: Dict[str, Any], wav: Path) -> Dict[str, Any]:
+    """Speed up or slow down a scene's speech toward its time allowance.
 
     ``scene["allow_seconds"]`` is the scene's share of the requested length.
-    The rewrite keeps every diagram label and adds no numbers; the version
-    closer to the allowance is kept. Returns the voice to use and records what
-    happened in ``scene["length_fit"]``."""
-    from storyboard import fit_scene_length
+    The voice is time-stretched (pitch kept) by at most PACE_MIN..PACE_MAX
+    and its word timings are scaled with it; no rewrite and no second voicing,
+    so the fit costs milliseconds. Records it in ``scene["length_fit"]``."""
+    import subprocess
+
+    from tts_engine import FFMPEG_BIN, audio_duration_seconds
 
     allow = float(scene.get("allow_seconds") or 0)
-    if allow <= 0 or scene.get("edited"):
+    if allow <= 0 or scene.get("edited") or voice["seconds"] <= 0:
         return voice
     ratio = voice["seconds"] / allow
-    if FIT_UNDER <= ratio <= FIT_OVER:
+    tempo = round(min(PACE_MAX, max(PACE_MIN, ratio)), 3)
+    if abs(tempo - 1) < 0.015:
         return voice
-    words = len(scene["narration"].split())
-    target_words = max(5, int(round(words / ratio)))
-    fit = {"allow_seconds": round(allow, 2), "before_seconds": round(voice["seconds"], 2),
-           "before_words": words, "target_words": target_words}
-    future = _fit_executor().submit(fit_scene_length, dict(scene), target_words, audience=audience, job_id=job_id)
+    paced = wav.with_name("narration.paced.wav")
     try:
-        narration = future.result(timeout=FIT_DEADLINE_SECONDS)
-    except Exception as exc:  # noqa: BLE001 - the scene still renders at its first length
-        future.cancel()
-        error = f"no rewrite within {FIT_DEADLINE_SECONDS:.0f}s" if isinstance(exc, FutureTimeout) else str(exc)
-        scene["length_fit"] = {**fit, "result": "failed", "error": error[:200]}
+        subprocess.run([FFMPEG_BIN, "-y", "-v", "error", "-i", str(wav), "-filter:a", f"atempo={tempo}",
+                        str(paced)], check=True, timeout=30, capture_output=True)
+        seconds = audio_duration_seconds(paced)
+    except Exception as exc:  # noqa: BLE001 - the scene keeps its natural pace
+        paced.unlink(missing_ok=True)
+        scene["length_fit"] = {"allow_seconds": round(allow, 2), "before_seconds": round(voice["seconds"], 2),
+                               "result": "failed", "error": str(exc)[:200]}
         return voice
-    retry_wav = wav.with_name("narration.fit.wav")
-    candidate = narrate(narration, retry_wav, job_id=job_id)
-    if abs(candidate["seconds"] / allow - 1) < abs(ratio - 1):
-        os.replace(retry_wav, wav)
-        for suffix in (".words.json",):
-            fitted = retry_wav.with_suffix(suffix)
-            if fitted.exists():
-                os.replace(fitted, wav.with_suffix(suffix))
-        scene["narration"] = narration
-        scene["length_fit"] = {**fit, "result": "fitted", "after_seconds": round(candidate["seconds"], 2),
-                               "after_words": len(narration.split())}
-        return candidate
-    retry_wav.unlink(missing_ok=True)
-    scene["length_fit"] = {**fit, "result": "kept", "after_seconds": round(candidate["seconds"], 2)}
-    return voice
+    os.replace(paced, wav)
+    words = [dict(w, start=round(float(w["start"]) / tempo, 3), end=round(float(w["end"]) / tempo, 3))
+             if w.get("start") is not None else dict(w) for w in voice["words"]]
+    scene["length_fit"] = {"allow_seconds": round(allow, 2), "before_seconds": round(voice["seconds"], 2),
+                           "tempo": tempo, "after_seconds": round(seconds, 2), "result": "paced"}
+    return dict(voice, seconds=seconds, words=words)
 
 
 def _render_one(index: int, scene: Dict[str, Any], *, job_id: str, job_dir: Path, theme: Dict[str, Any],
@@ -212,7 +189,7 @@ def _render_one(index: int, scene: Dict[str, Any], *, job_id: str, job_dir: Path
     scene = dict(scene)
     voice = narrate(scene["narration"], scene_dir / "narration.wav", job_id=job_id)
     hooks.cancel_check()
-    voice = _fit_to_allowance(scene, voice, scene_dir / "narration.wav", job_id=job_id, audience=audience)
+    voice = _fit_pace(scene, voice, scene_dir / "narration.wav")
     hooks.cancel_check()
     info = render_scene(
         template=scene["template"], data=scene["visual"], title=scene["title"], theme=theme,
@@ -391,16 +368,16 @@ def finish_storyboard(storyboard: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def with_allowances(scenes: List[Dict[str, Any]], target_seconds: float) -> List[Dict[str, Any]]:
-    """Each scene's share of the requested length, by its share of the words.
+    """Each scene's share of the requested length, by its estimated speaking time.
 
     The shares add up to the requested length minus the short hold after each
     scene, so scenes that all meet their allowance make a video of the
-    requested length (``_fit_to_allowance`` rewrites the ones that miss)."""
-    from scene_renderer import SCENE_TAIL_SECONDS
+    requested length (``_fit_pace`` brings each scene onto its share)."""
+    from storyboard import estimate_speech_seconds, speech_goal_seconds
 
-    words = [max(1, len(str(s.get("narration") or "").split())) for s in scenes]
-    speech = max(len(scenes) * 2.0, float(target_seconds) - SCENE_TAIL_SECONDS * len(scenes))
-    return [dict(s, allow_seconds=round(speech * w / sum(words), 3)) for s, w in zip(scenes, words)]
+    estimates = [max(0.5, estimate_speech_seconds(str(s.get("narration") or ""))) for s in scenes]
+    speech = speech_goal_seconds({"target_seconds": float(target_seconds)}, len(scenes))
+    return [dict(s, allow_seconds=round(speech * e / sum(estimates), 3)) for s, e in zip(scenes, estimates)]
 
 
 def duration_report(target: float, final: float, records: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -409,8 +386,8 @@ def duration_report(target: float, final: float, records: List[Dict[str, Any]]) 
         "target_seconds": round(float(target), 2),
         "final_seconds": round(float(final), 2),
         "error_ratio": round(float(final) / float(target) - 1, 4) if target else None,
-        "scenes_fitted": sum(1 for f in fits if f.get("result") == "fitted"),
-        "scenes_fit_kept": sum(1 for f in fits if f.get("result") in ("kept", "failed")),
+        "scenes_paced": sum(1 for f in fits if f.get("result") == "paced"),
+        "scenes_pace_failed": sum(1 for f in fits if f.get("result") == "failed"),
     }
 
 

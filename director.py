@@ -1323,7 +1323,13 @@ def _director_request_kwargs(
         }
     elif provider in {"groq", "openrouter", "cerebras"}:
         kwargs["response_format"] = {"type": "json_object"}
-        if model_lower.startswith(("openai/gpt-oss-", "gpt-oss-")):
+        if stage.startswith("answer_review") and provider in {"groq", "cerebras"}:
+            # The reviewer reasons briefly (low effort catches the same errors
+            # as medium in about half the time) under a tight time limit.
+            extra_body = {"reasoning_effort": os.environ.get("REVIEWER_REASONING_EFFORT", "low")}
+            kwargs["timeout"] = max(5.0, float(os.environ.get("REVIEWER_TIMEOUT_SECONDS", "20")))
+            kwargs["_max_capacity_wait"] = float(os.environ.get("REVIEWER_CAPACITY_WAIT_SECONDS", "5"))
+        elif model_lower.startswith(("openai/gpt-oss-", "gpt-oss-")):
             if provider == "groq":
                 extra_body = {"reasoning_effort": "low", "include_reasoning": False}
             elif provider == "openrouter":
@@ -1444,8 +1450,12 @@ def _call_json(
     job_id: Optional[str] = None,
     response_validator: Optional[Callable[[Dict[str, Any]], None]] = None,
     max_attempts: int = 3,
+    candidates: Optional[List[Any]] = None,
 ) -> Dict[str, Any]:
     """One director JSON call with bounded content retries and provider failover.
+
+    ``candidates`` replaces the director's provider chain (the answer reviewer
+    uses its own model).
 
     * Content problems (truncation, invalid JSON, validator rejection) retry up
       to ``max_attempts`` times with a progressively stricter instruction.
@@ -1477,8 +1487,8 @@ def _call_json(
                 "unless every stated scene and word budget passes."
             )
         effective_system = system_prompt + "\n\n" + extra_instruction
-        candidates = _director_candidates()
-        for position, config in enumerate(candidates):
+        chain = list(candidates) if candidates else _director_candidates()
+        for position, config in enumerate(chain):
             kwargs = _director_request_kwargs(
                 config, effective_system, payload_text, safe_max_tokens, stage, job_id,
             )
@@ -1493,7 +1503,7 @@ def _call_json(
                 )
             except Exception as request_error:  # noqa: BLE001 - classified below
                 last_error = request_error
-                if is_provider_account_error(request_error) and position + 1 < len(candidates):
+                if is_provider_account_error(request_error) and position + 1 < len(chain):
                     _disable_director_provider(config, request_error)
                     continue
                 if is_provider_account_error(request_error):

@@ -253,6 +253,32 @@ def fit_completion_token_budget(
     return min(requested_tokens, available, usable_output)
 
 
+# The answer reviewer is a different model from the writer, so the writer's
+# blind spots are not repeated in the review. Cerebras Qwen 3.8 27B answers a
+# review in 1-3 s with the existing Cerebras key; REVIEWER_PROVIDER and
+# REVIEWER_MODEL override it, and REVIEWER_PROVIDER=none uses the writer.
+_DEFAULT_REVIEWER_MODELS = {
+    "cerebras": "qwen-3.8-27b",
+    "groq": "qwen/qwen3.8-27b",
+    "openrouter": "qwen/qwen3.8-27b",
+    "nvidia": "qwen/qwen3.8-27b",
+}
+
+
+def reviewer_config() -> Optional[LLMConfig]:
+    """The reviewer model's config, or None (no key / disabled): the caller
+    then reviews with the writer's provider chain."""
+    provider = os.environ.get("REVIEWER_PROVIDER", "cerebras").strip().lower()
+    if provider in {"", "none", "off", "0"} or provider not in SUPPORTED_PROVIDERS:
+        return None
+    base = get_llm_config("director", provider)
+    if not base.api_key:
+        return None
+    model = os.environ.get("REVIEWER_MODEL", "").strip() or _DEFAULT_REVIEWER_MODELS[provider]
+    return LLMConfig(provider=provider, model=model, api_key=base.api_key, base_url=base.base_url,
+                     default_headers=base.default_headers)
+
+
 def provider_chain(role: str) -> list:
     """Configs for every configured provider of ``role`` that has a key.
 

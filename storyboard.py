@@ -103,6 +103,27 @@ Return the complete storyboard at the top level, in the same shape:
 # Budget
 # ----------------------------------------------------------------------------
 
+# The storyboard's estimated speaking time must be within this share of the
+# time the video has for speech; the narrator's pace absorbs the rest.
+SPEECH_TOLERANCE = 0.10
+
+
+def estimate_speech_seconds(narration: str) -> float:
+    """The narrator's speaking time for ``narration``, estimated from text."""
+    from duration_calibrator import estimate_text_seconds
+
+    return estimate_text_seconds(narration) if str(narration or "").strip() else 0.0
+
+
+def speech_goal_seconds(budget: Dict[str, Any], scene_count: int) -> float:
+    """Seconds of speech a video of the budget's length has with
+    ``scene_count`` scenes (each scene ends with a short silent hold)."""
+    from scene_renderer import SCENE_TAIL_SECONDS
+
+    target = float(budget.get("target_seconds") or budget["total_words"] / budget["words_per_second"])
+    return max(2.0 * max(1, scene_count), target - SCENE_TAIL_SECONDS * max(1, scene_count))
+
+
 def scene_budget(target_seconds: float) -> Dict[str, Any]:
     """Scene count and narration words for a video of ``target_seconds``."""
     from duration_calibrator import duration_budget
@@ -116,8 +137,9 @@ def scene_budget(target_seconds: float) -> Dict[str, Any]:
     return {
         "scene_count": count,
         "scene_count_range": [max(3, count - 1), min(14, count + 2)],
+        "target_seconds": round(target, 2),
         "total_words": words,
-        "total_words_range": [int(words * 0.85), int(math.ceil(words * 1.12))],
+        "total_words_range": [int(words * 0.9), int(math.ceil(words * 1.1))],
         "scene_words": int(round(per_scene)),
         "scene_words_range": [max(10, int(MIN_SCENE_SECONDS * wps)), int(MAX_SCENE_SECONDS * wps)],
         "words_per_second": round(wps, 3),
@@ -208,10 +230,17 @@ def check_storyboard(raw: Any, answer: Dict[str, Any], budget: Dict[str, Any]) -
     low, high = budget["scene_count_range"]
     if not low <= len(scenes) <= high:
         global_problems.append(f"use {low}-{high} scenes (got {len(scenes)})")
-    total = sum(len(s["narration"].split()) for s in scenes)
-    t_low, t_high = budget["total_words_range"]
-    if not t_low <= total <= t_high:
-        global_problems.append(f"total narration is {total} words; it must be {t_low}-{t_high} to fit the video length")
+    # Length is judged by the narrator's estimated speaking time (syllables,
+    # sentences, digits), which tracks the real voice within a few percent;
+    # word counts alone miss by up to 15 % on technical topics.
+    speech = sum(estimate_speech_seconds(s["narration"]) for s in scenes)
+    goal = speech_goal_seconds(budget, len(scenes))
+    if scenes and abs(speech / goal - 1) > SPEECH_TOLERANCE:
+        words_off = int(round(abs(goal - speech) * budget["words_per_second"]))
+        global_problems.append(
+            f"the narration would run about {speech:.0f} s but must run {goal * (1 - SPEECH_TOLERANCE):.0f}-"
+            f"{goal * (1 + SPEECH_TOLERANCE):.0f} s for the video length: "
+            f"{'add' if speech < goal else 'cut'} about {words_off} words of narration")
     from answer_writer import _answer_texts, number_tokens
 
     # The narration may only state numbers the fact-checked answer states.
@@ -422,7 +451,8 @@ def build_storyboard(
     """Scenes for the video plus a ``quality`` record of what was repaired."""
     call = call_json or _default_call()
     budget = scene_budget(target_seconds)
-    answer_view = {k: v for k, v in answer.items() if k not in ("markdown", "issues_fixed", "reviewed")}
+    answer_view = {k: v for k, v in answer.items()
+                   if k not in ("markdown", "issues_fixed", "reviewed", "fact_check", "calculations")}
     request = {"question": prompt, "audience": audience or "general learner", "budget": budget, "answer": answer_view}
     raw = call(STORYBOARD_SYSTEM_PROMPT, request, 9000, "storyboard", job_id, _shape_validator, 3)
     best = check_storyboard(_unwrap(raw), answer, budget)
@@ -470,63 +500,6 @@ def build_storyboard(
             "repairs": repairs,
         },
     }
-
-
-# ----------------------------------------------------------------------------
-# Fit a voiced scene to its share of the video length
-# ----------------------------------------------------------------------------
-
-FIT_SYSTEM_PROMPT = """You adjust the length of one scene's narration in a narrated explainer video so the video
-keeps the length the viewer asked for. Rewrite the narration to the given number of words.
-
-- Same idea, same facts, same order. Never add a claim or a number that is not already in the narration.
-- Shortening: cut repetition, asides and secondary detail first; keep the core mechanism.
-- Lengthening: say the same idea more fully (a clarifying clause, a plain restatement, a link to the previous
-  idea); never add new facts.
-- Every phrase in keep_phrases is a diagram label shown at the moment it is spoken: keep each one word for word,
-  in the same order, inside natural, grammatical sentences.
-- Natural spoken sentences for the stated audience; no stage directions or markdown.
-Return exactly one JSON object: {"narration": "..."}"""
-
-
-def fit_scene_length(
-    scene: Dict[str, Any],
-    target_words: int,
-    *,
-    audience: str = "",
-    job_id: Optional[str] = None,
-    call_json: Optional[Callable[..., Dict[str, Any]]] = None,
-) -> str:
-    """The scene's narration rewritten to about ``target_words`` words, still
-    saying every diagram label and no number it did not already say."""
-    from answer_writer import number_tokens
-
-    call = call_json or _default_call()
-    labels = dt.spoken_labels(scene["template"], scene["visual"])
-    low, high = max(5, int(target_words * 0.92)), max(6, int(math.ceil(target_words * 1.08)))
-    known_numbers = set(number_tokens(scene["narration"]))
-    unsaid_before = set(unsaid_labels(scene))
-
-    def valid(data: Dict[str, Any]) -> None:
-        narration = strip_marks(str(data.get("narration") or ""))
-        count = len(narration.split())
-        problems = []
-        if not low <= count <= high:
-            problems.append(f"narration has {count} words; it must have {low}-{high}")
-        lost = [u for u in unsaid_labels(dict(scene, narration=narration)) if u not in unsaid_before]
-        if lost:
-            problems.append("keep these phrases word for word: " + "; ".join(f'"{u}"' for u in lost))
-        added = [n for n in number_tokens(narration) if n not in known_numbers]
-        if added:
-            problems.append("do not add numbers: " + ", ".join(added))
-        if problems:
-            raise ValueError("; ".join(problems))
-
-    raw = call(FIT_SYSTEM_PROMPT, {"audience": audience or "general learner", "title": scene["title"],
-                                   "narration": scene["narration"], "keep_phrases": labels,
-                                   "words": target_words, "word_range": [low, high]},
-               2000, "scene_length_fit", job_id, valid, 2)
-    return strip_marks(str(raw.get("narration") or ""))
 
 
 # ----------------------------------------------------------------------------
