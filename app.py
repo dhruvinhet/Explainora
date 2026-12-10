@@ -55,7 +55,7 @@ from video_engine import (
     concat_scene_videos, render_scene_video, render_scene_video_sequence,
     svg_to_png, write_manifest,
 )
-from quality_report import write_canvas_evaluation
+from quality_report import visual_quality_from_evaluation, write_canvas_evaluation
 from explanation_quality import assess_visual_anchor_coverage
 from continuity_engine import ContinuityCoordinator, continuity_planner_instruction
 from graphics_style import apply_graphic_style
@@ -1459,6 +1459,34 @@ def _render_scene_segments(job_id: str, visual_assets, audio_files, durations, j
     return _parallel_map(items, worker, workers=min(MAX_VISUAL_WORKERS, 3))
 
 
+def _manifest_visual_warnings(manifest: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    quality = (manifest or {}).get("quality")
+    warnings = quality.get("visual_warnings") if isinstance(quality, dict) else None
+    return [item for item in warnings if isinstance(item, dict)] if isinstance(warnings, list) else []
+
+
+def _captions_burned_in(payload: Dict[str, Any]) -> bool:
+    """Whether captions were rendered into the frames (per-job flag or env default)."""
+    from job_runtime import parse_optional_bool
+
+    requested = parse_optional_bool(payload.get("captions"))
+    if requested is not None:
+        return requested
+    return str(os.environ.get("CAPTIONS_ENABLED", "0")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _published_video_metadata(payload: Dict[str, Any], evaluation_path: Path) -> Dict[str, Any]:
+    """Facts the player needs that only the render knows.
+
+    ``quality.visual_warnings`` carries the evaluator's known visual issues so
+    they are shown with the video instead of being published silently.
+    """
+    return {
+        "quality": visual_quality_from_evaluation(evaluation_path),
+        "captions_burned_in": _captions_burned_in(payload),
+    }
+
+
 def _publish_completed_video(
     job_id: str, payload: Dict[str, Any], manifest: Dict[str, Any], **completed: Any,
 ) -> None:
@@ -1484,6 +1512,7 @@ def _publish_completed_video(
             error=None,
             progress=100,
             detail="Video ready",
+            visual_warnings=_manifest_visual_warnings(manifest),
             **completed,
         )
     if _job_cancel_requested(job_id) or (owner and _job_lease_lost(job_id)):
@@ -1630,6 +1659,7 @@ def _run_video_job(job_id: str, payload: Dict[str, Any]) -> None:
             plan_data=plan,
         )
         manifest["evaluation_url"] = f"/outputs/{job_id}/{evaluation_path.name}"
+        manifest.update(_published_video_metadata(payload, evaluation_path))
         manifest_path = output_dir / "manifest.json"
         write_manifest(manifest_path, manifest)
         _publish_completed_video(
@@ -1792,6 +1822,73 @@ def _manifest_created_at(job_id: str) -> str:
     )
 
 
+def _manifest_scene_timeline(manifest: Dict[str, Any]) -> Dict[int, Tuple[float, float]]:
+    """Measured start/duration of every scene in the final video, by index.
+
+    Streaming manifests list each encoded segment's measured duration;
+    batch manifests list each scene's final (padded) audio duration, which is
+    the length of its video segment. Scenes are concatenated in order, so the
+    running sum is each scene's start. Returns {} when timings are missing or
+    invalid; chapter positions are never guessed.
+    """
+    segments = manifest.get("segments")
+    batch_scenes = manifest.get("scenes")
+    if isinstance(segments, list) and segments:
+        items, id_key, duration_key = segments, "scene_id", "duration_seconds"
+    elif isinstance(batch_scenes, list) and batch_scenes:
+        items, id_key, duration_key = batch_scenes, "id", "audio_duration_seconds"
+    else:
+        return {}
+    measured: List[Tuple[int, float]] = []
+    for position, item in enumerate(items):
+        if not isinstance(item, dict):
+            return {}
+        try:
+            number = int(item.get(id_key, position + 1))
+            duration = float(item.get(duration_key))
+        except (TypeError, ValueError):
+            return {}
+        if not math.isfinite(duration) or duration <= 0:
+            return {}
+        measured.append((number, duration))
+    timeline: Dict[int, Tuple[float, float]] = {}
+    start = 0.0
+    for number, duration in sorted(measured):
+        timeline[max(0, number - 1)] = (round(start, 3), round(duration, 3))
+        start += duration
+    return timeline
+
+
+def _with_scene_timing(scenes: List[Dict[str, Any]], manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
+    timeline = _manifest_scene_timeline(manifest)
+    if not timeline or any(scene["index"] not in timeline for scene in scenes):
+        return scenes
+    return [
+        {**scene, "startSec": timeline[scene["index"]][0], "durationSec": timeline[scene["index"]][1]}
+        for scene in scenes
+    ]
+
+
+def _video_request_summary(
+    prompt: Any, audience: Any, style: Any, duration: Any, document: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """The inputs a video was made from, so Edit/Duplicate can reuse all of them."""
+    try:
+        duration_seconds = max(0, round(float(duration or 0)))
+    except (TypeError, ValueError):
+        duration_seconds = 0
+    return {
+        "prompt": str(prompt or ""),
+        "audience": str(audience or "beginner"),
+        "style": str(style or "default"),
+        "durationSec": duration_seconds,
+        "sourceDocument": (
+            {"id": str(document["id"]), "name": str(document.get("original_filename") or "Attached document")}
+            if document and document.get("id") else None
+        ),
+    }
+
+
 def _manifest_scene_payloads(
     job_id: str, manifest: Dict[str, Any], *, status: str = "done",
 ) -> List[Dict[str, Any]]:
@@ -1845,6 +1942,7 @@ def _manifest_video_detail(job_id: str, manifest: Dict[str, Any]) -> Dict[str, A
         for index in range(coverage_count)
     ]
     prompt = str(request_data.get("prompt", ""))
+    scenes = _with_scene_timing(scenes, manifest)
     title = str(plan.get("title") or prompt or "Untitled explanation")
     duration = manifest.get(
         "final_duration_seconds",
@@ -1870,10 +1968,21 @@ def _manifest_video_detail(job_id: str, manifest: Dict[str, Any]) -> Dict[str, A
         "coverageSceneMap": coverage_map,
         "videoUrl": f"/outputs/{job_id}/final.mp4",
         "posterUrl": scenes[0].get("imageUrl") if scenes else None,
+        "captionsBurnedIn": manifest.get("captions_burned_in"),
+        "visualWarnings": _manifest_visual_warnings(manifest),
+        "request": _video_request_summary(
+            prompt, request_data.get("audience"), request_data.get("style"),
+            request_data.get("target_duration_seconds"),
+        ),
     }
 
 
-def _database_video_detail(row: Dict[str, Any], scenes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def _database_video_detail(
+    row: Dict[str, Any],
+    scenes: List[Dict[str, Any]],
+    job: Optional[Dict[str, Any]] = None,
+    document: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
     job_id = str(row["id"])
     video_url = supabase_store.signed_storage_url("video-assets", row.get("video_storage_path"))
     if not video_url:
@@ -1890,11 +1999,14 @@ def _database_video_detail(row: Dict[str, Any], scenes: List[Dict[str, Any]]) ->
             "status": str(scene.get("status") or "done"),
             "imageUrl": image_url,
         })
+    scene_payloads = _with_scene_timing(scene_payloads, manifest)
     scene_count = len(scene_payloads)
     coverage_map = [
         min(max(0, scene_count - 1), round(index * max(0, scene_count - 1) / max(1, len(coverage) - 1)))
         for index in range(len(coverage))
     ]
+    request_data = manifest.get("request") if isinstance(manifest.get("request"), dict) else {}
+    job = job or {}
     return {
         "id": job_id,
         "title": str(row.get("title") or "Untitled explanation"),
@@ -1908,6 +2020,15 @@ def _database_video_detail(row: Dict[str, Any], scenes: List[Dict[str, Any]]) ->
         "videoUrl": video_url,
         "posterUrl": supabase_store.signed_storage_url("video-assets", row.get("poster_storage_path")),
         "manifest": manifest,
+        "captionsBurnedIn": manifest.get("captions_burned_in"),
+        "visualWarnings": _manifest_visual_warnings(manifest),
+        "request": _video_request_summary(
+            job.get("prompt") or request_data.get("prompt"),
+            job.get("audience") or row.get("audience"),
+            job.get("style") or row.get("style"),
+            job.get("requested_duration_seconds") or request_data.get("target_duration_seconds"),
+            document,
+        ),
     }
 
 
@@ -1924,65 +2045,113 @@ def generated_scene_image(job_id: str, scene_index: int):
     return send_from_directory(image_path.parent, image_path.name)
 
 
+LIBRARY_PAGE_SIZE = 24
+LIBRARY_MAX_PAGE_SIZE = 60
+LIBRARY_SORTS = {"newest", "oldest", "title", "duration"}
+LIBRARY_AUDIENCES = {"beginner", "intermediate", "developer"}
+
+
+def _library_query() -> Tuple[Dict[str, Any], Optional[Tuple[Any, int]]]:
+    """Parse ?limit&offset&sort&q&audience for the library."""
+    try:
+        limit = int(request.args.get("limit", LIBRARY_PAGE_SIZE))
+        offset = int(request.args.get("offset", 0))
+    except ValueError:
+        return {}, (jsonify({"error": "limit and offset must be integers", "code": "invalid_request"}), 400)
+    if not 1 <= limit <= LIBRARY_MAX_PAGE_SIZE or offset < 0:
+        return {}, (jsonify({
+            "error": f"limit must be between 1 and {LIBRARY_MAX_PAGE_SIZE} and offset must not be negative",
+            "code": "invalid_request",
+        }), 400)
+    sort = str(request.args.get("sort") or "newest").lower()
+    if sort not in LIBRARY_SORTS:
+        return {}, (jsonify({"error": "sort must be newest, oldest, title or duration", "code": "invalid_request"}), 400)
+    audience = str(request.args.get("audience") or "").lower()
+    if audience and audience not in LIBRARY_AUDIENCES:
+        return {}, (jsonify({"error": "audience is not a known audience", "code": "invalid_request"}), 400)
+    search = str(request.args.get("q") or "").strip()[:120]
+    return {"limit": limit, "offset": offset, "sort": sort, "audience": audience, "q": search}, None
+
+
+def _library_sort_key(sort: str):
+    if sort == "title":
+        return lambda item: str(item.get("title") or "").lower()
+    if sort == "duration":
+        return lambda item: (-float(item.get("durationSec") or 0), str(item.get("createdAt") or ""))
+    return lambda item: str(item.get("createdAt") or "")
+
+
+def _library_matches(item: Dict[str, Any], query: Dict[str, Any]) -> bool:
+    if query["audience"] and str(item.get("audience") or "").lower() != query["audience"]:
+        return False
+    return not query["q"] or query["q"].lower() in str(item.get("title") or "").lower()
+
+
 @app.route("/api/videos", methods=["GET"])
 def list_videos():
+    """One page of the library: {videos, total, next_offset}.
+
+    Hosted mode filters, sorts and pages in the database and signs every
+    poster on the page with one batched Storage request. Renders still in
+    progress are listed at the top of the first page.
+    """
     user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
     if auth_error:
         return jsonify({"error": auth_error}), _auth_error_status(auth_error)
+    query, invalid = _library_query()
+    if invalid:
+        return invalid
+    limit, offset = query["limit"], query["offset"]
 
-    owned_job_ids = supabase_store.owned_job_ids(user_id)
-
-    def is_owned(job_id: str) -> bool:
-        return owned_job_ids is None or job_id in owned_job_ids
-
-    summaries: List[Dict[str, Any]] = []
-    seen = set()
     if supabase_store.enabled:
         try:
-            for row in supabase_store.list_video_records(user_id) or []:
-                summaries.append({
-                    "id": str(row["id"]),
-                    "title": str(row.get("title") or "Untitled explanation"),
-                    "durationSec": max(0, round(float(row.get("duration_seconds") or 0))),
-                    "audience": str(row.get("audience") or "beginner"),
-                    "createdAt": str(row.get("created_at") or _utc_now_iso()),
-                    "posterUrl": supabase_store.signed_storage_url("video-assets", row.get("poster_storage_path")),
-                    "status": "ready",
-                })
-                seen.add(str(row["id"]))
-            for job in supabase_store.active_job_records(user_id):
-                if str(job["id"]) in seen:
-                    continue
-                summaries.insert(0, {
-                    "id": str(job["id"]),
-                    "title": str(job.get("prompt") or "Creating explanation"),
-                    "durationSec": max(0, round(float(job.get("requested_duration_seconds") or 0))),
-                    "audience": str(job.get("audience") or "beginner"),
-                    "createdAt": str(job.get("created_at") or _utc_now_iso()),
-                    "posterUrl": None,
-                    "status": "generating",
-                    "progressPercent": int(job.get("progress") or 0),
-                })
-            return jsonify(summaries)
+            rows, total = supabase_store.list_video_page(
+                user_id, limit=limit, offset=offset, sort=query["sort"],
+                audience=query["audience"] or None, search=query["q"] or None,
+            )
+            posters = supabase_store.signed_storage_urls(
+                "video-assets", [row.get("poster_storage_path") for row in rows],
+            )
+            videos = [{
+                "id": str(row["id"]),
+                "title": str(row.get("title") or "Untitled explanation"),
+                "durationSec": max(0, round(float(row.get("duration_seconds") or 0))),
+                "audience": str(row.get("audience") or "beginner"),
+                "createdAt": str(row.get("created_at") or _utc_now_iso()),
+                "posterUrl": posters.get(str(row.get("poster_storage_path") or "")),
+                "status": "ready",
+            } for row in rows]
+            active = []
+            if offset == 0:
+                listed = {video["id"] for video in videos}
+                for job in supabase_store.active_job_records(user_id):
+                    item = {
+                        "id": str(job["id"]),
+                        "title": str(job.get("prompt") or "Creating explanation"),
+                        "durationSec": max(0, round(float(job.get("requested_duration_seconds") or 0))),
+                        "audience": str(job.get("audience") or "beginner"),
+                        "createdAt": str(job.get("created_at") or _utc_now_iso()),
+                        "posterUrl": None,
+                        "status": "generating",
+                        "progressPercent": int(job.get("progress") or 0),
+                    }
+                    if item["id"] not in listed and _library_matches(item, query):
+                        active.append(item)
+            next_offset = offset + len(rows) if offset + len(rows) < total else None
+            return jsonify({"videos": active + videos, "total": total, "next_offset": next_offset})
         except Exception as exc:
             app.logger.error("Unable to list durable videos: %s", type(exc).__name__)
             return jsonify({"error": "Video library is temporarily unavailable"}), 503
 
+    ready: List[Dict[str, Any]] = []
     if OUTPUT_DIR.is_dir():
-        manifests = sorted(
-            OUTPUT_DIR.glob("*/manifest.json"),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
-        for manifest_path in manifests:
+        for manifest_path in OUTPUT_DIR.glob("*/manifest.json"):
             job_id = manifest_path.parent.name
-            if not is_owned(job_id):
-                continue
             manifest = _load_video_manifest(job_id)
             if manifest is None or not (manifest_path.parent / "final.mp4").is_file():
                 continue
             detail = _manifest_video_detail(job_id, manifest)
-            summaries.append({
+            item = {
                 "id": job_id,
                 "title": detail["title"],
                 "durationSec": detail["durationSec"],
@@ -1990,34 +2159,38 @@ def list_videos():
                 "createdAt": _manifest_created_at(job_id),
                 "posterUrl": detail["posterUrl"],
                 "status": "ready",
-            })
-            seen.add(job_id)
-
-    with _jobs_lock:
-        current_jobs = [(job_id, dict(job)) for job_id, job in _jobs.items()]
-    for job_id, job in current_jobs:
-        if job_id in seen or job.get("status") not in {"queued", "running"}:
-            continue
-        if not is_owned(job_id):
-            continue
-        summaries.insert(0, {
-            "id": job_id,
-            "title": str(job.get("title") or job.get("prompt") or "Creating explanation"),
-            "durationSec": round(float(job.get("target_duration_seconds", 0))),
-            "audience": str(job.get("audience", "beginner")),
-            "createdAt": str(job.get("created_at") or _utc_now_iso()),
-            "posterUrl": next(
-                (
-                    scene.get("image_url")
-                    for scene in job.get("scenes", [])
-                    if scene.get("image_url")
+            }
+            if _library_matches(item, query):
+                ready.append(item)
+    ready.sort(key=_library_sort_key(query["sort"]), reverse=query["sort"] == "newest")
+    total = len(ready)
+    page = ready[offset:offset + limit]
+    active = []
+    if offset == 0:
+        listed = {item["id"] for item in ready}
+        with _jobs_lock:
+            current_jobs = [(job_id, dict(job)) for job_id, job in _jobs.items()]
+        for job_id, job in current_jobs:
+            if job_id in listed or job.get("status") not in {"queued", "running"}:
+                continue
+            item = {
+                "id": job_id,
+                "title": str(job.get("title") or job.get("prompt") or "Creating explanation"),
+                "durationSec": round(float(job.get("target_duration_seconds", 0))),
+                "audience": str(job.get("audience", "beginner")),
+                "createdAt": str(job.get("created_at") or _utc_now_iso()),
+                "posterUrl": next(
+                    (scene.get("image_url") for scene in job.get("scenes", []) if scene.get("image_url")),
+                    None,
                 ),
-                None,
-            ),
-            "status": "generating",
-            "progressPercent": int(job.get("progress", 0)),
-        })
-    return jsonify(summaries)
+                "status": "generating",
+                "progressPercent": int(job.get("progress", 0)),
+            }
+            if _library_matches(item, query):
+                active.append(item)
+        active.sort(key=lambda item: item["createdAt"], reverse=True)
+    next_offset = offset + len(page) if offset + len(page) < total else None
+    return jsonify({"videos": active + page, "total": total, "next_offset": next_offset})
 
 
 @app.route("/api/videos/<job_id>", methods=["GET"])
@@ -2032,7 +2205,9 @@ def video_detail(job_id: str):
             row = supabase_store.video_record(user_id, job_id)
             if not row:
                 return jsonify({"error": "video not found"}), 404
-            detail = _database_video_detail(row, supabase_store.scene_records(user_id, job_id))
+            job = supabase_store.job_record(user_id, job_id) or {}
+            document = supabase_store.source_document(user_id, job.get("source_document_id"))
+            detail = _database_video_detail(row, supabase_store.scene_records(user_id, job_id), job, document)
             if not detail:
                 return jsonify({"error": "Video storage is temporarily unavailable"}), 503
             return jsonify(detail)
@@ -2632,6 +2807,7 @@ def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
             plan_data=manifest.get("plan"),
         )
         manifest["evaluation_url"] = f"/outputs/{job_id}/{evaluation_path.name}"
+        manifest.update(_published_video_metadata(payload, evaluation_path))
         manifest_path = output_dir / "manifest.json"
         manifest_path.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -2775,74 +2951,81 @@ def job_credits(job_id: str):
     return jsonify({"job_id": job_id, "credits": credits, "notice": notice})
 
 
+def _durable_job_status(job_id: str, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Shape a durable job row (with embedded scenes/video) for the client.
+
+    In queue mode the web and render worker are separate processes, so the
+    database row is authoritative for every hosted job. The final video URL
+    is signed only once the job is completed.
+    """
+    scene_rows = sorted(
+        (row for row in record.get("video_scenes") or [] if isinstance(row, dict)),
+        key=lambda row: int(row.get("scene_index") or 0),
+    )
+    job: Dict[str, Any] = {
+        "job_id": job_id,
+        "status": record.get("status"),
+        "stage": record.get("stage"),
+        "progress": record.get("progress"),
+        "detail": record.get("detail"),
+        "error": record.get("error_message"),
+        "prompt": record.get("prompt"),
+        "audience": record.get("audience"),
+        "style": record.get("style"),
+        "target_duration_seconds": record.get("requested_duration_seconds"),
+        "created_at": record.get("created_at"),
+        "scenes": [
+            {
+                "index": int(scene.get("scene_index", index)),
+                "title": str(scene.get("title") or f"Scene {index + 1}"),
+                "narration": str(scene.get("narration") or ""),
+                "status": str(scene.get("status") or "pending"),
+                "image_url": scene.get("image_url"),
+                "video_url": (
+                    (scene.get("scene_manifest") or {}).get("live", {}).get("video_url")
+                    if isinstance(scene.get("scene_manifest"), dict) else None
+                ),
+                "duration_seconds": scene.get("duration_seconds"),
+            }
+            for index, scene in enumerate(scene_rows)
+        ],
+    }
+    if record.get("status") == "completed":
+        video = record.get("videos")
+        if isinstance(video, list):
+            video = video[0] if video else None
+        if isinstance(video, dict):
+            signed_video = supabase_store.signed_storage_url("video-assets", video.get("video_storage_path"))
+            if not signed_video:
+                return None
+            job.update({
+                "output_url": signed_video,
+                "final_duration_seconds": video.get("duration_seconds"),
+                "visual_warnings": _manifest_visual_warnings({"quality": video.get("quality")}),
+            })
+    return job
+
+
 @app.route("/api/jobs/<job_id>", methods=["GET"])
 def job_status(job_id: str):
     user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
     if auth_error:
         return jsonify({"error": auth_error}), _auth_error_status(auth_error)
-    if not supabase_store.owns_job(user_id, job_id):
-        return jsonify({"error": "job not found"}), 404
-    job = _get_job(job_id)
-    if job and job.get("status") == "completed" and supabase_store.enabled:
-        try:
-            video = supabase_store.video_record(user_id, job_id)
-            if video:
-                signed_video = supabase_store.signed_storage_url(
-                    "video-assets", video.get("video_storage_path")
-                )
-                if not signed_video:
-                    return jsonify({"error": "Video storage is temporarily unavailable"}), 503
-                job["output_url"] = signed_video
-                job["final_duration_seconds"] = video.get("duration_seconds")
-                job.pop("manifest_url", None)
-                job.pop("evaluation_url", None)
-        except Exception as exc:
-            app.logger.error("Unable to sign completed job %s: %s", job_id, type(exc).__name__)
-            return jsonify({"error": "Video storage is temporarily unavailable"}), 503
-    # In queue mode the web and render worker are separate processes. The
-    # web process's local copy remains at `queued`; Supabase is authoritative
-    # for every durable job, including failures and completion progress.
     if supabase_store.enabled:
+        # One owner-scoped query returns the job, its scenes and its video
+        # row; ownership is part of the filter, so no separate check is made.
         try:
-            record = supabase_store.job_record(user_id, job_id)
+            record = supabase_store.job_status_record(user_id, job_id)
         except Exception as exc:
             app.logger.error("Unable to load durable job %s: %s", job_id, type(exc).__name__)
             return jsonify({"error": "Job status is temporarily unavailable"}), 503
-        if record:
-            scene_rows = supabase_store.scene_records(user_id, job_id)
-            job = {
-                "job_id": job_id,
-                "status": record.get("status"),
-                "stage": record.get("stage"),
-                "progress": record.get("progress"),
-                "detail": record.get("detail"),
-                "error": record.get("error_message"),
-                "prompt": record.get("prompt"),
-                "audience": record.get("audience"),
-                "style": record.get("style"),
-                "target_duration_seconds": record.get("requested_duration_seconds"),
-                "created_at": record.get("created_at"),
-                "scenes": [
-                    {
-                        "index": int(scene.get("scene_index", index)),
-                        "title": str(scene.get("title") or f"Scene {index + 1}"),
-                        "narration": str(scene.get("narration") or ""),
-                        "status": str(scene.get("status") or "pending"),
-                        "image_url": scene.get("image_url"),
-                        "video_url": (
-                            (scene.get("scene_manifest") or {}).get("live", {}).get("video_url")
-                            if isinstance(scene.get("scene_manifest"), dict) else None
-                        ),
-                        "duration_seconds": scene.get("duration_seconds"),
-                    }
-                    for index, scene in enumerate(scene_rows)
-                ],
-            }
-            if record.get("status") == "completed":
-                video = supabase_store.video_record(user_id, job_id)
-                if video:
-                    signed_video = supabase_store.signed_storage_url("video-assets", video.get("video_storage_path"))
-                    job.update({"output_url": signed_video, "final_duration_seconds": video.get("duration_seconds")})
+        if not record:
+            return jsonify({"error": "job not found"}), 404
+        job = _durable_job_status(job_id, record)
+        if job is None:
+            return jsonify({"error": "Video storage is temporarily unavailable"}), 503
+    else:
+        job = _get_job(job_id)
     if not job:
         # In-memory job state is intentionally lightweight and disappears when
         # the development server reloads. Completed artifacts are authoritative;
@@ -2868,6 +3051,7 @@ def job_status(job_id: str):
                         "manifest_url": f"/outputs/{job_id}/manifest.json",
                         "evaluation_url": f"/outputs/{job_id}/evaluation.json",
                         "llm_usage": manifest.get("llm_usage", {}),
+                        "visual_warnings": _manifest_visual_warnings(manifest),
                         "plan_summary": {
                             "title": plan_data.get("title"),
                             "scope_summary": plan_data.get("scope_summary"),

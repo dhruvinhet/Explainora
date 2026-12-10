@@ -391,6 +391,45 @@ def _scene_report(plan_path: Path) -> Dict[str, Any]:
     }
 
 
+def is_deterministic_storyboard_compiler(compiler: Any) -> bool:
+    name = str(compiler or "")
+    return name == "deterministic_v2" or name.startswith("scene_kit")
+
+
+def _visual_warnings(
+    scenes: List[Dict[str, Any]],
+    supported_scene_ids: set,
+    groups: List[Tuple[str, str, List[Any]]],
+) -> List[Dict[str, Any]]:
+    """User-facing visual issues of a finished video, one entry per kind."""
+    warnings: List[Dict[str, Any]] = []
+    fallback_ids = [scene["scene_id"] for scene in scenes if scene["scene_id"] not in supported_scene_ids]
+    if fallback_ids:
+        warnings.append({
+            "code": "fallback_visual",
+            "message": "Some scenes use a simplified fallback picture instead of a full diagram.",
+            "scene_ids": fallback_ids,
+        })
+    for code, message, ids in groups:
+        if ids:
+            warnings.append({"code": code, "message": message, "scene_ids": sorted({int(i) for i in ids})})
+    return warnings
+
+
+def visual_quality_from_evaluation(evaluation_path: Path) -> Dict[str, Any]:
+    """The part of evaluation.json a published video carries in its manifest."""
+    try:
+        summary = json.loads(Path(evaluation_path).read_text(encoding="utf-8")).get("summary") or {}
+    except (OSError, ValueError, AttributeError):
+        return {"evaluated": False, "visual_warnings": []}
+    warnings = summary.get("visual_warnings")
+    return {
+        "evaluated": True,
+        "status": summary.get("problem_3_status"),
+        "visual_warnings": warnings if isinstance(warnings, list) else [],
+    }
+
+
 def write_canvas_evaluation(
     *,
     job_id: str,
@@ -481,9 +520,14 @@ def write_canvas_evaluation(
         scene for scene in compiled_storyboard_scenes
         if scene.get("semantic_storyboard", {}).get("coordinate_fields_from_llm") == 0
     ]
+    # Every deterministic layout compiler counts as supported: the legacy
+    # deterministic_v2 and the current scene-kit family (scene_kit_v3/v4,
+    # scene_kit_program_v1), matched by the same prefix the continuity engine
+    # uses. Only real fallbacks (semantic_fallback, legacy plans, emergency
+    # segments) remain unsupported.
     v2_storyboard_scenes = [
         scene for scene in coordinate_free_storyboard_scenes
-        if scene.get("semantic_storyboard", {}).get("compiler") == "deterministic_v2"
+        if is_deterministic_storyboard_compiler(scene.get("semantic_storyboard", {}).get("compiler"))
     ]
     overlapping_storyboard_scenes = [
         scene for scene in v2_storyboard_scenes
@@ -904,6 +948,17 @@ def write_canvas_evaluation(
                 for representation in ("bar", "card", "circle", "icon", "label", "pill", "ring")
             },
             "problem_3_status": problem_3_status,
+            "visual_warnings": _visual_warnings(scenes, supported_hybrid_scenes, [
+                ("clipped_content", "Part of a scene's picture is cut off at the edge.", clipped_scene_ids),
+                ("overlapping_labels", "Some diagram labels overlap.",
+                 [scene["scene_id"] for scene in overlapping_storyboard_scenes]),
+                ("missing_visual_evidence", "Some scenes do not show everything their narration describes.",
+                 [scene["scene_id"] for scene in missing_semantic_evidence_scenes]),
+                ("small_text", "Some on-screen text may be too small to read comfortably.",
+                 [scene["scene_id"] for scene in illegible_layout_scenes]),
+                ("weak_composition", "Some pictures are small, sparse or off-centre.",
+                 [scene["scene_id"] for scene in shallow_foreground_scenes + sparse_foreground_scenes + offcenter_foreground_scenes]),
+            ]),
             "problem_3_pass": problem_3_status == "pass",
             "graphic_styled_scene_ids": [scene["scene_id"] for scene in styled_scenes],
             "graphic_theme_by_scene": {
@@ -1018,4 +1073,4 @@ def write_canvas_evaluation(
     return path
 
 
-__all__ = ["write_canvas_evaluation"]
+__all__ = ["is_deterministic_storyboard_compiler", "visual_quality_from_evaluation", "write_canvas_evaluation"]

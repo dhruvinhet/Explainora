@@ -14,6 +14,11 @@ DOC_ID = "22222222-2222-4222-8222-222222222222"
 AUTH = {"Authorization": "Bearer t"}
 
 
+@pytest.fixture(autouse=True)
+def isolated_jobs(monkeypatch):
+    monkeypatch.setattr(app_module, "_jobs", {})
+
+
 @pytest.fixture
 def hosted(monkeypatch):
     """A hosted (Supabase) app whose external calls are recorded, queue mode."""

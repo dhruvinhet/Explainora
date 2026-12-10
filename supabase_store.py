@@ -661,6 +661,60 @@ class SupabaseStore:
             LOGGER.error("Supabase signed URL failed for %s: %s", storage_path, type(exc).__name__)
         return None
 
+    def signed_storage_urls(self, bucket: str, storage_paths: List[Optional[str]], expires_in: int = 900) -> Dict[str, str]:
+        """Sign many private objects with one Storage request: {path: url}."""
+        paths = sorted({str(path) for path in storage_paths if path})
+        if not self.client or not paths:
+            return {}
+        try:
+            results = self.client.storage.from_(bucket).create_signed_urls(paths, expires_in)
+        except Exception as exc:
+            LOGGER.error("Supabase batch signed URLs failed: %s", type(exc).__name__)
+            return {}
+        signed: Dict[str, str] = {}
+        for item in results or []:
+            if not isinstance(item, dict) or item.get("error"):
+                continue
+            url = item.get("signedURL") or item.get("signedUrl") or item.get("signed_url")
+            path = item.get("path")
+            if isinstance(url, str) and isinstance(path, str):
+                signed[path] = f"{self.url.rstrip('/')}{url}" if url.startswith("/") else url
+        return signed
+
+    def list_video_page(
+        self,
+        user_id: Optional[str],
+        *,
+        limit: int,
+        offset: int,
+        sort: str = "newest",
+        audience: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """One filtered, sorted page of the user's videos plus the total count."""
+        if not self.enabled or not user_id:
+            return [], 0
+        query = self.client.table("videos").select(  # type: ignore[union-attr]
+            "id,title,audience,duration_seconds,poster_storage_path,created_at", count="exact"
+        ).eq("user_id", user_id)
+        if audience:
+            query = query.eq("audience", audience)
+        if search:
+            escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            query = query.ilike("title", f"%{escaped}%")
+        if sort == "oldest":
+            query = query.order("created_at", desc=False)
+        elif sort == "title":
+            query = query.order("title", desc=False).order("created_at", desc=True)
+        elif sort == "duration":
+            query = query.order("duration_seconds", desc=True).order("created_at", desc=True)
+        else:
+            query = query.order("created_at", desc=True)
+        response = query.range(offset, offset + limit - 1).execute()
+        rows = list(response.data or [])
+        total = response.count if isinstance(getattr(response, "count", None), int) else offset + len(rows)
+        return rows, total
+
     def list_video_records(self, user_id: Optional[str]) -> Optional[List[Dict[str, Any]]]:
         if not self.enabled:
             return None
@@ -693,6 +747,22 @@ class SupabaseStore:
         response = self.client.table("video_jobs").select("*").eq("id", job_id).eq(  # type: ignore[union-attr]
             "user_id", user_id
         ).maybe_single().execute()
+        return response.data if response else None
+
+    JOB_STATUS_SELECT = (
+        "id,status,stage,progress,detail,error_message,prompt,audience,style,"
+        "requested_duration_seconds,created_at,"
+        "video_scenes!video_scenes_job_id_fkey(scene_index,title,narration,status,image_url,duration_seconds,scene_manifest),"
+        "videos!videos_id_fkey(video_storage_path,duration_seconds,quality:manifest->quality)"
+    )
+
+    def job_status_record(self, user_id: Optional[str], job_id: str) -> Optional[Dict[str, Any]]:
+        """The caller's job with its scenes and video in a single request."""
+        if not self.enabled or not user_id:
+            return None
+        response = self.client.table("video_jobs").select(self.JOB_STATUS_SELECT).eq(  # type: ignore[union-attr]
+            "id", job_id
+        ).eq("user_id", user_id).maybe_single().execute()
         return response.data if response else None
 
     def active_job_records(self, user_id: Optional[str]) -> List[Dict[str, Any]]:

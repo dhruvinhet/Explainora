@@ -71,7 +71,7 @@ def test_job_polling_prefers_durable_worker_state_over_stale_web_memory(monkeypa
     monkeypatch.setattr(app_module.supabase_store, "enabled", True)
     monkeypatch.setattr(
         app_module.supabase_store,
-        "job_record",
+        "job_status_record",
         lambda _user_id, _job_id: {
             "status": "failed",
             "stage": "failed",
@@ -84,9 +84,6 @@ def test_job_polling_prefers_durable_worker_state_over_stale_web_memory(monkeypa
             "requested_duration_seconds": 120,
             "created_at": "2026-08-30T16:00:00+00:00",
         },
-    )
-    monkeypatch.setattr(
-        app_module.supabase_store, "scene_records", lambda _user_id, _job_id: []
     )
     with app_module._jobs_lock:
         app_module._jobs[JOB_ID] = {"status": "queued", "progress": 0}
