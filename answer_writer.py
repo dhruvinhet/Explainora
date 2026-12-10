@@ -204,7 +204,8 @@ def evaluate_expression(expression: str) -> float:
     text = text.replace("×", "*").replace("÷", "/").replace("−", "-").replace("^", "**")
     text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", text)
-    words = set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", text)) - {"e", "E"}
+    # Names other than the allowed functions (scientific notation like 1e12 is a number).
+    words = set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", re.sub(r"\d+(?:\.\d*)?[eE][+-]?\d+", "0", text)))
     if not text or len(text) > 200 or re.search(r"[^0-9.+\-*/() eEA-Za-z_]", text) or words - set(_FUNCTIONS):
         raise ValueError(f"expression {expression!r} must use only {allowed}")
 

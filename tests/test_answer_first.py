@@ -167,6 +167,8 @@ def test_results_of_checked_calculations_need_no_claim():
     aw.check_claims(claims, softmax, calcs)
     with pytest.raises(ValueError, match="must use only"):
         aw.evaluate_expression("__import__('os')")
+    assert aw.evaluate_expression("1e12 * 0.10") == pytest.approx(1e11)
+    assert aw.evaluate_expression("2.5E-3 * 4") == pytest.approx(0.01)
 
 
 def test_a_review_without_a_complete_fact_check_is_sent_back():
