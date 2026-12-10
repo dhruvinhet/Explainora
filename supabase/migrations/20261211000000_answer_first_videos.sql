@@ -4,10 +4,43 @@
 -- columns and tables. Apply after 20261210000000.
 
 -- 1. The written answer + storyboard (written by the render worker) and the
---    owner's review of the script (written by the web API).
+--    owner's review of the script (written by the web API). review_plan is
+--    the full planned answer and storyboard of a job parked for review; the
+--    worker that resumes the job renders it without planning again.
 alter table public.video_jobs
   add column if not exists script jsonb,
-  add column if not exists script_review jsonb;
+  add column if not exists script_review jsonb,
+  add column if not exists review_plan jsonb;
+
+-- A job waiting for its script review gives its worker back: it returns to
+-- the queue (stage 'review') and becomes claimable at the review deadline,
+-- or as soon as the owner approves (set_script_review moves available_at to
+-- now). Parking does not use up a render attempt. Only the worker holding
+-- the job can park it.
+create or replace function public.park_video_job_for_review(
+  p_job_id text, p_worker_id text, p_script jsonb, p_review_plan jsonb, p_until timestamptz
+) returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update public.video_jobs set
+    status = 'queued', stage = 'review', progress = 12,
+    detail = 'Waiting for you to review the script',
+    script = p_script, review_plan = p_review_plan, script_review = null,
+    available_at = p_until,
+    locked_by = null, locked_at = null, heartbeat_at = null,
+    attempt_count = greatest(attempt_count - 1, 0)
+  where id = p_job_id and status = 'running' and locked_by = p_worker_id;
+  return found;
+end;
+$$;
+
+revoke all on function public.park_video_job_for_review(text, text, jsonb, jsonb, timestamptz)
+  from public, anon, authenticated;
+grant execute on function public.park_video_job_for_review(text, text, jsonb, jsonb, timestamptz)
+  to service_role;
 
 -- 2. "Explain this part simpler": one scene of a finished video is rewritten
 --    and re-rendered. A redo never consumes a generation credit; abuse is
@@ -81,10 +114,13 @@ begin
 end;
 $$;
 
--- Workers claim one redo with SKIP LOCKED. A redo whose worker vanished for
--- five minutes is retried once more, then failed.
-create or replace function public.claim_scene_redo(p_worker_id text)
-returns jsonb
+-- Workers claim one redo with SKIP LOCKED and heartbeat it while it renders
+-- (heartbeat_scene_redo refreshes locked_at). A redo whose heartbeat stopped
+-- for p_stale_after_seconds is retried once more, then failed.
+drop function if exists public.claim_scene_redo(text);
+create or replace function public.claim_scene_redo(
+  p_worker_id text, p_stale_after_seconds integer default 90
+) returns jsonb
 language plpgsql
 security definer
 set search_path = ''
@@ -96,7 +132,8 @@ begin
     error_message = case when attempt_count >= 2 then 'The render worker stopped responding.' else null end,
     completed_at = case when attempt_count >= 2 then now() else null end,
     locked_by = null, locked_at = null
-  where status = 'running' and locked_at < now() - interval '5 minutes';
+  where status = 'running'
+    and locked_at < now() - make_interval(secs => greatest(p_stale_after_seconds, 60));
 
   select * into v_redo from public.scene_redos
     where status = 'queued'
@@ -114,10 +151,25 @@ begin
 end;
 $$;
 
+create or replace function public.heartbeat_scene_redo(p_redo_id text, p_worker_id text)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update public.scene_redos set locked_at = now()
+    where id = p_redo_id and status = 'running' and locked_by = left(p_worker_id, 200);
+  return found;
+end;
+$$;
+
 revoke all on function public.create_scene_redo(uuid, text, integer, text) from public, anon, authenticated;
-revoke all on function public.claim_scene_redo(text) from public, anon, authenticated;
+revoke all on function public.claim_scene_redo(text, integer) from public, anon, authenticated;
+revoke all on function public.heartbeat_scene_redo(text, text) from public, anon, authenticated;
 grant execute on function public.create_scene_redo(uuid, text, integer, text) to service_role;
-grant execute on function public.claim_scene_redo(text) to service_role;
+grant execute on function public.claim_scene_redo(text, integer) to service_role;
+grant execute on function public.heartbeat_scene_redo(text, text) to service_role;
 
 -- 3. Viewer feedback: thumbs up/down plus an optional "what was unclear?",
 --    one row per viewer and video (a new vote replaces the old one).

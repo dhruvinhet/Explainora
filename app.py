@@ -396,7 +396,9 @@ def _authorized_job(job_id: str) -> Tuple[Optional[str], Optional[Tuple[Any, int
 
 def _signed_media_url(path: str, ttl_seconds: int = 900) -> str:
     expires = int(time.time()) + max(30, ttl_seconds)
-    payload = f"{path}|{expires}".encode("utf-8")
+    # The signature covers the path only (as checked against request.path),
+    # so a version query such as ``?v=2`` can ride along.
+    payload = f"{path.split('?', 1)[0]}|{expires}".encode("utf-8")
     signature = hmac.new(_media_signing_key, payload, hashlib.sha256).hexdigest()
     separator = "&" if "?" in path else "?"
     return f"{path}{separator}expires={expires}&signature={signature}"
@@ -863,10 +865,20 @@ def _scene_image_path(job_id: str, scene_index: int) -> Optional[Path]:
     return None
 
 
-def _scene_image_url(job_id: str, scene_index: int) -> Optional[str]:
+def _scene_image_url(job_id: str, scene_index: int, media_version: int = 0) -> Optional[str]:
     if _scene_image_path(job_id, scene_index) is None:
         return None
-    return f"/media/jobs/{job_id}/scenes/{scene_index}.png"
+    return _versioned(f"/media/jobs/{job_id}/scenes/{scene_index}.png", media_version)
+
+
+def _versioned(url: str, media_version: Any) -> str:
+    """Add the video's media version (bumped by every scene redo) to a link,
+    so a browser never shows a cached copy of replaced media for it."""
+    try:
+        version = int(media_version or 0)
+    except (TypeError, ValueError):
+        version = 0
+    return f"{url}{'&' if '?' in url else '?'}v={version}" if version > 0 else url
 
 
 def _write_preflight_failure_evaluation(
@@ -1950,7 +1962,7 @@ def _manifest_scene_payloads(
             "title": title,
             "narration": str(scene.get("narration", "")),
             "status": status,
-            "imageUrl": _scene_image_url(job_id, index),
+            "imageUrl": _scene_image_url(job_id, index, manifest.get("media_version")),
         })
     return sorted(scenes, key=lambda scene: scene["index"])
 
@@ -1995,7 +2007,7 @@ def _manifest_video_detail(job_id: str, manifest: Dict[str, Any]) -> Dict[str, A
         "scenes": scenes,
         "coverage": coverage,
         "coverageSceneMap": coverage_map,
-        "videoUrl": f"/outputs/{job_id}/final.mp4",
+        "videoUrl": _versioned(f"/outputs/{job_id}/final.mp4", manifest.get("media_version")),
         "posterUrl": scenes[0].get("imageUrl") if scenes else None,
         "captionsBurnedIn": manifest.get("captions_burned_in"),
         "visualWarnings": _manifest_visual_warnings(manifest),
@@ -2984,8 +2996,9 @@ def _run_streaming_video_job(job_id: str, payload: Dict[str, Any]) -> None:
 VIDEO_PIPELINE = os.environ.get("VIDEO_PIPELINE", "answer").strip().lower()
 if VIDEO_PIPELINE not in {"answer", "legacy"}:
     VIDEO_PIPELINE = "answer"
-# When the owner asks to review the script, the render waits this long for an
-# approval and then continues with the script as written.
+# When the owner asks to review the script, the job is parked (back in the
+# queue, its worker freed) for up to this long; it resumes on approval, or
+# with the script as written once the time is up.
 REVIEW_WAIT_SECONDS = max(30, int(os.environ.get("REVIEW_WAIT_SECONDS", "600")))
 # "Explain this part simpler": at most this many redos per video (failed ones
 # do not count) and one at a time per user; enforced by create_scene_redo in
@@ -3050,36 +3063,86 @@ def _publish_outline(job_id: str, answer: Dict[str, Any]) -> None:
     )
 
 
-def _job_script_review(job_id: str) -> Optional[Dict[str, Any]]:
+class ScriptParked(Exception):
+    """The job went back to the queue to wait for the owner's script review."""
+
+
+# Inline mode: payloads of jobs parked by this process, resumed by approval or
+# by the review deadline timer (queue workers pick parked jobs up themselves).
+_parked_inline: Dict[str, Dict[str, Any]] = {}
+
+
+def _park_for_review(job_id: str, payload: Dict[str, Any], answer: Dict[str, Any],
+                     storyboard: Dict[str, Any]) -> None:
+    """Give the worker back while the owner reviews the script.
+
+    The full plan is stored on the job, which returns to the queue as stage
+    "review" and becomes claimable at the deadline or on approval; whoever
+    claims it renders the stored plan without planning again. Raises
+    ScriptParked so the current run ends without touching the job further.
+    """
+    deadline = time.time() + REVIEW_WAIT_SECONDS
+    until = datetime.fromtimestamp(deadline, timezone.utc).isoformat().replace("+00:00", "Z")
+    script = _script_view(answer, storyboard, awaiting_review=True, review_deadline=until)
+    plan = {"answer": answer, "storyboard": storyboard}
     if supabase_store.enabled:
-        return supabase_store.script_review(job_id)
-    review = _get_job(job_id).get("script_review")
-    return review if isinstance(review, dict) else None
+        owner = _job_lease_owner(job_id)
+        if not owner or not supabase_store.park_job_for_review(job_id, owner, script, plan, until):
+            _lose_job_lease(job_id)
+            raise JobCanceled("The job is no longer owned by this worker")
+    with _jobs_lock:
+        job = _jobs.setdefault(job_id, {})
+        job.update(status="queued", stage="review", progress=12, detail="Waiting for you to review the script",
+                   script=script, review_plan=plan)
+        job.pop("script_review", None)
+        if JOB_EXECUTION_MODE != "queue":
+            _parked_inline[job_id] = dict(payload)
+    if JOB_EXECUTION_MODE != "queue":
+        timer = threading.Timer(REVIEW_WAIT_SECONDS, _resume_parked_job, args=(job_id,))
+        timer.daemon = True
+        timer.start()
+    raise ScriptParked(job_id)
 
 
-def _await_script_review(job_id: str, answer: Dict[str, Any], storyboard: Dict[str, Any]) -> Dict[str, Any]:
-    """Wait for the owner's approval (with edits) or continue after the wait."""
+def _resume_parked_job(job_id: str) -> None:
+    """Inline mode: render a parked job after approval or at its deadline (once)."""
+    with _jobs_lock:
+        payload = _parked_inline.pop(job_id, None)
+        local = dict(_jobs.get(job_id) or {})
+    if payload is None:
+        return
+    if not supabase_store.enabled and (local.get("status"), local.get("stage")) != ("queued", "review"):
+        return  # canceled while waiting
+    try:
+        owned = supabase_store.claim_specific_job(job_id, INLINE_WORKER_ID)
+    except Exception as exc:  # noqa: BLE001 - a queue worker takes it at the deadline
+        app.logger.error("Resuming parked job %s failed: %s", job_id, type(exc).__name__)
+        return
+    if owned:
+        threading.Thread(target=_run_inline_job, args=(job_id, payload), daemon=True).start()
+
+
+def _parked_review(job_id: str) -> Optional[Dict[str, Any]]:
+    """The stored plan (and the owner's review, if any) of a parked job."""
+    if supabase_store.enabled:
+        return supabase_store.parked_review(job_id)
+    job = _get_job(job_id)
+    plan = job.get("review_plan")
+    if not isinstance(plan, dict):
+        return None
+    review = job.get("script_review")
+    return {"plan": plan, "review": review if isinstance(review, dict) else None}
+
+
+def _reviewed_storyboard(job_id: str, storyboard: Dict[str, Any], review: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The owner's approved edits applied, or the script as written."""
     import answer_pipeline as ap
 
-    deadline = time.time() + REVIEW_WAIT_SECONDS
-    deadline_iso = datetime.fromtimestamp(deadline, timezone.utc).isoformat().replace("+00:00", "Z")
-    _set_job(job_id, status="running", stage="review", progress=12,
-             detail="Review the script, or it starts automatically",
-             script=_script_view(answer, storyboard, awaiting_review=True, review_deadline=deadline_iso))
-    while time.time() < deadline:
-        _raise_if_job_canceled(job_id)
+    if review and review.get("approved"):
         try:
-            review = _job_script_review(job_id)
-        except Exception as exc:  # noqa: BLE001 - keep waiting; the deadline still applies
-            app.logger.warning("Script review read failed for %s: %s", job_id, type(exc).__name__)
-            review = None
-        if review and review.get("approved"):
-            try:
-                return ap.apply_script_edits(storyboard, review.get("edits") or {})
-            except ValueError as exc:
-                app.logger.warning("Ignoring unusable script edits for %s: %s", job_id, exc)
-                return storyboard
-        time.sleep(1.0)
+            return ap.apply_script_edits(storyboard, review.get("edits") or {})
+        except ValueError as exc:
+            app.logger.warning("Ignoring unusable script edits for %s: %s", job_id, exc)
     return storyboard
 
 
@@ -3117,11 +3180,8 @@ def _run_answer_video_job(job_id: str, payload: Dict[str, Any]) -> None:
         _set_job(job_id, script=_script_view(state["answer"], storyboard))
 
     def review(storyboard: Dict[str, Any]) -> Dict[str, Any]:
-        reviewed = _await_script_review(job_id, state["answer"], storyboard)
-        if reviewed is not storyboard:
-            _set_job_plan(job_id, _plan_from_storyboard(reviewed, state["answer"]))
-        _set_job(job_id, script=_script_view(state["answer"], reviewed))
-        return reviewed
+        _park_for_review(job_id, payload, state["answer"], storyboard)
+        return storyboard  # not reached: parking ends this run
 
     def scene_started(index: int) -> None:
         _update_job_scene(job_id, index, status="active")
@@ -3143,14 +3203,23 @@ def _run_answer_video_job(job_id: str, payload: Dict[str, Any]) -> None:
 
     hooks = ap.Hooks(
         stage=stage, answer_ready=answer_ready, script_ready=script_ready,
-        review=review if payload.get("review") else None,
         scene_started=scene_started, scene_ready=scene_ready,
         cancel_check=lambda: _raise_if_job_canceled(job_id), timings=timings,
     )
     try:
         _raise_if_job_canceled(job_id)
-        log_stage_ts(job_id, "started", "answer-first video generation")
-        result = ap.run(payload, job_id=job_id, job_dir=job_dir, output_dir=output_dir, captions=captions, hooks=hooks)
+        # A job parked for its script review resumes from the stored plan.
+        parked = _parked_review(job_id) if payload.get("review") else None
+        planned = None
+        if parked:
+            state["answer"] = parked["plan"]["answer"]
+            planned = {"answer": state["answer"],
+                       "storyboard": _reviewed_storyboard(job_id, parked["plan"]["storyboard"], parked["review"])}
+        elif payload.get("review"):
+            hooks.review = review
+        log_stage_ts(job_id, "resumed" if parked else "started", "answer-first video generation")
+        result = ap.run(payload, job_id=job_id, job_dir=job_dir, output_dir=output_dir, captions=captions,
+                        hooks=hooks, planned=planned)
         _raise_if_job_canceled(job_id)
         log_stage_ts(job_id, "completed", "answer-first video generation completed")
         llm_usage = get_summary(job_id)
@@ -3225,6 +3294,8 @@ def _run_answer_video_job(job_id: str, payload: Dict[str, Any]) -> None:
                 "llm_cost_usd": llm_usage.get("estimated_usd_cost"),
                 "llm_cost_inr": llm_usage.get("estimated_inr_cost"),
             }, to=f"job:{job_id}")
+    except ScriptParked:
+        log_stage_ts(job_id, "parked", "waiting for the script review")
     except JobCanceled:
         _set_local_job_canceled(job_id)
     except Exception as exc:
@@ -3277,7 +3348,7 @@ def approve_job_script(job_id: str):
         return jsonify({"error": "Job status is temporarily unavailable"}), 503
     script = (job or {}).get("script") or {}
     storyboard = script.get("storyboard") if isinstance(script, dict) else None
-    if not job or job.get("status") != "running" or job.get("stage") != "review" or not storyboard \
+    if not job or job.get("status") != "queued" or job.get("stage") != "review" or not storyboard \
             or not script.get("awaiting_review"):
         return jsonify({"error": "This script is no longer waiting for review"}), 409
     if job.get("script_review"):
@@ -3298,6 +3369,8 @@ def approve_job_script(job_id: str):
     else:
         with _jobs_lock:
             _jobs.setdefault(job_id, {})["script_review"] = review
+    if JOB_EXECUTION_MODE != "queue":
+        _resume_parked_job(job_id)  # queue workers claim it now that it is available
     return jsonify({"approved": True}), 200
 
 
@@ -3335,7 +3408,9 @@ def _local_redo_view(redo: Dict[str, Any]) -> Dict[str, Any]:
 
 def _update_redo(redo: Dict[str, Any], **changes: Any) -> None:
     if supabase_store.enabled:
-        supabase_store.update_scene_redo(str(redo["id"]), changes)
+        # Written only while the claiming worker still holds the redo, so an
+        # attempt that lost its lease cannot overwrite its replacement.
+        supabase_store.update_scene_redo(str(redo["id"]), changes, worker_id=str(redo.get("locked_by") or "") or None)
         return
     with _local_redos_lock:
         stored = _local_redos.get(str(redo["id"]))
@@ -3345,12 +3420,39 @@ def _update_redo(redo: Dict[str, Any], **changes: Any) -> None:
                 stored["completed_at"] = _utc_now_iso()
 
 
+class RedoLeaseLost(RuntimeError):
+    """The redo was handed to another worker after this one missed heartbeats."""
+
+
 def run_scene_redo(redo: Dict[str, Any]) -> None:
-    """Render one claimed scene redo and publish the updated video."""
+    """Render one claimed scene redo and publish the updated video.
+
+    Like a main render, the claiming worker heartbeats the redo while it works
+    (``heartbeat_scene_redo``); a redo whose heartbeat stops is requeued by the
+    next claim, and this attempt stops as soon as it learns it lost the lease.
+    """
     import answer_pipeline as ap
 
     video_id, scene_index = str(redo["video_id"]), int(redo["scene_index"])
     user_id = redo.get("user_id")
+    owner = str(redo.get("locked_by") or "") if supabase_store.enabled else ""
+    lease_lost, finished = threading.Event(), threading.Event()
+
+    def heartbeat() -> None:
+        while not finished.wait(JOB_HEARTBEAT_SECONDS):
+            try:
+                if not supabase_store.heartbeat_scene_redo(str(redo["id"]), owner):
+                    lease_lost.set()
+                    return
+            except Exception:  # noqa: BLE001 - a missed beat is retried; the lease covers three
+                continue
+
+    def check_lease() -> None:
+        if lease_lost.is_set():
+            raise RedoLeaseLost("This redo was handed to another worker")
+
+    if owner:
+        threading.Thread(target=heartbeat, daemon=True).start()
     try:
         manifest = _owned_video_manifest(user_id, video_id)
         if not manifest or manifest.get("pipeline") != "answer_first":
@@ -3359,16 +3461,21 @@ def run_scene_redo(redo: Dict[str, Any]) -> None:
         output_dir = OUTPUT_DIR / video_id
         output_dir.mkdir(parents=True, exist_ok=True)
         updated = ap.redo_scene(manifest, scene_index, job_id=video_id, job_dir=WORK_DIR / video_id,
-                                output_dir=output_dir)
+                                output_dir=output_dir, cancel_check=check_lease)
+        check_lease()
         _update_redo(redo, detail="Publishing the new scene")
         scene = dict(updated["plan"]["scenes"][scene_index])
         scene["duration_seconds"] = updated["segments"][scene_index]["duration_seconds"]
         supabase_store.replace_video_scene(user_id, video_id, updated, scene)
         _update_redo(redo, status="completed", detail="Scene updated")
+    except RedoLeaseLost:
+        app.logger.warning("Scene redo %s lost its lease; leaving it to its new worker", redo.get("id"))
     except Exception as exc:  # noqa: BLE001 - recorded on the redo; a failed redo is not counted
         traceback.print_exc()
         _update_redo(redo, status="failed", detail="Scene redo failed",
                      error_message=str(exc)[:500] or "The scene could not be redone")
+    finally:
+        finished.set()
 
 
 def _drain_scene_redos() -> None:
@@ -3732,6 +3839,7 @@ def job_status(job_id: str):
         job = _get_job(job_id)
         if job:
             job["review_submitted"] = bool(job.pop("script_review", None))
+            job.pop("review_plan", None)  # the full plan stays server-side
     if not job:
         # In-memory job state is intentionally lightweight and disappears when
         # the development server reloads. Completed artifacts are authoritative;

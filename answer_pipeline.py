@@ -571,5 +571,9 @@ def redo_scene(manifest: Dict[str, Any], scene_index: int, *, job_id: str, job_d
     updated["quality_details"] = {k: v for k, v in report.items()}
     updated.setdefault("scene_redos", []).append({"scene_index": scene_index, "repair": kind,
                                                   "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    # Every published change to the media gets a new version, which the links
+    # to the video and scene pictures carry so no cached copy of the old
+    # files is shown for them.
+    updated["media_version"] = int(updated.get("media_version") or 0) + 1
     (output_dir / "manifest.json").write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
     return updated

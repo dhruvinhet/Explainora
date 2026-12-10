@@ -55,11 +55,12 @@ def _waiting_job(**extra):
     board = {"title": "Why", "budget": {"scene_words_range": [5, 40]},
              "scenes": [{"index": 0, "title": "Answer", "narration": "A short narration with enough words.", "template": "keyterm"}]}
     with app_module._jobs_lock:
-        app_module._jobs[JOB_ID] = {"status": "running", "stage": "review",
+        app_module._jobs[JOB_ID] = {"status": "queued", "stage": "review",
                                     "script": {"answer": {}, "storyboard": board, "awaiting_review": True}, **extra}
 
 
-def test_script_approval_with_edits_is_stored_once():
+def test_script_approval_with_edits_is_stored_once(monkeypatch):
+    monkeypatch.setattr(app_module, "JOB_EXECUTION_MODE", "queue")
     _waiting_job()
     edits = {"scenes": [{"index": 0, "title": "The answer"}]}
     response = client().post(f"/api/jobs/{JOB_ID}/script", json={"edits": edits})
@@ -80,29 +81,74 @@ def test_script_approval_needs_a_waiting_job():
     assert client().post(f"/api/jobs/{JOB_ID}/script", json={}).status_code == 409
 
 
-def test_review_wait_applies_approved_edits(monkeypatch):
+BOARD = {"title": "Why", "budget": {"scene_words_range": [5, 40]},
+         "scenes": [{"title": "Answer", "narration": "A short narration with enough words.", "template": "keyterm"}]}
+PAYLOAD = {"prompt": "Why?", "duration_seconds": 40, "audience": "beginner", "style": "clean", "review": True}
+
+
+@pytest.fixture
+def parking(monkeypatch):
+    """Run the answer job with a fake pipeline that records what it was given."""
+    monkeypatch.setattr(app_module, "JOB_EXECUTION_MODE", "inline")
     monkeypatch.setattr(app_module, "REVIEW_WAIT_SECONDS", 30)
+    runs, resumed = [], []
+
+    def fake_run(payload, *, job_id, job_dir, output_dir, captions, hooks, planned=None):
+        runs.append(planned)
+        if planned is None:
+            hooks.answer_ready({"title": "Why", "direct_answer": "Because."})
+            hooks.script_ready(BOARD)
+            assert hooks.review is not None
+            hooks.review(BOARD)
+            raise AssertionError("parking must end the run")
+        raise RuntimeError("rendering stopped by the test")
+
+    monkeypatch.setattr(ap, "run", fake_run)
+    monkeypatch.setattr(app_module, "_run_inline_job", lambda job_id, payload: resumed.append(payload))
+    yield runs, resumed
+    with app_module._jobs_lock:
+        app_module._parked_inline.pop(JOB_ID, None)
+
+
+def test_review_parks_the_job_and_frees_the_worker(parking):
+    runs, resumed = parking
     with app_module._jobs_lock:
         app_module._jobs[JOB_ID] = {"status": "running"}
-    board = {"title": "Why", "budget": {"scene_words_range": [5, 40]},
-             "scenes": [{"title": "Answer", "narration": "A short narration with enough words.", "template": "keyterm"}]}
+    app_module._run_answer_video_job(JOB_ID, dict(PAYLOAD))  # returns instead of waiting
+    job = app_module._jobs[JOB_ID]
+    assert (job["status"], job["stage"]) == ("queued", "review")
+    assert job["script"]["awaiting_review"] is True and job["review_plan"]["storyboard"] == BOARD
+    assert runs == [None] and resumed == []
+    status = client().get(f"/api/jobs/{JOB_ID}").get_json()
+    assert "review_plan" not in status  # the full plan stays server-side
 
-    def approve():
-        with app_module._jobs_lock:
-            app_module._jobs[JOB_ID]["script_review"] = {"approved": True, "edits": {"title": "Edited"}}
-
-    threading.Timer(0.2, approve).start()
-    result = app_module._await_script_review(JOB_ID, {"title": "Why"}, board)
-    assert result["title"] == "Edited"
-    assert app_module._jobs[JOB_ID]["script"]["awaiting_review"] is True
+    response = client().post(f"/api/jobs/{JOB_ID}/script", json={"edits": {"title": "Edited"}})
+    assert response.status_code == 200 and len(resumed) == 1  # approval resumes it at once
+    app_module._run_answer_video_job(JOB_ID, resumed[0])
+    assert runs[1]["storyboard"]["title"] == "Edited"  # no second planning
+    assert runs[1]["answer"]["title"] == "Why"
 
 
-def test_review_wait_continues_unchanged_after_the_deadline(monkeypatch):
-    monkeypatch.setattr(app_module, "REVIEW_WAIT_SECONDS", 0)
+def test_parked_job_resumes_unchanged_at_the_deadline(parking):
+    runs, resumed = parking
     with app_module._jobs_lock:
         app_module._jobs[JOB_ID] = {"status": "running"}
-    board = {"title": "Why", "scenes": []}
-    assert app_module._await_script_review(JOB_ID, {}, board) is board
+    app_module._run_answer_video_job(JOB_ID, dict(PAYLOAD))
+    app_module._resume_parked_job(JOB_ID)  # what the deadline timer calls
+    app_module._resume_parked_job(JOB_ID)  # only once
+    assert len(resumed) == 1
+    app_module._run_answer_video_job(JOB_ID, resumed[0])
+    assert runs[1]["storyboard"] == BOARD
+
+
+def test_parked_job_canceled_while_waiting_is_not_resumed(parking):
+    runs, resumed = parking
+    with app_module._jobs_lock:
+        app_module._jobs[JOB_ID] = {"status": "running"}
+    app_module._run_answer_video_job(JOB_ID, dict(PAYLOAD))
+    app_module._set_local_job_canceled(JOB_ID)
+    app_module._resume_parked_job(JOB_ID)
+    assert resumed == []
 
 
 def test_video_request_accepts_review_flag():
@@ -230,3 +276,43 @@ def test_scene_question_uses_the_scene_context(monkeypatch):
 def test_scene_question_validation(body):
     _write_manifest(_manifest())
     assert client().post(f"/api/videos/{JOB_ID}/ask", json=body).status_code == 400
+
+
+# ---- redo robustness: lease and versioned media --------------------------------
+
+def test_redo_that_loses_its_lease_stops_without_overwriting(monkeypatch):
+    import time as _time
+
+    writes = []
+    monkeypatch.setattr(app_module.supabase_store, "enabled", True)
+    monkeypatch.setattr(app_module, "JOB_HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(app_module.supabase_store, "heartbeat_scene_redo", lambda redo_id, worker: False)
+    monkeypatch.setattr(app_module.supabase_store, "update_scene_redo",
+                        lambda redo_id, changes, worker_id=None: writes.append((changes, worker_id)))
+    monkeypatch.setattr(app_module, "_owned_video_manifest", lambda user_id, video_id: _manifest())
+    published = []
+    monkeypatch.setattr(app_module.supabase_store, "replace_video_scene", lambda *a: published.append(a))
+
+    def slow_redo(manifest, scene_index, *, cancel_check, **kwargs):
+        _time.sleep(0.2)
+        cancel_check()
+        raise AssertionError("the lost lease must stop the redo")
+
+    monkeypatch.setattr(ap, "redo_scene", slow_redo)
+    app_module.run_scene_redo({"id": "aaaaaaaaaaaa", "video_id": JOB_ID, "user_id": "u", "scene_index": 1,
+                               "locked_by": "worker-1"})
+    assert published == []
+    assert all(changes.get("status") != "failed" for changes, _ in writes)  # left to the new owner
+    assert {worker for _, worker in writes} == {"worker-1"}  # every write is conditional on the lease
+
+
+def test_redone_video_links_carry_the_media_version():
+    manifest = _manifest()
+    manifest["media_version"] = 2
+    _write_manifest(manifest)
+    body = client().get(f"/api/videos/{JOB_ID}").get_json()
+    assert body["videoUrl"].endswith("/final.mp4?v=2")
+    signed = app_module._signed_media_url(f"/outputs/{JOB_ID}/final.mp4?v=2")
+    path, query = signed.split("?", 1)
+    with app_module.app.test_request_context(path, query_string=query):
+        assert app_module._valid_media_signature()

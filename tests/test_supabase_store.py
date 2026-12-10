@@ -350,3 +350,112 @@ def test_authorized_job_ids_rejects_missing_token():
     store = SupabaseStore()
     store.enabled = True
     assert store.authorized_job_ids("") == (set(), "Authentication required", 401)
+
+
+class _Recorder:
+    """Minimal fake of the Supabase client: records table writes, RPCs and storage calls."""
+
+    def __init__(self, rows=None):
+        self.calls = []
+        self.rows = rows or {}
+
+    def table(self, name):
+        recorder = self
+
+        class Query:
+            def __init__(self):
+                self.op, self.payload, self.filters = None, None, []
+
+            def select(self, columns):
+                self.op = "select"
+                return self
+
+            def update(self, payload):
+                self.op, self.payload = "update", payload
+                return self
+
+            def eq(self, column, value):
+                self.filters.append((column, value))
+                return self
+
+            def maybe_single(self):
+                return self
+
+            def execute(self):
+                recorder.calls.append((name, self.op, self.payload, tuple(self.filters)))
+                data = recorder.rows.get(name) if self.op == "select" else [{"id": "x"}]
+
+                class Result:
+                    pass
+
+                result = Result()
+                result.data = data
+                return result
+
+        return Query()
+
+    def rpc(self, name, params):
+        recorder = self
+
+        class Call:
+            def execute(self):
+                recorder.calls.append(("rpc", name, params))
+
+                class Result:
+                    data = True
+
+                return Result()
+
+        return Call()
+
+    @property
+    def storage(self):
+        recorder = self
+
+        class Bucket:
+            def upload(self, path, file, file_options):
+                recorder.calls.append(("upload", path))
+
+            def remove(self, paths):
+                recorder.calls.append(("remove", tuple(paths)))
+
+        class Storage:
+            def from_(self, bucket):
+                return Bucket()
+
+        return Storage()
+
+
+def test_redo_publishes_versioned_media_and_removes_the_old_files(tmp_path, monkeypatch):
+    out, work = tmp_path / "out" / "vid", tmp_path / "work" / "vid"
+    (work / "segments" / "scene_001").mkdir(parents=True)
+    out.mkdir(parents=True)
+    (out / "final.mp4").write_bytes(b"v")
+    (out / "manifest.json").write_text("{}")
+    (work / "segments" / "scene_001" / "scene.png").write_bytes(b"p")
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setenv("WORK_DIR", str(tmp_path / "work"))
+    store = SupabaseStore()
+    store.enabled = True
+    store.client = _Recorder({"videos": {"video_storage_path": "u/videos/vid/final.mp4"},
+                              "video_scenes": {"image_storage_path": "u/videos/vid/scenes/001.png"}})
+    store.replace_video_scene("u", "vid", {"media_version": 2, "final_duration_seconds": 9},
+                              {"index": 0, "title": "T", "narration": "N", "duration_seconds": 9})
+    calls = store.client.calls
+    assert ("upload", "u/videos/vid/final-v2.mp4") in calls and ("upload", "u/videos/vid/scenes/001-v2.png") in calls
+    video_update = next(c for c in calls if c[0] == "videos" and c[1] == "update")
+    assert video_update[2]["video_storage_path"] == "u/videos/vid/final-v2.mp4"
+    assert video_update[2]["poster_storage_path"] == "u/videos/vid/scenes/001-v2.png"
+    assert ("remove", ("u/videos/vid/final.mp4", "u/videos/vid/scenes/001.png")) == calls[-1]
+
+
+def test_script_approval_releases_a_parked_job_now():
+    store = SupabaseStore()
+    store.enabled = True
+    store.client = _Recorder()
+    assert store.set_script_review("u", "job", {"approved": True})
+    _, op, payload, filters = store.client.calls[-1]
+    assert op == "update" and payload["script_review"] == {"approved": True} and "available_at" in payload
+    assert ("status", "queued") in filters and ("stage", "review") in filters
+    assert store.park_job_for_review("job", "w", {"s": 1}, {"p": 1}, "2026-12-10T10:00:00Z")
+    assert store.client.calls[-1][1] == "park_video_job_for_review"

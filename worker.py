@@ -136,7 +136,7 @@ def run_once() -> bool:
 def run_redo_once() -> bool:
     """Claim and render one "explain this part simpler" scene redo."""
     try:
-        redo = supabase_store.claim_scene_redo(WORKER_ID)
+        redo = supabase_store.claim_scene_redo(WORKER_ID, STALE_AFTER_SECONDS)
     except Exception as exc:  # noqa: BLE001 - e.g. before the migration; retried next poll
         LOGGER.warning("scene_redo_claim_failed", extra={"error": type(exc).__name__})
         return False

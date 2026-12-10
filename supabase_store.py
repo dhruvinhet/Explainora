@@ -792,24 +792,42 @@ class SupabaseStore:
     # ------------------------------------------------------------------
 
     def set_script_review(self, user_id: Optional[str], job_id: str, review: Dict[str, Any]) -> bool:
-        """Record the owner's approval/edits while the job waits for them."""
+        """Record the owner's approval/edits on a job parked for review and
+        make it claimable now (it was waiting for the review deadline)."""
         if not self.enabled or not user_id:
             return False
-        response = self.client.table("video_jobs").update({"script_review": review}).eq(  # type: ignore[union-attr]
-            "id", job_id
-        ).eq("user_id", user_id).eq("status", "running").eq("stage", "review").execute()
+        response = self.client.table("video_jobs").update({  # type: ignore[union-attr]
+            "script_review": review, "available_at": _now(),
+        }).eq("id", job_id).eq("user_id", user_id).eq("status", "queued").eq("stage", "review").execute()
         return bool(response.data)
 
-    def script_review(self, job_id: str) -> Optional[Dict[str, Any]]:
-        """The owner's review for a job this worker renders (None if none yet)."""
+    def park_job_for_review(
+        self, job_id: str, worker_id: str, script: Dict[str, Any], review_plan: Dict[str, Any], until: str,
+    ) -> bool:
+        """Return a job waiting for its script review to the queue (releasing
+        this worker) until ``until`` or the owner's approval. False when this
+        worker no longer holds the job."""
+        if not self.enabled:
+            return True
+        response = self.client.rpc("park_video_job_for_review", {  # type: ignore[union-attr]
+            "p_job_id": job_id, "p_worker_id": worker_id, "p_script": script,
+            "p_review_plan": review_plan, "p_until": until,
+        }).execute()
+        return bool(response.data)
+
+    def parked_review(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """The plan a parked job resumes from, with the owner's review (if any)."""
         if not self.enabled:
             return None
-        response = self.client.table("video_jobs").select("script_review").eq(  # type: ignore[union-attr]
+        response = self.client.table("video_jobs").select("review_plan,script_review").eq(  # type: ignore[union-attr]
             "id", job_id
         ).maybe_single().execute()
-        row = response.data if response else None
-        review = (row or {}).get("script_review")
-        return review if isinstance(review, dict) else None
+        row = (response.data if response else None) or {}
+        plan = row.get("review_plan")
+        if not isinstance(plan, dict):
+            return None
+        review = row.get("script_review")
+        return {"plan": plan, "review": review if isinstance(review, dict) else None}
 
     # ------------------------------------------------------------------
     # Scene redos ("explain this part simpler")
@@ -826,24 +844,40 @@ class SupabaseStore:
             data = data[0] if data else None
         return data if isinstance(data, dict) else {"allowed": False, "error": "Invalid redo response"}
 
-    def claim_scene_redo(self, worker_id: str) -> Optional[Dict[str, Any]]:
+    def claim_scene_redo(self, worker_id: str, stale_after_seconds: int = 90) -> Optional[Dict[str, Any]]:
         if not self.enabled:
             return None
-        response = self.client.rpc("claim_scene_redo", {"p_worker_id": worker_id}).execute()  # type: ignore[union-attr]
+        response = self.client.rpc("claim_scene_redo", {  # type: ignore[union-attr]
+            "p_worker_id": worker_id, "p_stale_after_seconds": max(60, int(stale_after_seconds)),
+        }).execute()
         data = response.data
         if isinstance(data, list):
             data = data[0] if data else None
         return data if isinstance(data, dict) else None
 
-    def update_scene_redo(self, redo_id: str, changes: Dict[str, Any]) -> None:
+    def heartbeat_scene_redo(self, redo_id: str, worker_id: str) -> bool:
+        """Renew this worker's lease on a running redo; False once it is lost."""
+        if not self.enabled:
+            return True
+        response = self.client.rpc("heartbeat_scene_redo", {  # type: ignore[union-attr]
+            "p_redo_id": redo_id, "p_worker_id": worker_id,
+        }).execute()
+        return bool(response.data)
+
+    def update_scene_redo(self, redo_id: str, changes: Dict[str, Any], worker_id: Optional[str] = None) -> None:
+        """Update a redo; with ``worker_id`` only while that worker holds it."""
         if not self.enabled:
             return
         row = {k: v for k, v in changes.items() if k in {"status", "detail", "error_message"}}
         if row.get("status") in {"completed", "failed"}:
             row.update({"completed_at": _now(), "locked_by": None, "locked_at": None})
         if row:
-            self._safe("update scene redo", lambda: self.client.table("scene_redos").update(row).eq(  # type: ignore[union-attr]
-                "id", redo_id).execute())
+            def write() -> Any:
+                query = self.client.table("scene_redos").update(row).eq("id", redo_id)  # type: ignore[union-attr]
+                if worker_id:
+                    query = query.eq("locked_by", worker_id[:200]).eq("status", "running")
+                return query.execute()
+            self._safe("update scene redo", write)
 
     def scene_redos(self, user_id: Optional[str], video_id: str) -> List[Dict[str, Any]]:
         if not self.enabled or not user_id:
@@ -856,24 +890,55 @@ class SupabaseStore:
     def replace_video_scene(
         self, user_id: Optional[str], video_id: str, manifest: Dict[str, Any], scene: Dict[str, Any],
     ) -> None:
-        """Publish a finished scene redo: new final video, manifest and scene row."""
+        """Publish a finished scene redo: new final video, manifest and scene row.
+
+        The new video and scene picture go to paths named by the manifest's
+        ``media_version``, so no browser or CDN copy of the old files can be
+        served for the new links; the previous version's files are removed
+        once the rows point at the new ones."""
         if not self.enabled or not user_id:
             return
+        version = int(manifest.get("media_version") or 0)
+        prefix = f"{user_id}/videos/{video_id}"
         output_dir = Path(os.environ.get("OUTPUT_DIR", Path(__file__).resolve().parent / "outputs")) / video_id
-        video_path = self._upload_file("video-assets", f"{user_id}/videos/{video_id}/final.mp4", output_dir / "final.mp4", "video/mp4")
-        manifest_path = self._upload_file("video-assets", f"{user_id}/videos/{video_id}/manifest.json", output_dir / "manifest.json", "application/json")
+        work_dir = Path(os.environ.get("WORK_DIR", Path(__file__).resolve().parent / "work")) / video_id
+        scene_index = int(scene["index"])
+        previous = self.client.table("videos").select("video_storage_path,poster_storage_path").eq(  # type: ignore[union-attr]
+            "id", video_id).eq("user_id", user_id).maybe_single().execute()
+        previous_row = (previous.data if previous else None) or {}
+        previous_scene = self._safe("read redone scene", lambda: self.client.table("video_scenes").select(  # type: ignore[union-attr]
+            "image_storage_path").eq("job_id", video_id).eq("scene_index", scene_index).maybe_single().execute())
+        previous_image = ((previous_scene.data if previous_scene else None) or {}).get("image_storage_path")
+
+        video_path = self._upload_file("video-assets", f"{prefix}/final-v{version}.mp4", output_dir / "final.mp4", "video/mp4")
+        manifest_path = self._upload_file("video-assets", f"{prefix}/manifest.json", output_dir / "manifest.json", "application/json")
         if not video_path or not manifest_path:
             raise RuntimeError("Durable upload of the updated video failed")
-        self.upload_scene_images(user_id, video_id, [scene])
-        self.client.table("videos").update({  # type: ignore[union-attr]
+        image = work_dir / "segments" / f"scene_{scene_index + 1:03d}" / "scene.png"
+        image_path = self._upload_file(
+            "video-assets", f"{prefix}/scenes/{scene_index + 1:03d}-v{version}.png", image, "image/png",
+        ) if image.is_file() else None
+        video_row: Dict[str, Any] = {
             "duration_seconds": float(manifest.get("final_duration_seconds") or 0),
             "manifest": manifest,
-        }).eq("id", video_id).eq("user_id", user_id).execute()
-        self._safe("update redone scene", lambda: self.client.table("video_scenes").update({  # type: ignore[union-attr]
+            "video_storage_path": video_path,
+        }
+        if image_path and scene_index == 0:
+            video_row["poster_storage_path"] = image_path
+        self.client.table("videos").update(video_row).eq("id", video_id).eq("user_id", user_id).execute()  # type: ignore[union-attr]
+        scene_row: Dict[str, Any] = {
             "title": str(scene.get("title") or ""),
             "narration": str(scene.get("narration") or ""),
             "duration_seconds": scene.get("duration_seconds"),
-        }).eq("job_id", video_id).eq("scene_index", int(scene["index"])).execute())
+        }
+        if image_path:
+            scene_row["image_storage_path"] = image_path
+        self._safe("update redone scene", lambda: self.client.table("video_scenes").update(scene_row).eq(  # type: ignore[union-attr]
+            "job_id", video_id).eq("scene_index", scene_index).execute())
+        stale = [path for path in (previous_row.get("video_storage_path"), previous_image if image_path else None)
+                 if path and path not in (video_path, image_path)]
+        if stale:
+            self._safe("remove replaced media", lambda: self.client.storage.from_("video-assets").remove(stale))  # type: ignore[union-attr]
 
     # ------------------------------------------------------------------
     # Viewer feedback
