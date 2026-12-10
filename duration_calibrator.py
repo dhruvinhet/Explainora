@@ -146,6 +146,13 @@ def _profile_scale(profile: Optional[Dict[str, Any]] = None) -> Tuple[float, int
     return max(0.65, min(1.45, statistics.median(ratios[-100:]))), len(ratios)
 
 
+def feature_seconds(text: str) -> float:
+    """Speaking time of ``text`` from the narrator's fitted text features
+    alone, without the learned or configured pace scale (which describes the
+    legacy per-sentence narration, not one voiced take per scene)."""
+    return round(_base_feature_seconds(text_features(text)), 4)
+
+
 def estimate_text_seconds(text: str, profile: Optional[Dict[str, Any]] = None) -> float:
     scale, _ = _profile_scale(profile)
     backend = (profile or voice_profile()).get("backend")
