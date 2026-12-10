@@ -1,34 +1,28 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
-import { exampleThumbnails } from '../../../assets/examples'
-import { useCountUp, useMagnetic } from '../../../hooks'
+import { useCountUp, useMagnetic, usePublicStats } from '../../../hooks'
 import { Button, ButtonLink } from '../../../components/Button/Button'
-import { SAMPLE_VIDEO } from '../sampleVideo'
+import { SampleVideoDialog, type SampleVideoDialogHandle } from '../../../components/SampleVideoDialog/SampleVideoDialog'
+import { SAMPLE_VIDEO } from '../../../lib/sampleVideo'
 import styles from './Hero.module.css'
 
 type DemoPhase = 'typing' | 'generating' | 'ready'
-export type DemoKind = 'car' | 'compiler' | 'moon'
 type DemoStyle = CSSProperties & { '--fill'?: number; '--px'?: string; '--py'?: string }
 
-const DEMOS: ReadonlyArray<{ question: string; kind: DemoKind; duration: string }> = [
-  { question: 'How do F1 cars corner so fast?', kind: 'car', duration: '1:32' },
-  { question: 'How does a compiler understand code?', kind: 'compiler', duration: '2:11' },
-  { question: "Why doesn't the Moon fall to Earth?", kind: 'moon', duration: '2:05' },
-]
+// The animated demo replays the real sample: the question typed is the one
+// that produced the video its play button opens.
+const DEMO_QUESTION = `${SAMPLE_VIDEO.prompt}?`
 
 export function LandingHero() {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const [demoIndex, setDemoIndex] = useState(reduced ? DEMOS.length - 1 : 0)
   const [phase, setPhase] = useState<DemoPhase>(reduced ? 'ready' : 'typing')
-  const [typed, setTyped] = useState(reduced ? DEMOS[DEMOS.length - 1].question : '')
+  const [typed, setTyped] = useState(reduced ? DEMO_QUESTION : '')
   const [generation, setGeneration] = useState(reduced ? 100 : 0)
-  const demoVideo = { poster: SAMPLE_VIDEO.poster, title: `${SAMPLE_VIDEO.prompt}?`, url: SAMPLE_VIDEO.url }
   const heroRef = useRef<HTMLElement>(null)
   const demoRef = useRef<HTMLDivElement>(null)
-  const dialogRef = useRef<HTMLDialogElement>(null)
-  const videoRef = useRef<HTMLVideoElement>(null)
+  const sampleRef = useRef<SampleVideoDialogHandle>(null)
   const primaryRef = useMagnetic<HTMLAnchorElement>(.18, 72, 1)
-  const count = useCountUp(2847)
-  const demo = DEMOS[demoIndex]
+  const stats = usePublicStats()
+  const count = useCountUp(stats?.explanations ?? 0)
 
   const restartDemo = () => {
     setTyped('')
@@ -36,24 +30,13 @@ export function LandingHero() {
     setPhase(reduced ? 'ready' : 'typing')
   }
 
-  const openVideoDemo = () => {
-    dialogRef.current?.showModal()
-    // Keep play() in the original click activation. Deferring it to an
-    // animation frame causes stricter mobile browsers to reject playback.
-    videoRef.current?.play().catch(() => undefined)
-  }
-
-  const closeVideoDemo = () => {
-    videoRef.current?.pause()
-    if (videoRef.current) videoRef.current.currentTime = 0
-    dialogRef.current?.close()
-  }
+  const openVideoDemo = () => sampleRef.current?.open()
 
   useEffect(() => {
     if (reduced) return
     if (phase === 'typing') {
-      if (typed.length < demo.question.length) {
-        const timer = window.setTimeout(() => setTyped(demo.question.slice(0, typed.length + 1)), 38)
+      if (typed.length < DEMO_QUESTION.length) {
+        const timer = window.setTimeout(() => setTyped(DEMO_QUESTION.slice(0, typed.length + 1)), 38)
         return () => window.clearTimeout(timer)
       }
       const timer = window.setTimeout(() => { setGeneration(3); setPhase('generating') }, 220)
@@ -67,14 +50,7 @@ export function LandingHero() {
       const timer = window.setTimeout(() => setPhase('ready'), 180)
       return () => window.clearTimeout(timer)
     }
-    const timer = window.setTimeout(() => {
-      setDemoIndex((value) => (value + 1) % DEMOS.length)
-      setTyped('')
-      setGeneration(0)
-      setPhase('typing')
-    }, 1500)
-    return () => window.clearTimeout(timer)
-  }, [demo.question, generation, phase, reduced, typed.length])
+  }, [generation, phase, reduced, typed.length])
 
   const moveGrid = (event: PointerEvent<HTMLElement>) => {
     if (reduced) return
@@ -100,10 +76,14 @@ export function LandingHero() {
             </div>
             <Button className={styles.secondary} onClick={openVideoDemo} variant="ghost">▶ <span>Watch a 30s demo</span></Button>
           </div>
-          <div className={styles.trust}>
-            <span className={styles.heroAvatars} aria-label="Used by thousands of curious learners"><b>AK</b><b>MJ</b><b>RS</b></span>
-            <span className={styles.trustCopy}><strong className="num">{count}</strong> explanations <i /> 9 scenes avg <i /> 4.9/5 clarity</span>
-          </div>
+          {stats && (
+            <div className={styles.trust}>
+              <span className={styles.trustCopy}>
+                <strong className="num">{count}</strong> explanations generated
+                {stats.averageScenes !== null && <><i /> {stats.averageScenes} scenes on average</>}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className={`${styles.demoWrap} ${phase === 'generating' ? styles.thinkingWrap : ''}`} id="hero-demo" ref={demoRef}>
@@ -121,27 +101,21 @@ export function LandingHero() {
                 <small>Building the visual explanation…</small>
               </div>
               <div className={styles.scene} data-active={phase === 'ready'} aria-hidden={phase !== 'ready'}>
-                <img alt="" decoding="async" src={exampleThumbnails[demo.kind]} />
-                <button aria-label="Play sample explanation" className={styles.play} onClick={openVideoDemo} type="button">▶</button>
-                <span className={styles.duration}>{demo.duration}</span>
+                <img alt="" decoding="async" src={SAMPLE_VIDEO.poster} />
+                <button aria-label={`Play the sample video: ${DEMO_QUESTION}`} className={styles.play} onClick={openVideoDemo} type="button">▶</button>
+                <span className={styles.duration}>{SAMPLE_VIDEO.duration}</span>
                 {phase === 'ready' && <svg className={styles.cursor} viewBox="0 0 24 28" aria-hidden="true"><path d="M3 2v20l5.4-5.1 4.2 8.5 4-2-4.1-8.1H20z" /></svg>}
               </div>
             </div>
             <div className={styles.progress} aria-hidden="true">
-              {DEMOS.map((item, index) => <i key={item.question} style={{ '--fill': index < demoIndex ? 1 : index === demoIndex ? (phase === 'ready' ? 1 : phase === 'generating' ? generation / 100 : .08) : 0 } as DemoStyle} />)}
+              <i style={{ '--fill': phase === 'ready' ? 1 : phase === 'generating' ? generation / 100 : .08 } as DemoStyle} />
             </div>
             <button className={styles.restart} onClick={restartDemo} type="button">↻ Restart demo</button>
           </div>
         </div>
       </div>
       <a className={styles.scrollCue} href="#sample"><span>Scroll to explore</span><i aria-hidden="true">↓</i></a>
-      <dialog aria-labelledby="demo-video-title" className={styles.lightbox} onClick={(event) => { if (event.target === event.currentTarget) closeVideoDemo() }} onClose={() => { videoRef.current?.pause(); if (videoRef.current) videoRef.current.currentTime = 0 }} ref={dialogRef}>
-        <div className={styles.lightboxCard}>
-          <div className={styles.lightboxHead}><div><span className="eyebrow">30 second demo</span><strong id="demo-video-title">{demoVideo.title}</strong></div><button aria-label="Close demo" onClick={closeVideoDemo} type="button">×</button></div>
-          <video controls playsInline poster={demoVideo.poster} preload="none" ref={videoRef} src={demoVideo.url}>Your browser does not support video playback.</video>
-          <div className={styles.lightboxFoot}><span><i />Real video generated by Explainora</span><ButtonLink arrow to="/app" viewTransition>Make your own</ButtonLink></div>
-        </div>
-      </dialog>
+      <SampleVideoDialog ref={sampleRef} />
     </section>
   )
 }

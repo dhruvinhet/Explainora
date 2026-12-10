@@ -71,6 +71,18 @@ export function draftFromVideo(request: VideoRequest): VideoDraft {
   }
 }
 
+/** Studio route with a suggested question filled in (example cards). */
+export function examplePromptRoute(prompt: string) {
+  return `/app?prompt=${encodeURIComponent(prompt)}`
+}
+
+/** The draft for a `?prompt=` link: that question with the default settings. */
+export function draftFromPrompt(prompt: string | null): VideoDraft | undefined {
+  const text = prompt?.trim().slice(0, MAX_VIDEO_PROMPT_LENGTH)
+  if (!text) return
+  return { prompt: text, audience: 'beginner', duration: 2, style: 'Clean diagrams' }
+}
+
 export function saveVideoDraft(draft: VideoDraft) {
   const id = crypto.randomUUID()
   sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...draft, id }))

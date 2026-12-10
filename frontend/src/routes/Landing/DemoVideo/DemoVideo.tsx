@@ -1,6 +1,6 @@
 import { ButtonLink } from '../../../components/Button/Button'
 import { useReveal } from '../../../hooks'
-import { SAMPLE_VIDEO } from '../sampleVideo'
+import { SAMPLE_VIDEO } from '../../../lib/sampleVideo'
 import styles from '../Sections.module.css'
 
 export function DemoVideo() {

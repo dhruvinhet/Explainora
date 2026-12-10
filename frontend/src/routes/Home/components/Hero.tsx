@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
-import { exampleThumbnails } from '../../../assets/examples'
-import { useCountUp } from '../../../hooks'
+import { SampleVideoDialog, type SampleVideoDialogHandle } from '../../../components/SampleVideoDialog/SampleVideoDialog'
+import { useCountUp, usePublicStats } from '../../../hooks'
+import { SAMPLE_VIDEO } from '../../../lib/sampleVideo'
 import styles from '../Home.module.css'
 
 type DotGridStyle = CSSProperties & {
@@ -11,7 +12,9 @@ type DotGridStyle = CSSProperties & {
 export function Hero() {
   const [started, setStarted] = useState(false)
   const backgroundRef = useRef<HTMLDivElement>(null)
-  const count = useCountUp(2847)
+  const sampleRef = useRef<SampleVideoDialogHandle>(null)
+  const stats = usePublicStats()
+  const count = useCountUp(stats?.explanations ?? 0)
 
   useEffect(() => {
     setStarted(true)
@@ -63,27 +66,28 @@ export function Hero() {
           <p className={styles['hero-copy']}>
             Turn any question, concept or idea into a clear visual explanation.
           </p>
-          <div className={styles.trust}>
-            <span className={styles.avatars}><i /><i /><i /><i /><i /></span>
-            <b className="num" style={{ color: 'var(--text)', fontWeight: 700 }}>{count}</b>{' '}
-            explanations generated
-            <span className={styles['dot-sep']} /> ⌀ 6 min per video
-            <span className={styles['dot-sep']} /> 9 scenes average
-          </div>
+          {stats && (
+            <div className={styles.trust}>
+              <b className="num" style={{ color: 'var(--text)', fontWeight: 700 }}>{count}</b>{' '}
+              explanations generated
+              {stats.averageScenes !== null && <><span className={styles['dot-sep']} /> {stats.averageScenes} scenes on average</>}
+            </div>
+          )}
         </div>
 
-        <div className={styles.proof}>
-          <div className={styles['proof-media']}>
-            <img alt="" decoding="async" src={exampleThumbnails.compiler} />
-            <div className={styles['proof-bar']} />
-          </div>
-          <div className={styles['proof-foot']}>
+        <button aria-label={`Play the sample video: ${SAMPLE_VIDEO.prompt}?`} className={styles.proof} onClick={() => sampleRef.current?.open()} type="button">
+          <span className={styles['proof-media']}>
+            <img alt="" decoding="async" src={SAMPLE_VIDEO.poster} />
+            <span className={styles['proof-bar']} />
+          </span>
+          <span className={styles['proof-foot']}>
             <span className={styles['play-chip']}>▶</span>
-            How does a compiler understand code?
-            <span className="num">2:11</span>
-          </div>
-        </div>
+            {SAMPLE_VIDEO.prompt}?
+            <span className="num">{SAMPLE_VIDEO.duration}</span>
+          </span>
+        </button>
       </div>
+      <SampleVideoDialog ref={sampleRef} />
     </div>
   )
 }

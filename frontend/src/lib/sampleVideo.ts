@@ -1,6 +1,6 @@
-// The public sample on the landing page: a real, unedited Explainora output
-// from the team's own test run (job 78ad77709526), with the exact input that
-// produced it. The hero lightbox and the sample section share this record so
+// The one public sample: a real, unedited Explainora output from the team's
+// own test run (job 78ad77709526), with the exact input that produced it.
+// Every play control on the public site and in Studio opens this record, so
 // the question shown always matches the video that plays.
 export const SAMPLE_VIDEO = {
   prompt: 'How do noise-cancelling headphones work',

@@ -1,0 +1,15 @@
+.lightbox{width:min(920px,calc(100vw - 32px));max-width:none;padding:0;border:0;border-radius:var(--r-xl);background:transparent;color:var(--text);overflow:visible}
+.lightbox::backdrop{background:rgba(15,18,25,.68);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.lightbox[open]{animation:sample-rise 320ms var(--ease-out) both}
+.card{overflow:hidden;border:1px solid rgba(255,255,255,.14);border-radius:var(--r-xl);background:var(--surface);box-shadow:0 34px 100px rgba(0,0,0,.38)}
+.head,.foot{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:16px 18px}
+.head>div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.head strong{font-size:15px}
+.head button{flex:none;width:36px;height:36px;border-radius:50%;border:1px solid var(--border);background:var(--surface-muted);font-size:22px;line-height:1}
+.lightbox video{display:block;width:100%;max-height:min(62vh,560px);background:#101217;aspect-ratio:16/9}
+.foot{border-top:1px solid var(--border)}
+.foot>span{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-tertiary)}
+.foot>span i{width:7px;height:7px;border-radius:50%;background:var(--success)}
+@keyframes sample-rise{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:none}}
+@media(max-width:720px){.head,.foot{padding:13px}.foot{align-items:stretch;flex-direction:column}.foot a{width:100%}}
+@media(prefers-reduced-motion:reduce){.lightbox[open]{animation:none}}

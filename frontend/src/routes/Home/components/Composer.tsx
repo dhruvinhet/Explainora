@@ -7,7 +7,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { useGhostType, useMagnetic } from '../../../hooks'
 import { useProduction } from '../../../hooks/useProduction'
 import { startGeneration } from '../../../lib/api'
@@ -51,8 +51,7 @@ export function Composer({ studioDraft }: { studioDraft?: VideoDraft }) {
   const navigate = useNavigate()
   const user = useAuthUser()
   const { trackJob } = useProduction()
-  const [searchParams] = useSearchParams()
-  const initialPrompt = studioDraft?.prompt ?? searchParams.get('prompt')?.slice(0, MAX_VIDEO_PROMPT_LENGTH) ?? ''
+  const initialPrompt = studioDraft?.prompt ?? ''
   const hasStudioDraft = Boolean(studioDraft)
   const maxDuration = PLAN_DETAILS[user?.plan ?? 'Free'].minutes
   const initialDuration = studioDraft && studioDraft.duration <= maxDuration ? studioDraft.duration : 2

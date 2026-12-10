@@ -2,13 +2,16 @@ import { type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { exampleThumbnails } from '../../../assets/examples'
 import { useReveal, useSpotlight } from '../../../hooks'
-import type { DemoKind } from '../Hero/Hero'
+import { examplePromptRoute } from '../../../lib/videoDraft'
 import styles from '../Sections.module.css'
 
-const EXAMPLES: ReadonlyArray<{ title: string; category: string; duration: string; kind: DemoKind }> = [
-  { title: 'How do F1 cars corner so fast?', category: 'Engineering', duration: '1:32', kind: 'car' },
-  { title: 'How does a compiler understand code?', category: 'Computer science', duration: '2:11', kind: 'compiler' },
-  { title: "Why doesn't the Moon fall to Earth?", category: 'Science', duration: '2:05', kind: 'moon' },
+// Starting points, not finished videos: each card opens Studio with the
+// question filled in. The only finished sample is the one in the hero and
+// the "Real output" section.
+const EXAMPLES: ReadonlyArray<{ title: string; category: string; thumbnail: keyof typeof exampleThumbnails }> = [
+  { title: 'How do F1 cars corner so fast?', category: 'Engineering', thumbnail: 'car' },
+  { title: 'How does a compiler understand code?', category: 'Computer science', thumbnail: 'compiler' },
+  { title: "Why doesn't the Moon fall to Earth?", category: 'Science', thumbnail: 'moon' },
 ]
 
 export function LandingExamples() {
@@ -17,15 +20,15 @@ export function LandingExamples() {
     <section className={`${styles.section} ${styles.fit}`} id="examples">
       <div className="shell">
         <div className={styles.sectionHead}>
-          <div className="eyebrow">Examples</div>
+          <div className="eyebrow">Try a question</div>
           <h2>See ideas become explanations</h2>
-          <p>Three questions, shaped into clear visual stories.</p>
+          <p>Pick a question to open it in Studio, ready to generate.</p>
         </div>
         <div className={`${styles.exampleGrid} ${styles.reveal} ${reveal.className}`} ref={reveal.ref}>
-          <ExampleCard {...EXAMPLES[0]} big to="/app" />
+          <ExampleCard {...EXAMPLES[0]} big />
           <div className={styles.exampleSide}>
-            <ExampleCard {...EXAMPLES[1]} to="/app" />
-            <ExampleCard {...EXAMPLES[2]} to="/app" />
+            <ExampleCard {...EXAMPLES[1]} />
+            <ExampleCard {...EXAMPLES[2]} />
           </div>
         </div>
       </div>
@@ -33,21 +36,13 @@ export function LandingExamples() {
   )
 }
 
-function ExampleCard({ title, category, duration, kind, big = false, to }: typeof EXAMPLES[number] & { big?: boolean; to: string }) {
+function ExampleCard({ title, category, thumbnail, big = false }: typeof EXAMPLES[number] & { big?: boolean }) {
   const spotlight = useSpotlight<HTMLAnchorElement>()
   const navigate = useNavigate()
-  const transitionName = `video-${kind}`
+  const to = examplePromptRoute(title)
 
-  const playPreview = (event: PointerEvent<HTMLAnchorElement>) => {
-    if (!window.matchMedia('(hover:hover) and (prefers-reduced-motion:no-preference)').matches) return
-    event.currentTarget.querySelector('video')?.play().catch(() => undefined)
-  }
-
-  const stopPreview = (event: PointerEvent<HTMLAnchorElement>) => {
+  const resetTilt = (event: PointerEvent<HTMLAnchorElement>) => {
     event.currentTarget.style.transform = ''
-    const video = event.currentTarget.querySelector('video')
-    video?.pause()
-    if (video) video.currentTime = 0
   }
 
   const tilt = (event: PointerEvent<HTMLAnchorElement>) => {
@@ -66,17 +61,15 @@ function ExampleCard({ title, category, duration, kind, big = false, to }: typeo
   }
 
   return (
-    <Link className={`${styles.exampleCard} ${big ? styles.exampleBig : ''}`} onClick={openWithTransition} onPointerEnter={playPreview} onPointerLeave={stopPreview} onPointerMove={tilt} ref={spotlight} style={{ viewTransitionName: transitionName } as CSSProperties} to={to}>
+    <Link aria-label={`Try this question in Studio: ${title}`} className={`${styles.exampleCard} ${big ? styles.exampleBig : ''}`} onClick={openWithTransition} onPointerLeave={resetTilt} onPointerMove={tilt} ref={spotlight} style={{ viewTransitionName: `example-${thumbnail}` } as CSSProperties} to={to}>
       <span className={styles.exampleMedia}>
-        <img alt="" decoding="async" loading="lazy" src={exampleThumbnails[kind]} />
-        <span className={styles.play}>▶</span>
-        <span className={styles.duration}>{duration}</span>
+        <img alt="" decoding="async" loading="lazy" src={exampleThumbnails[thumbnail]} />
       </span>
       <span className={styles.exampleBody}>
         <span className={styles.category}>{category}</span>
         <strong>{title}</strong>
       </span>
-      <span className={styles.cardButton}>Watch video</span>
+      <span className={styles.cardButton}>Try this</span>
     </Link>
   )
 }

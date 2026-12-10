@@ -1,5 +1,5 @@
 import { useSearchParams } from 'react-router-dom'
-import { readVideoDraft } from '../../lib/videoDraft'
+import { draftFromPrompt, readVideoDraft } from '../../lib/videoDraft'
 import { Composer } from './components/Composer'
 import { ExamplesBento } from './components/ExamplesBento'
 import { Footer } from './components/Footer'
@@ -9,11 +9,13 @@ import { ProcessSteps } from './components/ProcessSteps'
 export function Home() {
   const [searchParams] = useSearchParams()
   const draftId = searchParams.get('draft')
+  const promptParam = searchParams.get('prompt')
+  const studioDraft = readVideoDraft(draftId) ?? draftFromPrompt(promptParam)
 
   return (
     <section aria-label="Home">
       <Hero />
-      <Composer key={draftId ?? 'composer'} studioDraft={readVideoDraft(draftId)} />
+      <Composer key={draftId ?? promptParam ?? 'composer'} studioDraft={studioDraft} />
       <ExamplesBento />
       <ProcessSteps />
       <Footer />
