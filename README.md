@@ -1,27 +1,85 @@
-# Duration-aware Explain → SVG Scenes → Local TTS → MP4
+# Explainora
 
-**v5 (this release)** — adds narration-timed object animations, adaptive per-scene element budgets, burnt-in captions, background music bed, 5 style skins, and document upload (PDF/Word/PPT/MD/TXT), on top of the v4 real-time streaming player and 8-key Groq pool. See `UPGRADE_NOTES.md` for the full v4/v5 changelog.
+Ask a question, get a narrated explainer video. Explainora plans the
+explanation with an LLM director, voices it with a local TTS model, draws and
+animates every scene, and encodes the result to MP4. See `UPGRADE_NOTES.md`
+for the release history.
+
+## Architecture
+
+```text
+React app (frontend/) --> Flask API (app.py) --> Supabase Postgres: video_jobs queue,
+        |                        |                profiles/quota, videos, scenes
+        |                        |
+  Supabase Auth           worker.py (1..n) --claims jobs--> render pipeline
+  (browser sign-in)              |
+                                 v
+                    Supabase private Storage (video-assets, source-documents)
+```
+
+- **Frontend** (`frontend/`, React + Vite): Studio composer, live production
+  view, My Videos (server-side search, filter, sort and paging), the video page
+  (measured chapters, captions, speed), account and plans. The build writes
+  `dist/build-config.json`, which production readiness uses to refuse a bundle
+  built without browser sign-in.
+- **Web API** (`app.py`, Flask + gunicorn): authenticates the Supabase session,
+  validates requests (JSON errors `{error, code, field?}` on every `/api` route),
+  reserves quota transactionally and returns a queued job. In production
+  (`JOB_EXECUTION_MODE=queue`) it never renders.
+- **Durable queue**: jobs live in the Supabase `video_jobs` table. Workers
+  (`worker.py`) claim them with `FOR UPDATE SKIP LOCKED`, hold a lease with
+  heartbeats, and every status write and the final publication is conditional
+  on still owning that lease. Jobs whose owner stops heartbeating are requeued
+  (or failed once `max_attempts` is used). A failed or canceled job can be
+  re-run from its stored request with `POST /api/jobs/<id>/retry`.
+- **Storage**: final videos, posters, manifests and evaluations are uploaded to
+  private Supabase Storage and served through short-lived signed URLs; the
+  local `work/` and `outputs/` directories are scratch space.
+- **Quality check**: every finished render is evaluated (`quality_report.py`).
+  Visual warnings (fallback visuals, clipped or overlapping labels, small text,
+  weak composition, missing visual evidence) are stored in the manifest and
+  shown on the video page and when a render finishes; they do not block
+  publication.
+- **Accounts**: Supabase Auth. Password-recovery emails are sent by the server
+  (through Supabase Auth) only after its per-email rate limit allows it.
+  Account deletion is resumable: if a step fails, the maintenance sweep in the
+  worker finishes it.
+- **Local mode**: without `SUPABASE_URL`/`SUPABASE_SECRET_KEY` the app runs
+  entirely on one machine (`JOB_EXECUTION_MODE=inline`, in-process job store,
+  local outputs, demo sign-in in the browser). This is for development only;
+  production refuses to start without Supabase and queue mode.
 
 ## Pipeline
 
-1. User sends a topic/question + desired duration.
-2. Director LLM creates a strict `must_cover` / `out_of_scope` scope lock.
-3. Director writes the complete scene-by-scene narration and visual prompts.
-4. Local TTS generates narration and the app measures the real audio duration.
-5. If it is too short/long, the LLM revises depth **inside the same topic**. It does not cut the ending or drift into adjacent topics.
-6. A small final FFmpeg `atempo` correction lands near the exact requested duration without cutting audio.
-7. Once narration is approved, SVG scenes are generated in parallel using the existing visual engine.
-8. SVG → PNG → scene MP4, then FFmpeg concatenates all scenes into `final.mp4`.
+1. The director LLM locks the scope (`must_cover` / `out_of_scope`) for the
+   requested duration, then writes scene-by-scene narration and visual beats.
+2. Local TTS (Kokoro-82M) voices each scene; the real audio duration is
+   measured and the narration is refit (`TTS_FIT_MAX_PASSES`) without drifting
+   off topic or cutting the ending.
+3. The visual planner turns each scene into a scene program; scenes are drawn
+   as SVG (optionally with real media or AI-drawn illustrations) and animated
+   in time with the narration.
+4. FFmpeg encodes each scene; in streaming mode finished segments are playable
+   while later scenes render, and they are concatenated into `final.mp4`.
+5. The manifest records each scene's measured duration, which the video page
+   uses for chapters and captions.
 
-## Files
+## Main files
 
-- `app.py` — Flask API, background job runner, orchestration, progress polling.
-- `llm_provider.py` — shared NVIDIA, Groq, and OpenRouter configuration/client factory.
-- `director.py` — duration-aware scope/script planner + duration revision.
-- `visual_engine.py` — your existing generic visual planner/normalizer/SVG renderer, extracted from `test.py`.
-- `tts_engine.py` — fully local narration: Kokoro-82M (ONNX) with sentence-level prosody; eSpeak for development only.
-- `video_engine.py` — SVG rasterization and FFmpeg scene/final MP4 rendering.
-- `templates/index.html` — UI for prompt, duration, audience, progress, and final MP4.
+- `app.py`: Flask API, request validation, job orchestration and publication.
+- `worker.py`: durable queue worker (claim, lease, heartbeat, recovery,
+  maintenance sweep).
+- `supabase_store.py`: Supabase Postgres/Storage/Auth access.
+- `director.py`, `llm_provider.py`, `api_key_pool.py`: script planning and LLM
+  provider routing.
+- `tts_engine.py`, `duration_calibrator.py`: narration and duration fitting.
+- `visual_engine.py`, `scene_program.py`, `animated_scene.py`, `video_engine.py`:
+  visuals, animation and encoding.
+- `quality_report.py`: visual quality evaluation.
+- `runtime_health.py`: `/healthz` and `/readyz` checks.
+- `frontend/`: the React app; `frontend/e2e/`: Playwright browser tests.
+- `supabase/migrations/`: the database schema (forward-only migrations).
+- `deploy/oracle/`: the production deployment. See `DEPLOYMENT.md`.
 
 ## Requirements
 
@@ -60,9 +118,8 @@ eSpeak is useful for engineering/testing; Kokoro sounds far more natural for the
 ## Setup
 
 ```bash
-cd simi_mvp
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\\Scripts\\activate
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env
 ```
@@ -148,79 +205,69 @@ Fast quality mode first checks `<PROVIDER>_FAST_PLANNER_MODEL` (for example,
 `CEREBRAS_FAST_PLANNER_MODEL`), then the legacy `FAST_PLANNER_MODEL`, and finally
 the provider's normal planner model. Restart the server after changing `.env`.
 
-Then run:
+Run the API (inline mode, port 5000) and the frontend dev server, which
+proxies `/api` to it:
 
 ```bash
 python app.py
+cd frontend && npm ci && npm run dev
 ```
 
-Open:
-
-```text
-http://127.0.0.1:5000
-```
-
-## v4 Changelog
-
-- **Real-time streaming player**: `stream.mp4` grows atomically per finished scene; the browser plays a real HTML5 `<video>` with all standard controls. Smooth-transition rule only reloads the source near the end of the buffered content (or before first playback), so appending new scenes never causes a black flash mid-playback.
-- **Object-level semantic animations**: the visual planner now MUST emit a compact `animations` array (typed DSL `{t, e, a, d}`) in the same single API call — no extra tokens per scene. The `animated_scene.py` engine renders per-frame SVG patches (fade, wipe, pop, scale, draw/ink) synchronized with the narration, then re-encodes only the animated frames.
-- **Multi-key API pool (8 keys)**: `api_key_pool.py` load-balances Groq calls by least-loaded key with per-minute TPM tracking, minute-quarantine on 429, day-quarantine on tokens-per-day exhaustion, and automatic failover with fresh checkout on retry — more scenes than keys is handled by reusing freed keys.
-- **Per-run detailed logging**: every LLM call (director, planner/visual, streaming) and TTS call is recorded to `logs/runs/<job_id>.jsonl` with stage, model, key prefix, input/output tokens, latency, retries, and status. `GET /api/logs/<job_id>` returns totals, per-model and per-key breakdowns, and an estimated USD cost; `GET /api/logs/<job_id>/calls` returns raw call records.
-- **Downloadable model-boundary diagnostics**: every new LLM record also stores
-  the complete messages/parameters sent to the provider and the returned model
-  content (never API keys or authorization headers). The UI exposes
-  `GET /api/logs/<job_id>/download` as one portable JSON bundle, including
-  failed jobs, so planner output can be compared with normalized scene plans.
-- **Speed**: WPS duration calibrator, streaming LLM calls, veryfast/ultrafast encoding at 15fps, overlapped per-scene pipeline, WPS-based scene scheduling, and optional gentle tempo correction.
-
-### Kokoro voice model (not included in the zip)
-
-Download once (about 350 MB, SHA-256 verified) and point `KOKORO_DIR` at it:
-
-```bash
-bash scripts/download_kokoro.sh models/kokoro
-```
+Open `http://127.0.0.1:5173`. To use real accounts locally, set `SUPABASE_URL`
+and `SUPABASE_SECRET_KEY` for the server and `VITE_SUPABASE_URL` /
+`VITE_SUPABASE_PUBLISHABLE_KEY` for the frontend (see `supabase/README.md`).
+To try queue mode, set `JOB_EXECUTION_MODE=queue` and run `python worker.py`
+in a second terminal.
 
 ## API
 
-Create a video:
+All `/api` errors are JSON: `{"error": "...", "code": "...", "field": "..."}`.
+Authenticated routes need `Authorization: Bearer <Supabase access token>` when
+Supabase is configured.
+
+| Route | Purpose |
+|---|---|
+| `POST /api/videos` | Start a video (JSON or multipart with `document`). Returns `202 {job_id, status_url}`. |
+| `GET /api/jobs/<id>` | Job status, scenes and progress; `output_url` once completed, plus `visual_warnings`. |
+| `POST /api/jobs/<id>/retry` | Re-run a failed or canceled job from its stored request. |
+| `DELETE /api/jobs/<id>` | Cancel a job. |
+| `GET /api/videos` | My Videos page: `limit`, `offset`, `sort` (newest, oldest, title, duration), `audience`, `q`. Returns `{videos, total, next_offset}`. |
+| `GET /api/videos/<id>` | Video detail: signed URLs, scenes with `startSec`/`durationSec`, `captionsBurnedIn`, `visualWarnings`, original `request`. |
+| `GET /api/public/stats` | Real totals for the public site (cached 10 minutes). |
+| `POST /api/account/password-reset-request` | Rate-limited recovery email (always `202`). |
+| `GET /healthz`, `GET /readyz` | Liveness and dependency readiness. |
+
+Example:
 
 ```bash
-curl -X POST http://127.0.0.1:5000/api/videos \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "prompt": "Explain binary search to a beginner with an example",
-    "duration_seconds": 120,
-    "audience": "beginner",
-    "sketch": false
-  }'
+curl -X POST http://127.0.0.1:5000/api/videos \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "Explain binary search to a beginner with an example", "duration_seconds": 120, "audience": "beginner"}'
+curl http://127.0.0.1:5000/api/jobs/<job_id>
 ```
 
-Response:
-
-```json
-{
-  "job_id": "abc123...",
-  "status_url": "/api/jobs/abc123..."
-}
-```
-
-Poll:
+## Tests
 
 ```bash
-curl http://127.0.0.1:5000/api/jobs/abc123...
+python -m pytest -q                      # backend
+python scripts/check_migrations.py
+python scripts/scan_tracked_secrets.py
+pip-audit -r requirements.lock --no-deps --disable-pip
+cd frontend
+npm run lint && npm run build && npm audit --audit-level=high
+npx playwright install chrome            # once
+npm run test:e2e                         # browser workflows against the build
 ```
 
-When complete it returns `output_url` and `manifest_url`.
+CI runs all of these, plus migration tests on a local Supabase stack and a
+container smoke test.
 
-## Important MVP notes
+## Notes
 
-- The Flask job store is in memory. Run a single process/worker for this MVP. For production, move jobs to Redis + Celery/RQ or a database-backed queue.
-- Scenes are currently static SVG visuals held for the duration of narration. The next layer can animate SVG elements using a scene animation plan rather than replacing this architecture.
-- Iconify is still network-backed because that is how the existing visual engine fetches icons. Cache is retained locally after fetch.
-- `DIRECTOR_MODEL` can be stronger than `PLANNER_MODEL`. A stronger director is usually worthwhile because script completeness and scope control affect the whole video.
-- DeepSeek V4 models run with reasoning disabled (`reasoning_effort=none` and `thinking=false`) for both directing and visual planning.
-- Video output is 16:9. The existing 1024×768 SVG is scaled and white-padded to 1280×720, so the working SVG renderer itself does not need to be destabilized yet.
+- `DIRECTOR_MODEL` can be stronger than `PLANNER_MODEL`; script completeness
+  and scope control affect the whole video.
+- Video output is 16:9 (1280×720).
+- Iconify icons are fetched over the network and cached locally.
 
 ## Duration behavior
 
@@ -232,11 +279,11 @@ Example: `Explain binary search`.
 
 The enforcement lives in `director.py` and `_fit_narration_duration()` in `app.py`.
 
-Long-form requests also enforce a maximum static-scene hold (30 seconds by
+Long-form requests also enforce a maximum static-scene hold (20 seconds by
 default). If a director returns too few scenes, its existing paired narration
 and visual beats are repartitioned locally before rendering. A five-minute
-request therefore has at least ten watchable scenes without topic-specific
-templates or another visual-planning call. Configure `MAX_SCENE_HOLD_SECONDS`
-to change that policy.
+request therefore has at least fifteen watchable scenes without topic-specific
+templates or another visual-planning call. Configure `MAX_STATIC_SCENE_SECONDS`
+(or the older `MAX_SCENE_HOLD_SECONDS`) to change that policy.
 
 Narration within `DURATION_TOLERANCE_SECONDS` of the requested duration is accepted without another script revision or final tempo correction. The default is 20 seconds, so a 2-minute request accepts a final duration from 1:40 through 2:20.

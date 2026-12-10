@@ -67,7 +67,10 @@ sessions and confirmation-required signups.
 
 Configure a custom SMTP provider before public rollout. Supabase's default mail
 sender is best-effort and is too tightly rate-limited for production password
-recovery. Keep leaked-password protection enabled. Password changes and account
+recovery. Recovery emails are requested by the backend (`POST
+/api/account/password-reset-request`), never directly by the browser, so the
+backend's per-email limit decides whether one is sent; the redirect origin
+must be listed in `ALLOWED_ORIGINS`. Keep leaked-password protection enabled. Password changes and account
 deletion also verify the current password in the backend before proceeding.
 
 The `account_security_audit` table stores keyed pseudonymous subject hashes,

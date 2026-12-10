@@ -63,6 +63,11 @@ Invoke-RestMethod http://127.0.0.1:5000/readyz
 `/healthz` is a liveness probe and deliberately does not call dependencies.
 `/readyz` verifies the frontend build, writable scratch directories, FFmpeg,
 FFprobe, TTS, SVG rendering, Postgres access, and the private video bucket.
+In production it also reads `frontend/dist/build-config.json` (written by the
+Vite build) and fails when the bundle was built without
+`VITE_SUPABASE_URL`/`VITE_SUPABASE_PUBLISHABLE_KEY` (the browser would fall
+back to demo sign-in) or for a different Supabase project than the server's
+`SUPABASE_URL`.
 
 To stop the stack:
 
@@ -106,7 +111,12 @@ edit the remote production schema directly in Table Editor or SQL Editor.
 
 For account recovery, Authentication -> URL Configuration must allow
 `https://explainora.dev/auth/recovery` (and the localhost equivalent during
-development). Configure a custom SMTP sender before public rollout; the
+development). The recovery email is sent by the web service through
+Supabase Auth only after its own per-email limiter
+(`PASSWORD_RESET_RATE_LIMIT` per `PASSWORD_RESET_RATE_WINDOW_SECONDS`) allows
+it; the link returns to the requesting origin when it is listed in
+`ALLOWED_ORIGINS`, otherwise to the first listed origin. Configure a custom
+SMTP sender before public rollout; the
 Supabase default sender is not a production delivery service. Migration
 `20260902000000_account_lifecycle.sql` adds the service-role-only pseudonymous
 security audit. Purge audit entries older than 365 days on a scheduled basis.
@@ -133,15 +143,21 @@ Add these non-secret environment variables:
 | `SUPABASE_PROJECT_REF` | Project id from the Supabase dashboard URL |
 | `VITE_SUPABASE_URL` | Public project API URL embedded in the frontend |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | Public browser key embedded in the frontend |
-| `VITE_PUBLIC_DEMO_URL` | Optional public 30-second demo clip |
-| `VITE_PUBLIC_DEMO_POSTER_URL` | Optional public demo poster |
 | `OCI_HOST` | Reserved Oracle VM public IP or admin hostname |
 | `OCI_USER` | Oracle Ubuntu SSH user, normally `ubuntu` |
 | `APP_DOMAIN` | Public hostname without a URL scheme |
 
+The public sample video ships with the frontend (`frontend/public/demo/`), so
+no demo variables are needed.
+
 The `Release` workflow is manual and approval-gated. It publishes AMD64 and
-ARM64 images, enables maintenance, performs a database dry run, applies pending
-migrations, and deploys the immutable commit-SHA image to Oracle. It never
+ARM64 images, runs the migration dry run *before* enabling maintenance (a bad
+migration never takes the site down), then enables maintenance, applies
+pending migrations, and deploys the immutable commit-SHA image to Oracle. If
+the migration push or the deploy fails after maintenance was enabled, a
+`recover` job switches maintenance off; `deploy.sh` itself restores the
+previous release and turns maintenance off on any failure, including a failed
+final readiness check or an interrupted SSH session. It never
 places runtime secrets inside the image. See
 [`deploy/oracle/README.md`](deploy/oracle/README.md) for initial VM and
 Cloudflare setup.
@@ -251,10 +267,12 @@ Never test a restore by overwriting the live production project.
 
 ## 7. Release and rollback
 
-1. Merge only after the `CI` workflow passes.
+1. Merge only after the `CI` workflow passes (backend, frontend, browser
+   end-to-end tests, migrations, container smoke test).
 2. Approve and run `Release` for the protected production environment.
-3. The workflow enables maintenance, applies migrations, and deploys the exact
-   GHCR SHA to Oracle.
+3. The workflow dry-runs migrations, enables maintenance, applies migrations,
+   and deploys the exact GHCR SHA to Oracle. On failure the previous release
+   is restored and maintenance is switched off automatically.
 4. Verify `/readyz`, sign-in, password recovery delivery/callback, password
    change plus forced sign-in, quota reservation, one render, playback, and
    logout. Test account deletion only with a dedicated disposable user and

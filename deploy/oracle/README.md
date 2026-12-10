@@ -130,14 +130,17 @@ Variables:
 | `OCI_HOST` | Reserved OCI public IP or administration hostname |
 | `OCI_USER` | Usually `ubuntu` |
 | `APP_DOMAIN` | Public application hostname, without `https://` |
-| `VITE_PUBLIC_DEMO_URL` | Optional demo URL |
-| `VITE_PUBLIC_DEMO_POSTER_URL` | Optional poster URL |
-| `VITE_PUBLIC_DEMO_TITLE` | Accessible title for the public demo |
+
+The public sample video is bundled with the frontend, so no demo variables
+are needed. `VITE_SUPABASE_URL` must be the same project as the server's
+`SUPABASE_URL`, otherwise `/readyz` fails.
 
 Protect the environment with a required reviewer. The release workflow builds
-both AMD64 and ARM64 images, turns on maintenance for an existing deployment,
-applies forward migrations to the one Supabase project, and deploys the exact
-commit-SHA image. It only disables maintenance after `/readyz` succeeds.
+both AMD64 and ARM64 images, dry-runs the migrations before touching the site,
+turns on maintenance for an existing deployment, applies forward migrations to
+the one Supabase project, and deploys the exact commit-SHA image. Maintenance
+is disabled after `/readyz` succeeds; if the migration push or the deploy
+fails, the previous release is restored and maintenance is switched off.
 
 ## 5. Operate maintenance mode
 
@@ -151,8 +154,10 @@ cd /opt/pencilvid
 
 While enabled, `/healthz` remains HTTP 200, `/readyz` becomes HTTP 503, API
 traffic receives a JSON 503 response, and browser traffic sees the maintenance
-page. If a release fails readiness, the deployment stays in maintenance mode
-for investigation.
+page. If a release fails readiness, `deploy.sh` restores the previous image
+and deployment metadata and switches maintenance off, so users get the last
+working release while the failure is investigated (on the very first release
+there is nothing to restore; maintenance is still switched off).
 
 ## 6. First release checklist
 
