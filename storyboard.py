@@ -54,6 +54,9 @@ Rules:
 - The diagram must show what the narration explains, using the template whose structure matches the idea
   (sequence -> process or timeline, components -> parts, two things -> comparison, loop -> cycle,
   quantities -> chart or stat, a definition or formula -> keyterm). Never use a diagram as decoration.
+- Vary the diagrams: no template may be used for more than 40% of the scenes. Most ideas fit more than one
+  structure (a mechanism can be a process, a cycle or parts; a contrast is a comparison; numbers are a chart
+  or stat; history is a timeline), so pick the one that shows each idea best and keep the video varied.
 - Write each scene's narration first and mark every phrase that will be a diagram label with double square
   brackets, then copy the marked phrases into the diagram exactly as written. Example narration:
   "First the [[microphone listens]] to the engine hum. Then the [[chip flips the wave]]." gives step labels
@@ -217,6 +220,9 @@ def check_storyboard(raw: Any, answer: Dict[str, Any], budget: Dict[str, Any]) -
     if new_numbers:
         global_problems.append("narration states numbers the answer does not: " + ", ".join(new_numbers)
                                + "; use only the answer's numbers")
+    overused = template_overuse(scenes)
+    if overused:
+        global_problems.append(overused)
     covered = {c for s in scenes for c in s["covers"]}
     missing = [tag for tag in required_covers(answer) if tag not in covered]
     if missing:
@@ -230,6 +236,26 @@ def check_storyboard(raw: Any, answer: Dict[str, Any], budget: Dict[str, Any]) -
     title = re.sub(r"\s+", " ", str(raw.get("title") or answer.get("title") or "")).strip()[:90]
     return {"title": title, "scenes": scenes, "scene_problems": scene_problems, "global_problems": global_problems,
             "terms_not_shown": terms_not_shown, "terms_not_said": terms_not_said}
+
+
+MAX_TEMPLATE_SHARE = 0.4
+
+
+def template_overuse(scenes: List[Dict[str, Any]]) -> str:
+    """A problem when one template fills more than ~40% of the scenes."""
+    count = len(scenes)
+    if count < 4:
+        return ""
+    limit = max(2, int(math.floor(MAX_TEMPLATE_SHARE * count)))
+    used: Dict[str, int] = {}
+    for scene in scenes:
+        used[scene.get("template") or ""] = used.get(scene.get("template") or "", 0) + 1
+    over = [(t, n) for t, n in used.items() if t and n > limit]
+    if not over:
+        return ""
+    return "; ".join(f"template {t} is used in {n} of {count} scenes (at most {limit})" for t, n in over) + \
+        ": draw some of those ideas with another template whose structure fits them (cycle, parts, comparison, " \
+        "timeline, chart, stat, process, keyterm)"
 
 
 def _problem_count(result: Dict[str, Any]) -> int:
@@ -255,29 +281,74 @@ def keyterm_fallback(scene: Dict[str, Any]) -> Dict[str, Any]:
     return {"term": term, "definition": _first_sentence(scene["narration"], 180) or term, "formula": "", "symbols": []}
 
 
+def _salvage(template: str, visual: Any) -> Any:
+    """Drawable data recovered without losing meaning: over-long details are
+    shortened and formula symbols without a formula are dropped."""
+    if not isinstance(visual, dict):
+        return visual
+    data = copy.deepcopy(visual)
+
+    def shorten(item: Any) -> None:
+        if isinstance(item, dict) and isinstance(item.get("detail"), str) and len(item["detail"]) > dt.DETAIL_MAX:
+            item["detail"] = item["detail"][: dt.DETAIL_MAX - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+    for key in ("steps", "stages", "parts", "events", "stats", "bars"):
+        for item in data.get(key) or []:
+            shorten(item)
+    for side in ("left", "right"):
+        for item in (data.get(side) or {}).get("points") or [] if isinstance(data.get(side), dict) else []:
+            shorten(item)
+    if isinstance(data.get("verdict"), str) and len(data["verdict"]) > dt.DETAIL_MAX:
+        data["verdict"] = data["verdict"][: dt.DETAIL_MAX - 1].rsplit(" ", 1)[0] + "…"
+    if template == "keyterm" and data.get("symbols") and not str(data.get("formula") or "").strip():
+        data["symbols"] = []
+    return data
+
+
+def _drop_unsaid(template: str, visual: Dict[str, Any], unsaid: set) -> Optional[Dict[str, Any]]:
+    """The diagram without its unsaid items, when what is left still shows the
+    idea (lists keep at least two items, each comparison side one point, a
+    formula keeps the symbols that are said). ``None`` when nothing can go."""
+    key = _LIST_KEYS.get(template)
+    if key:
+        kept = [item for item in visual[key] if item["label"] not in unsaid]
+        low = max(dt.LIMITS[template][0], 2 if template != "stat" else 1)
+        return dict(visual, **{key: kept}) if len(kept) >= low and len(kept) < len(visual[key]) else None
+    if template == "comparison":
+        sides = {side: [p for p in visual[side]["points"] if p["label"] not in unsaid] for side in ("left", "right")}
+        if all(sides.values()) and any(len(sides[s]) < len(visual[s]["points"]) for s in sides):
+            return dict(visual, **{s: dict(visual[s], points=sides[s]) for s in sides})
+        return None
+    if template == "keyterm":
+        symbols = [x for x in visual.get("symbols") or [] if x["label"] not in unsaid]
+        return dict(visual, symbols=symbols) if len(symbols) < len(visual.get("symbols") or []) else None
+    return None
+
+
 def repair_scene(scene: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
     """Best drawable version of a scene and the kind of repair made (if any)."""
     scene = copy.deepcopy(scene)
+    salvaged = False
     try:
         scene["visual"] = dt.validate_visual(scene["template"], scene["visual"])
     except dt.VisualError:
-        scene["template"], scene["visual"] = "keyterm", keyterm_fallback(scene)
-        return scene, "fallback"
+        try:
+            scene["visual"] = dt.validate_visual(scene["template"], _salvage(scene["template"], scene["visual"]))
+            salvaged = True
+        except dt.VisualError:
+            scene["template"], scene["visual"] = "keyterm", keyterm_fallback(scene)
+            return scene, "fallback"
     unsaid = set(unsaid_labels(scene))
     if not unsaid:
-        return scene, None
-    key = _LIST_KEYS.get(scene["template"])
-    if key:
-        kept = [item for item in scene["visual"][key] if item["label"] not in unsaid]
-        low = dt.LIMITS[scene["template"]][0]
-        if len(kept) >= max(low, 2 if scene["template"] != "stat" else 1):
-            candidate = dict(scene["visual"], **{key: kept})
-            try:
-                scene["visual"] = dt.validate_visual(scene["template"], candidate)
-                if not unsaid_labels(scene):
-                    return scene, "trimmed"
-            except dt.VisualError:
-                pass
+        return scene, "trimmed" if salvaged else None
+    candidate = _drop_unsaid(scene["template"], scene["visual"], unsaid)
+    if candidate is not None:
+        try:
+            trimmed = dict(scene, visual=dt.validate_visual(scene["template"], candidate))
+            if not unsaid_labels(trimmed):
+                return trimmed, "trimmed"
+        except dt.VisualError:
+            pass
     return scene, "unsynced"
 
 

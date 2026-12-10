@@ -284,6 +284,7 @@ def move_timings(source_wav: str | Path, destination_wav: str | Path) -> None:
 
 
 CUE_MAX_TOKENS = 4
+_JOINERS = re.compile(r"[\s\-‐‑‒–—―/]+")
 _CUE_STOPWORDS = frozenset(
     "a an the of to in on at by for and or with from into its it is are was be as that this your our their".split()
 )
@@ -299,15 +300,24 @@ def find_phrase(words: Sequence[Dict[str, Any]], phrase: str, after_index: int =
     One content word in three may be missing, so "New balance becomes base"
     matches "the new balance is the base" but never an unrelated sentence.
     """
-    tokens = [_norm(t) for t in phrase.split() if _norm(t)]
+    tokens = [_norm(t) for t in _JOINERS.split(phrase) if _norm(t)]
     content = ([t for t in tokens if t not in _CUE_STOPWORDS] or tokens)[:CUE_MAX_TOKENS]
     if not content:
         return None
     stems = [_stem(t) for t in content]
-    spoken = [_stem(_norm(w.get("word", ""))) for w in words]
+    # A written word can hold several spoken words ("antigen—dead", "raw‑material",
+    # "and/or"): match on those parts and report the written word they belong to.
+    spoken: List[str] = []
+    owner: List[int] = []
+    for index, word in enumerate(words):
+        for part in _JOINERS.split(str(word.get("word", ""))):
+            if _norm(part):
+                spoken.append(_stem(_norm(part)))
+                owner.append(index)
+    first_part = next((i for i, o in enumerate(owner) if o >= max(0, after_index)), len(owner))
     allowed_missing = len(content) // 3
     best: Optional[Tuple[int, int]] = None
-    for start in range(max(0, after_index), len(spoken)):
+    for start in range(first_part, len(spoken)):
         for first in range(0, allowed_missing + 1):
             if first >= len(stems) or spoken[start] != stems[first]:
                 continue
@@ -326,10 +336,10 @@ def find_phrase(words: Sequence[Dict[str, Any]], phrase: str, after_index: int =
             if missing <= allowed_missing and (best is None or missing < best[1]):
                 best = (start, missing)
                 if missing == 0:
-                    return start
+                    return owner[start]
         if best is not None and best[0] < start - 2 * len(stems):
             break
-    return best[0] if best else None
+    return owner[best[0]] if best else None
 
 
 def _stem(token: str) -> str:

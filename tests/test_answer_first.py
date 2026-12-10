@@ -436,3 +436,33 @@ def test_a_scene_over_its_allowance_is_rewritten_and_revoiced(tmp_path, monkeypa
     assert ap._fit_to_allowance(within, fitted, wav, job_id="j", audience="") is fitted
     edited = dict(scene, edited=True, allow_seconds=1.0)
     assert ap._fit_to_allowance(edited, fitted, wav, job_id="j", audience="") is fitted
+
+
+def test_repair_salvages_drawable_data_before_any_fallback():
+    s = {"title": "HTTPS", "narration": "HTTPS means the URL and the cookies are encrypted.", "template": "keyterm",
+         "visual": {"term": "HTTPS", "definition": "HTTP inside TLS.", "symbols": [{"symbol": "URL", "label": "the URL"}]}}
+    repaired, kind = sb.repair_scene(s)
+    assert repaired["template"] == "keyterm" and repaired["visual"]["symbols"] == [] and kind == "trimmed"
+    long_detail = {"title": "Steps", "narration": "first evaporation then condensation", "template": "process",
+                   "visual": {"steps": [{"label": "evaporation", "detail": "word " * 40}, {"label": "condensation"}]}}
+    repaired, kind = sb.repair_scene(long_detail)
+    assert kind == "trimmed" and repaired["visual"]["steps"][0]["detail"].endswith("…")
+
+
+def test_unsaid_comparison_points_and_symbols_are_trimmed():
+    s = {"title": "Drill", "template": "comparison",
+         "narration": "A drill uses a simulated alarm while a real fire brings an actual alarm and real flames.",
+         "visual": {"left": {"title": "Drill", "points": [{"label": "simulated alarm"}, {"label": "firefighters train"}]},
+                    "right": {"title": "Fire", "points": [{"label": "actual alarm"}]}}}
+    repaired, kind = sb.repair_scene(s)
+    assert kind == "trimmed" and [p["label"] for p in repaired["visual"]["left"]["points"]] == ["simulated alarm"]
+    words = [{"word": w} for w in "the immune cells—learn fast; the antigen—dead or weakened".split()]
+    from word_timing import find_phrase
+    assert find_phrase(words, "immune cells") == 1 and find_phrase(words, "antigen") == 5
+
+
+def test_one_template_may_not_fill_most_of_the_video():
+    assert sb.template_overuse([{"template": "process"}] * 3) == ""
+    scenes = [{"template": "process"}] * 5 + [{"template": "chart"}, {"template": "comparison"}, {"template": "parts"}]
+    assert "template process is used in 5 of 8 scenes (at most 3)" in sb.template_overuse(scenes)
+    assert sb.template_overuse([{"template": "process"}] * 3 + [{"template": "chart"}] * 3 + [{"template": "stat"}] * 2) == ""

@@ -347,7 +347,7 @@ def finish_storyboard(storyboard: Dict[str, Any]) -> Dict[str, Any]:
     Diagrams were validated and repaired when the storyboard was built and
     edits only change text, so this normally changes nothing; a diagram that
     still cannot be drawn becomes a key-idea card and is reported."""
-    from storyboard import keyterm_fallback
+    from storyboard import _salvage, keyterm_fallback
 
     scenes = []
     repairs = list(storyboard.get("quality", {}).get("repairs", []))
@@ -355,7 +355,11 @@ def finish_storyboard(storyboard: Dict[str, Any]) -> Dict[str, Any]:
         scene = dict(scene, index=index)
         scene.pop("marked_narration", None)
         try:
-            scene["visual"] = dt.validate_visual(scene.get("template", ""), scene.get("visual"))
+            try:
+                scene["visual"] = dt.validate_visual(scene.get("template", ""), scene.get("visual"))
+            except dt.VisualError:
+                scene["visual"] = dt.validate_visual(scene.get("template", ""),
+                                                     _salvage(scene.get("template", ""), scene.get("visual")))
         except dt.VisualError as exc:
             scene["template"], scene["visual"] = "keyterm", keyterm_fallback(scene)
             repairs = [r for r in repairs if r["scene"] != index + 1]
