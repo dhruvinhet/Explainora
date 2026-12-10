@@ -369,3 +369,54 @@ def test_full_job_publishes_answer_scenes_and_transcript(tmp_path, monkeypatch, 
     assert updated["scene_redos"][0]["scene_index"] == 1
     on_disk = json.loads((tmp_path / "out" / job_id / "manifest.json").read_text())
     assert on_disk["final_duration_seconds"] == updated["final_duration_seconds"] > 10
+
+
+# ----------------------------------------------------------------------------
+# Length: each scene keeps its share of the requested duration
+# ----------------------------------------------------------------------------
+
+def test_allowances_split_the_requested_length_by_words():
+    scenes = [{"narration": "one two three four"}, {"narration": "one two three four five six seven eight"}]
+    allowed = ap.with_allowances(scenes, 13.2)
+    assert [s["allow_seconds"] for s in allowed] == [4.0, 8.0]  # 13.2 s minus two 0.6 s holds
+
+
+def test_fit_scene_length_keeps_labels_and_adds_no_numbers():
+    scene = {"title": "How it works", "template": "process",
+             "narration": "First interest is added to the balance at 10% each year, and then interest earns interest "
+                          "the next year, and the year after that, and so on for as long as you leave the money alone.",
+             "visual": {"steps": [{"label": "interest is added"}, {"label": "interest earns interest"}]}}
+    lost_label = {"narration": "First interest is added at 10% each year and grows on itself after that."}
+    new_number = {"narration": "First interest is added at 12% each year; then interest earns interest every year."}
+    good = {"narration": "First interest is added at 10% each year, then interest earns interest every next year."}
+    call = fake_call({"scene_length_fit": [new_number, lost_label]})
+    with pytest.raises(RuntimeError, match="keep these phrases"):
+        sb.fit_scene_length(scene, 15, call_json=call)
+    call = fake_call({"scene_length_fit": [new_number, good]})
+    assert sb.fit_scene_length(scene, 15, call_json=call) == good["narration"]
+
+
+def test_a_scene_over_its_allowance_is_rewritten_and_revoiced(tmp_path, monkeypatch, fake_tts):
+    import storyboard
+
+    scene = {"title": "T", "template": "keyterm", "visual": {"term": "balance", "definition": "d"},
+             "narration": " ".join(["the balance grows"] * 10), "allow_seconds": 5.0}
+    wav = tmp_path / "narration.wav"
+    voice = ap.narrate(scene["narration"], wav, job_id="j")
+    assert voice["seconds"] > 9
+    asked = []
+
+    def fake_fit(s, target_words, **kwargs):
+        asked.append(target_words)
+        return "the balance grows a little every year"
+
+    monkeypatch.setattr(storyboard, "fit_scene_length", fake_fit)
+    fitted = ap._fit_to_allowance(scene, voice, wav, job_id="j", audience="")
+    assert asked == [16] and scene["narration"] == "the balance grows a little every year"
+    assert fitted["seconds"] < voice["seconds"] and scene["length_fit"]["result"] == "fitted"
+    assert ap.narrate.__name__ and json.loads((tmp_path / "narration.words.json").read_text())["words"][0]["word"] == "the"
+    # Within the allowance nothing changes; an owner-edited scene is never rewritten.
+    within = dict(scene, allow_seconds=fitted["seconds"])
+    assert ap._fit_to_allowance(within, fitted, wav, job_id="j", audience="") is fitted
+    edited = dict(scene, edited=True, allow_seconds=1.0)
+    assert ap._fit_to_allowance(edited, fitted, wav, job_id="j", audience="") is fitted

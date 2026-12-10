@@ -34,6 +34,10 @@ from scene_renderer import render_scene
 from storyboard import build_storyboard, scene_budget
 
 SCENE_WORKERS = max(1, int(os.environ.get("SCENE_WORKERS", "3")))
+# A voiced scene longer than its share of the requested length by more than
+# FIT_OVER (or shorter by more than FIT_UNDER) is rewritten to fit, once.
+FIT_OVER = 1.07
+FIT_UNDER = 0.90
 TTS_WORKERS = max(1, int(os.environ.get("TTS_WORKERS", "2")))
 _tts_slots = threading.BoundedSemaphore(TTS_WORKERS)
 
@@ -136,14 +140,59 @@ def narrate(narration: str, wav: Path, *, job_id: Optional[str]) -> Dict[str, An
 # Rendering
 # ----------------------------------------------------------------------------
 
+def _fit_to_allowance(scene: Dict[str, Any], voice: Dict[str, Any], wav: Path, *, job_id: str,
+                      audience: str) -> Dict[str, Any]:
+    """Rewrite and re-voice a scene whose speech misses its time allowance.
+
+    ``scene["allow_seconds"]`` is the scene's share of the requested length.
+    The rewrite keeps every diagram label and adds no numbers; the version
+    closer to the allowance is kept. Returns the voice to use and records what
+    happened in ``scene["length_fit"]``."""
+    from storyboard import fit_scene_length
+
+    allow = float(scene.get("allow_seconds") or 0)
+    if allow <= 0 or scene.get("edited"):
+        return voice
+    ratio = voice["seconds"] / allow
+    if FIT_UNDER <= ratio <= FIT_OVER:
+        return voice
+    words = len(scene["narration"].split())
+    target_words = max(5, int(round(words / ratio)))
+    fit = {"allow_seconds": round(allow, 2), "before_seconds": round(voice["seconds"], 2),
+           "before_words": words, "target_words": target_words}
+    try:
+        narration = fit_scene_length(scene, target_words, audience=audience, job_id=job_id)
+    except Exception as exc:  # noqa: BLE001 - the scene still renders at its first length
+        scene["length_fit"] = {**fit, "result": "failed", "error": str(exc)[:200]}
+        return voice
+    retry_wav = wav.with_name("narration.fit.wav")
+    candidate = narrate(narration, retry_wav, job_id=job_id)
+    if abs(candidate["seconds"] / allow - 1) < abs(ratio - 1):
+        os.replace(retry_wav, wav)
+        for suffix in (".words.json",):
+            fitted = retry_wav.with_suffix(suffix)
+            if fitted.exists():
+                os.replace(fitted, wav.with_suffix(suffix))
+        scene["narration"] = narration
+        scene["length_fit"] = {**fit, "result": "fitted", "after_seconds": round(candidate["seconds"], 2),
+                               "after_words": len(narration.split())}
+        return candidate
+    retry_wav.unlink(missing_ok=True)
+    scene["length_fit"] = {**fit, "result": "kept", "after_seconds": round(candidate["seconds"], 2)}
+    return voice
+
+
 def _render_one(index: int, scene: Dict[str, Any], *, job_id: str, job_dir: Path, theme: Dict[str, Any],
-                captions: bool, hooks: Hooks) -> Dict[str, Any]:
+                captions: bool, hooks: Hooks, audience: str = "") -> Dict[str, Any]:
     hooks.cancel_check()
     hooks.scene_started(index)
     scene_dir = job_dir / "segments" / f"scene_{index + 1:03d}"
     scene_dir.mkdir(parents=True, exist_ok=True)
     started = time.time()
+    scene = dict(scene)
     voice = narrate(scene["narration"], scene_dir / "narration.wav", job_id=job_id)
+    hooks.cancel_check()
+    voice = _fit_to_allowance(scene, voice, scene_dir / "narration.wav", job_id=job_id, audience=audience)
     hooks.cancel_check()
     info = render_scene(
         template=scene["template"], data=scene["visual"], title=scene["title"], theme=theme,
@@ -159,6 +208,7 @@ def _render_one(index: int, scene: Dict[str, Any], *, job_id: str, job_dir: Path
         "covers": scene.get("covers", []),
         "words": voice["words"],
         "timing_source": voice["timing_source"],
+        "length_fit": scene.get("length_fit"),
         "render_seconds": round(time.time() - started, 2),
         **info,
     }
@@ -167,7 +217,8 @@ def _render_one(index: int, scene: Dict[str, Any], *, job_id: str, job_dir: Path
 
 
 def render_scenes(scenes: List[Dict[str, Any]], *, job_id: str, job_dir: Path, style: Optional[str], captions: bool,
-                  hooks: Hooks, assembler=None, only: Optional[List[int]] = None) -> List[Dict[str, Any]]:
+                  hooks: Hooks, assembler=None, only: Optional[List[int]] = None,
+                  audience: str = "") -> List[Dict[str, Any]]:
     """Render ``scenes`` (or just the indexes in ``only``) in parallel, in
     lesson order as far as possible, appending each to ``assembler``."""
     theme = dt.theme_for_style(style)
@@ -177,7 +228,7 @@ def render_scenes(scenes: List[Dict[str, Any]], *, job_id: str, job_dir: Path, s
     with ThreadPoolExecutor(max_workers=min(SCENE_WORKERS, max(1, len(targets)))) as pool:
         futures = {
             pool.submit(_render_one, i, scenes[i], job_id=job_id, job_dir=job_dir, theme=theme,
-                        captions=captions, hooks=hooks): i
+                        captions=captions, hooks=hooks, audience=audience): i
             for i in targets
         }
         for future in as_completed(futures):
@@ -251,6 +302,7 @@ def write_evaluation(path: Path, *, job_id: str, request: Dict[str, Any], answer
         "unsynced_scenes": report["unsynced_scenes"],
         "scene_count": len(records),
         "final_duration_seconds": final_duration,
+        "duration": report.get("duration"),
         "timings": timings,
     }
     data = {
@@ -314,6 +366,30 @@ def finish_storyboard(storyboard: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def with_allowances(scenes: List[Dict[str, Any]], target_seconds: float) -> List[Dict[str, Any]]:
+    """Each scene's share of the requested length, by its share of the words.
+
+    The shares add up to the requested length minus the short hold after each
+    scene, so scenes that all meet their allowance make a video of the
+    requested length (``_fit_to_allowance`` rewrites the ones that miss)."""
+    from scene_renderer import SCENE_TAIL_SECONDS
+
+    words = [max(1, len(str(s.get("narration") or "").split())) for s in scenes]
+    speech = max(len(scenes) * 2.0, float(target_seconds) - SCENE_TAIL_SECONDS * len(scenes))
+    return [dict(s, allow_seconds=round(speech * w / sum(words), 3)) for s, w in zip(scenes, words)]
+
+
+def duration_report(target: float, final: float, records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    fits = [r.get("length_fit") for r in records if r.get("length_fit")]
+    return {
+        "target_seconds": round(float(target), 2),
+        "final_seconds": round(float(final), 2),
+        "error_ratio": round(float(final) / float(target) - 1, 4) if target else None,
+        "scenes_fitted": sum(1 for f in fits if f.get("result") == "fitted"),
+        "scenes_fit_kept": sum(1 for f in fits if f.get("result") in ("kept", "failed")),
+    }
+
+
 def run(payload: Dict[str, Any], *, job_id: str, job_dir: Path, output_dir: Path, captions: bool,
         hooks: Hooks, planned: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Run the whole job. Returns everything the host needs to publish it."""
@@ -337,8 +413,15 @@ def run(payload: Dict[str, Any], *, job_id: str, job_dir: Path, output_dir: Path
     hooks.stage("rendering", 14, f"Voicing and drawing {len(storyboard['scenes'])} scenes")
     assembler = IncrementalVideoAssembler(job_dir)
     render_started = time.time()
-    records = render_scenes(storyboard["scenes"], job_id=job_id, job_dir=job_dir, style=payload.get("style"),
-                            captions=captions, hooks=hooks, assembler=assembler)
+    target = float(payload["duration_seconds"])
+    scenes = with_allowances(storyboard["scenes"], target)
+    records = render_scenes(scenes, job_id=job_id, job_dir=job_dir, style=payload.get("style"),
+                            captions=captions, hooks=hooks, assembler=assembler,
+                            audience=str(payload.get("audience") or ""))
+    # Narration fitted to length replaces the planned wording everywhere.
+    storyboard = dict(storyboard, scenes=[dict(scene, narration=record["narration"])
+                                          for scene, record in zip(storyboard["scenes"], records)])
+    (job_dir / "storyboard.json").write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
     hooks.cancel_check()
     hooks.stage("finalizing", 95, "Assembling the final video")
     stream = assembler.finish()
@@ -353,6 +436,7 @@ def run(payload: Dict[str, Any], *, job_id: str, job_dir: Path, output_dir: Path
         "total_seconds": round(time.time() - started, 2),
     })
     report = quality_report(storyboard, records)
+    report["duration"] = duration_report(target, final_duration, records)
     return {
         "answer": answer,
         "storyboard": storyboard,
@@ -424,11 +508,18 @@ def redo_scene(manifest: Dict[str, Any], scene_index: int, *, job_id: str, job_d
     cancel_check()
     scenes[scene_index] = {**scenes[scene_index], **new_scene, "index": scene_index, "id": scene_index + 1,
                            "simplified": True}
+    previous = _stored_record(job_dir, scene_index)
+    if previous and previous.get("speech_seconds"):
+        # The simpler version keeps the time the original scene had.
+        scenes[scene_index]["allow_seconds"] = float(previous["speech_seconds"])
     stored = {i: _stored_record(job_dir, i) for i in range(len(scenes)) if i != scene_index}
     missing = [i for i in range(len(scenes)) if i == scene_index or stored.get(i) is None]
     hooks = Hooks(cancel_check=cancel_check)
     rendered = render_scenes(scenes, job_id=job_id, job_dir=job_dir, style=request.get("style"),
-                             captions=bool(manifest.get("captions_burned_in")), hooks=hooks, only=missing)
+                             captions=bool(manifest.get("captions_burned_in")), hooks=hooks, only=missing,
+                             audience=str(request.get("audience") or ""))
+    for record in rendered:
+        scenes[record["index"]]["narration"] = record["narration"]
     records = {**{i: r for i, r in stored.items() if r is not None}, **{r["index"]: r for r in rendered}}
     ordered = [records[i] for i in range(len(scenes))]
 

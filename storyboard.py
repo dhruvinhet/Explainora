@@ -377,6 +377,63 @@ def build_storyboard(
 
 
 # ----------------------------------------------------------------------------
+# Fit a voiced scene to its share of the video length
+# ----------------------------------------------------------------------------
+
+FIT_SYSTEM_PROMPT = """You adjust the length of one scene's narration in a narrated explainer video so the video
+keeps the length the viewer asked for. Rewrite the narration to the given number of words.
+
+- Same idea, same facts, same order. Never add a claim or a number that is not already in the narration.
+- Shortening: cut repetition, asides and secondary detail first; keep the core mechanism.
+- Lengthening: say the same idea more fully (a clarifying clause, a plain restatement, a link to the previous
+  idea); never add new facts.
+- Every phrase in keep_phrases is a diagram label shown at the moment it is spoken: keep each one word for word,
+  in the same order, inside natural, grammatical sentences.
+- Natural spoken sentences for the stated audience; no stage directions or markdown.
+Return exactly one JSON object: {"narration": "..."}"""
+
+
+def fit_scene_length(
+    scene: Dict[str, Any],
+    target_words: int,
+    *,
+    audience: str = "",
+    job_id: Optional[str] = None,
+    call_json: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> str:
+    """The scene's narration rewritten to about ``target_words`` words, still
+    saying every diagram label and no number it did not already say."""
+    from answer_writer import number_tokens
+
+    call = call_json or _default_call()
+    labels = dt.spoken_labels(scene["template"], scene["visual"])
+    low, high = max(5, int(target_words * 0.92)), max(6, int(math.ceil(target_words * 1.08)))
+    known_numbers = set(number_tokens(scene["narration"]))
+    unsaid_before = set(unsaid_labels(scene))
+
+    def valid(data: Dict[str, Any]) -> None:
+        narration = strip_marks(str(data.get("narration") or ""))
+        count = len(narration.split())
+        problems = []
+        if not low <= count <= high:
+            problems.append(f"narration has {count} words; it must have {low}-{high}")
+        lost = [u for u in unsaid_labels(dict(scene, narration=narration)) if u not in unsaid_before]
+        if lost:
+            problems.append("keep these phrases word for word: " + "; ".join(f'"{u}"' for u in lost))
+        added = [n for n in number_tokens(narration) if n not in known_numbers]
+        if added:
+            problems.append("do not add numbers: " + ", ".join(added))
+        if problems:
+            raise ValueError("; ".join(problems))
+
+    raw = call(FIT_SYSTEM_PROMPT, {"audience": audience or "general learner", "title": scene["title"],
+                                   "narration": scene["narration"], "keep_phrases": labels,
+                                   "words": target_words, "word_range": [low, high]},
+               2000, "scene_length_fit", job_id, valid, 2)
+    return strip_marks(str(raw.get("narration") or ""))
+
+
+# ----------------------------------------------------------------------------
 # "Explain this part simpler": rewrite one scene
 # ----------------------------------------------------------------------------
 
