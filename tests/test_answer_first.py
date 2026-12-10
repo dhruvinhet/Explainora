@@ -64,7 +64,7 @@ def test_normalize_answer_names_every_missing_part():
         aw.normalize_answer({"title": "x", "direct_answer": "too short", "steps": [], "example": "there are no numbers anywhere in this example sentence, which is a long one about saving money",
                              "analogy": "", "key_terms": [], "takeaways": []}, aw.answer_limits(60))
     message = str(error.value)
-    for part in ("direct_answer", "steps", "example must include actual numbers", "analogy", "key_terms", "takeaways"):
+    for part in ("direct_answer", "steps", "analogy", "key_terms", "takeaways"):
         assert part in message
 
 

@@ -30,7 +30,7 @@ ANSWER_SCHEMA_TEXT = """{
   "title": "short title naming the question's subject (max 70 chars)",
   "direct_answer": "2-3 sentences that answer the question outright, before any build-up",
   "steps": [{"heading": "max 6 words", "explanation": "2-4 sentences: one stage of the mechanism or reasoning"}],
-  "example": "a concrete worked example or specific real case with actual numbers, walked through",
+  "example": "a concrete worked example or specific real case, walked through; with numbers where the topic has quantities",
   "numbers": ["at most 3 well-established figures, rates, sizes, dates or formulas (may be empty)"],
   "analogy": "one everyday analogy that maps onto the mechanism (say where it breaks down if it matters)",
   "misconception": "the most common wrong belief about this and why it is wrong (or empty string)",
@@ -72,7 +72,8 @@ Check:
 2. Directness: does direct_answer actually answer the question in the first sentence?
 3. Completeness: a missing step, a jump in reasoning, a step that depends on something not yet explained.
 4. Vagueness: filler phrases, hand-waving words, steps that name a thing without saying how it works.
-5. Concreteness: the example must be worked through with numbers; numbers must be real or clearly illustrative.
+5. Concreteness: the example must be walked through concretely, with numbers where the topic has quantities; numbers
+   must be real or clearly illustrative. Never invent figures just to have numbers.
 6. Audience fit: jargon left undefined, or content far too basic/advanced for the stated audience.
 7. Size: keep within the limits in the request; cut repetition before cutting substance.
 
@@ -156,8 +157,6 @@ def normalize_answer(raw: Any, limits: Dict[str, Any]) -> Dict[str, Any]:
     example = _clean(raw.get("example"), 1200)
     if len(example.split()) < 12:
         problems.append("example must be a concrete worked example of at least two sentences")
-    elif not re.search(r"\d", example):
-        problems.append("example must include actual numbers")
     analogy = _clean(raw.get("analogy"), 600)
     if not analogy:
         problems.append("analogy is missing")
