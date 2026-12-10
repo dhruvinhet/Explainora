@@ -153,3 +153,13 @@ def test_cerebras_429_immediately_fails_over_to_next_key(monkeypatch):
 
     assert result is success
     assert pool.selected == ["cerebras-a", "cerebras-b"]
+
+
+def test_every_llm_provider_has_a_bounded_timeout():
+    import llm_provider
+
+    for provider in ("cerebras", "groq", "openrouter"):
+        client = llm_provider.create_llm_client(llm_provider.LLMConfig(
+            provider=provider, model="m", api_key="test-key", base_url="https://example.invalid/v1",
+            default_headers={}))
+        assert client.timeout is not None and float(getattr(client.timeout, "read", client.timeout) or 0) <= 120
