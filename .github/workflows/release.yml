@@ -39,8 +39,28 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  maintenance:
+  # Validate pending migrations while the current release still serves
+  # traffic. Maintenance mode is enabled only after this dry run succeeds.
+  migration-dry-run:
     needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: test -n "$SUPABASE_ACCESS_TOKEN" && test -n "$SUPABASE_DB_PASSWORD" && test -n "$SUPABASE_PROJECT_REF"
+      - run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+      - run: supabase db push --dry-run
+
+  maintenance:
+    needs: migration-dry-run
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: production
@@ -79,9 +99,7 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: latest
-      - run: test -n "$SUPABASE_ACCESS_TOKEN" && test -n "$SUPABASE_DB_PASSWORD" && test -n "$SUPABASE_PROJECT_REF"
       - run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
-      - run: supabase db push --dry-run
       - run: supabase db push
 
   deploy:
@@ -127,3 +145,38 @@ jobs:
           cd /opt/pencilvid
           IMAGE="$1" APP_VERSION="$2" APP_DOMAIN="$3" ./deploy.sh
           REMOTE
+
+  # deploy.sh restores the previous release and leaves maintenance itself when
+  # it fails. This job covers every other failure after maintenance was
+  # enabled (migration push, upload, SSH loss, cancellation) so a failed
+  # release never leaves the site in maintenance mode.
+  recover:
+    needs: [maintenance, database, deploy]
+    if: ${{ always() && needs.maintenance.result != 'skipped' && (needs.database.result != 'success' || needs.deploy.result != 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - name: Configure verified SSH host
+        shell: bash
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.OCI_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.OCI_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Leave maintenance mode on the running release
+        env:
+          OCI_HOST: ${{ vars.OCI_HOST }}
+          OCI_USER: ${{ vars.OCI_USER }}
+        run: >-
+          ssh "${OCI_USER}@${OCI_HOST}"
+          'if [ -x /opt/pencilvid/maintenance.sh ]; then cd /opt/pencilvid && ./maintenance.sh off; fi'
+      - name: Report the failed release
+        run: |
+          echo "::error::Release ${GITHUB_SHA} failed; maintenance mode was switched off on the running release."
+          exit 1
