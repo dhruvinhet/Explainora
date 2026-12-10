@@ -221,7 +221,8 @@ def validate_visual(template: str, data: Any) -> Dict[str, Any]:
 
 def spoken_labels(template: str, data: Dict[str, Any]) -> List[str]:
     """Every visible label the narration must say (in element order)."""
-    return [element.cue for element in build_diagram(template, data, "", THEMES["clean"]).elements if element.cue]
+    return [element.cue for element in build_diagram(template, data, "", THEMES["clean"]).elements
+            if element.cue and not element.follows]
 
 
 def visible_text(template: str, data: Dict[str, Any]) -> str:
@@ -349,6 +350,7 @@ class Element:
     lead: float = 0.0             # start this many seconds before the cue
     follows: Optional[str] = None  # appear together with another element
     delay: float = 0.0            # extra delay after the element it follows
+    optional: bool = False        # a heading: use its cue if said, else follow ``follows``
 
 
 @dataclass
@@ -547,7 +549,8 @@ def _comparison(data: Dict[str, Any], d: Diagram, box) -> None:
                         f'fill="{t["accent"]}" fill-opacity="0.12"/>') + frag
             return _appear(frag, p, x + w / 2, y0 + h / 2)
 
-        d.elements.append(Element(f"{side}_title", panel["title"], head))
+        d.elements.append(Element(f"{side}_title", panel["title"], head, follows=f"{side}_point_0", delay=-0.4,
+                                  optional=True))
         points = panel["points"]
         slot = (h - head_h - 24) / max(1, len(points))
         for i, point in enumerate(points):
@@ -580,7 +583,8 @@ def _comparison(data: Dict[str, Any], d: Diagram, box) -> None:
                     + text_block(lines, x0 + cw / 2, vy + (verdict_h - block_height(lines, size)) / 2, size, t["ink"], weight=700, anchor="middle"))
             return _appear(frag, p, x0 + cw / 2, vy + verdict_h / 2)
 
-        d.elements.append(Element("verdict", data["verdict"], verdict))
+        last = f"right_point_{len(data['right']['points']) - 1}"
+        d.elements.append(Element("verdict", data["verdict"], verdict, follows=last, delay=1.0, optional=True))
 
 
 def _parts(data: Dict[str, Any], d: Diagram, box) -> None:
@@ -599,7 +603,7 @@ def _parts(data: Dict[str, Any], d: Diagram, box) -> None:
             frag = text_block(lines, x0 + band_w / 2, y0 + 2, size, t["accent"] if f else t["ink"], weight=800, anchor="middle")
             return _appear(frag, p, x0 + band_w / 2, y0 + 20)
 
-        d.elements.append(Element("object", data["object"], whole))
+        d.elements.append(Element("object", data["object"], whole, follows="part_0", delay=-0.6, optional=True))
         for i, part in enumerate(parts):
             y = top + i * (band_h + gap)
             color = t["palette"][i % len(t["palette"])]
@@ -629,7 +633,7 @@ def _parts(data: Dict[str, Any], d: Diagram, box) -> None:
                 + text_block(lines, cx, cy - block_height(lines, size) / 2, size, t["ink"], weight=800, anchor="middle"))
         return _appear(frag, p, cx, cy)
 
-    d.elements.append(Element("object", data["object"], whole))
+    d.elements.append(Element("object", data["object"], whole, follows="part_0", delay=-0.6, optional=True))
     left = parts[0::2]
     right = parts[1::2]
     card_w = (cw - 2 * radius) / 2 - 70
@@ -669,7 +673,7 @@ def _cycle(data: Dict[str, Any], d: Diagram, box) -> None:
             size, lines = fit(data["center"], 240, 90, 26, 15, weight=800, max_lines=3)
             frag = text_block(lines, cx, cy - block_height(lines, size) / 2, size, t["accent"] if f else t["muted"], weight=800, anchor="middle")
             return _appear(frag, p, cx, cy)
-        d.elements.append(Element("center", data["center"], center))
+        d.elements.append(Element("center", data["center"], center, follows="stage_0", delay=-0.5, optional=True))
 
     def arc_points(a1: float, a2: float) -> List[Tuple[float, float]]:
         if a2 <= a1:
@@ -880,7 +884,7 @@ def _keyterm(data: Dict[str, Any], d: Diagram, box) -> None:
                 + text_block(lines, x0 + cw / 2, fy + (fh - size) / 2 - 4, size, t["ink"], weight=700, anchor="middle"))
         return _appear(frag, p, x0 + cw / 2, fy + fh / 2)
 
-    d.elements.append(Element("formula", "" if symbols else data["term"], formula,
+    d.elements.append(Element("formula", "", formula,
                               follows="symbol_0" if symbols else "term", delay=-0.5 if symbols else 0.6))
     if not symbols:
         return

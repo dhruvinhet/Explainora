@@ -45,20 +45,22 @@ class SceneRenderError(RuntimeError):
 def schedule_elements(diagram: dt.Diagram, words: Sequence[Dict[str, Any]], duration: float) -> Dict[str, Any]:
     """When each element starts appearing, and which cues were actually said.
 
-    Cued elements are matched in diagram order (each search starts after the
-    previous match, falling back to the whole narration). An element whose cue
-    is never said is placed between its matched neighbours so the diagram
-    still builds in order; it is reported in ``missed``.
+    Required cues (labels) are matched in diagram order, each search starting
+    after the previous match and falling back to the whole narration. A label
+    that is never said is placed between its matched neighbours so the
+    diagram still builds in order, and is reported in ``missed``. Headings
+    (``optional``) use their cue when it is said and otherwise appear with the
+    element they belong to; pure followers (arrows, formulas) always do.
     """
     starts: Dict[str, float] = {}
     cue_word: Dict[str, int] = {}
     missed: List[str] = []
-    cued = [e for e in diagram.elements if not e.follows]
+    cued = [e for e in diagram.elements if not e.follows and e.cue]
     cursor = 0
     raw: List[Optional[float]] = []
     for element in cued:
         index = None
-        if element.cue and words:
+        if words:
             index = find_phrase(words, element.cue, cursor)
             if index is None:
                 index = find_phrase(words, element.cue, 0)
@@ -69,7 +71,7 @@ def schedule_elements(diagram: dt.Diagram, words: Sequence[Dict[str, Any]], dura
         cue_word[element.id] = index
         cursor = index + 1
         raw.append(max(0.0, float(words[index]["start"]) - element.lead))
-    # Interpolate unmatched cues between matched neighbours.
+    # Unsaid labels: interpolate between matched neighbours.
     speech_end = float(words[-1]["end"]) if words else max(0.5, duration - SCENE_TAIL_SECONDS)
     for i, value in enumerate(raw):
         if value is not None:
@@ -82,12 +84,25 @@ def schedule_elements(diagram: dt.Diagram, words: Sequence[Dict[str, Any]], dura
     for element, value in zip(cued, raw):
         starts[element.id] = float(value or 0.0)
     for element in diagram.elements:
-        if element.follows:
-            starts[element.id] = max(0.0, starts.get(element.follows, 0.0) + element.delay)
+        if element.optional and element.cue and words:
+            index = find_phrase(words, element.cue, 0)
+            if index is not None:
+                cue_word[element.id] = index
+                starts[element.id] = max(0.0, float(words[index]["start"]) - element.lead)
+    pending = [e for e in diagram.elements if e.id not in starts]
+    for _ in range(len(pending) + 1):
+        for element in list(pending):
+            anchor = element.follows
+            if anchor is None or anchor in starts or not any(e.id == anchor for e in diagram.elements):
+                base = starts.get(anchor, 0.0) if anchor else 0.0
+                starts[element.id] = max(0.0, base + element.delay)
+                pending.remove(element)
     latest = max(0.0, duration - 0.25)
     for element in diagram.elements:
         starts[element.id] = min(starts[element.id], max(0.0, latest - element.duration))
-    return {"starts": starts, "cue_word": cue_word, "missed": missed, "cued": [e.id for e in cued]}
+    focusable = [e.id for e in diagram.elements if e.id in cue_word or (not e.follows and e.cue)]
+    return {"starts": starts, "cue_word": cue_word, "missed": missed, "cued": focusable,
+            "required": [e.id for e in cued]}
 
 
 def caption_lines(words: Sequence[Dict[str, Any]]) -> List[Tuple[int, int]]:
@@ -245,8 +260,8 @@ def render_scene(
         "duration_seconds": round(audio_duration_seconds(output), 3),
         "speech_seconds": round(speech, 3),
         "frames_drawn": len(rendered),
-        "cues_total": len([e for e in diagram.elements if not e.follows and e.cue]),
-        "cues_said": len(schedule["cue_word"]),
+        "cues_total": len(schedule["required"]),
+        "cues_said": len([i for i in schedule["required"] if i in schedule["cue_word"]]),
         "cues_missed": [e.cue for e in diagram.elements if e.id in schedule["missed"] and e.cue],
         "element_times": element_times,
     }

@@ -102,5 +102,16 @@ def test_render_scene_makes_a_synced_concat_compatible_segment(tmp_path):
     assert video["codec_name"] == "h264" and video["r_frame_rate"] == "24/1"
     assert audio["codec_name"] == "aac" and audio["sample_rate"] == "48000" and audio["channels"] == 1
     assert info["duration_seconds"] == pytest.approx(3 + scene_renderer.SCENE_TAIL_SECONDS, abs=0.15)
-    assert info["cues_said"] == info["cues_total"] == 4 and info["cues_missed"] == []
+    assert info["cues_said"] == info["cues_total"] == 3 and info["cues_missed"] == []
     assert 3 < info["frames_drawn"] < 24 * 4
+
+
+def test_headings_use_their_cue_when_said_and_otherwise_follow_their_content():
+    data = dt.validate_visual("comparison", SAMPLES["comparison"])
+    diagram = dt.build_diagram("comparison", data, "t", dt.THEMES["clean"])
+    assert dt.spoken_labels("comparison", data) == ["Interest on principal only", "Interest on interest"]
+    words = _words("Simple interest pays interest on principal only, while the other kind pays interest on interest.")
+    schedule = scene_renderer.schedule_elements(diagram, words, 9.0)
+    assert schedule["starts"]["left_title"] == pytest.approx(words[0]["start"])      # said: its own cue
+    assert schedule["starts"]["right_title"] == pytest.approx(schedule["starts"]["right_point_0"] - 0.4)
+    assert schedule["missed"] == []

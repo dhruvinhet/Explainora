@@ -25,7 +25,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 DURATION_TENSOR = "/encoder/Gather_output_0"
 TIMED_OUTPUT = "duration"
@@ -289,52 +289,67 @@ _CUE_STOPWORDS = frozenset(
 )
 
 
-def find_phrase(words: Sequence[Dict[str, Any]], phrase: str, after_index: int = 0, max_gap: int = 2) -> Optional[int]:
+def find_phrase(words: Sequence[Dict[str, Any]], phrase: str, after_index: int = 0, max_gap: int = 3) -> Optional[int]:
     """Index of the written word where ``phrase`` starts being spoken.
 
-    The phrase's content words (stop words dropped unless that leaves none)
-    must be spoken in order, each within ``max_gap`` extra words of the
-    previous one (only the first ``CUE_MAX_TOKENS`` count, so a long verdict
-    line is cued by how it starts); exact matches are preferred over stem matches. This lets
-    "Microphone listens" match "the microphone first listens" while still
-    requiring every meaningful word of the label to be said.
+    The phrase's content words (stop words dropped unless that leaves none;
+    only the first ``CUE_MAX_TOKENS`` count, so a long line is cued by how it
+    starts) must be spoken in order, each within ``max_gap`` words of the
+    previous match. Word forms are compared by stem ("outpaces" = "outpace").
+    One content word in three may be missing, so "New balance becomes base"
+    matches "the new balance is the base" but never an unrelated sentence.
     """
     tokens = [_norm(t) for t in phrase.split() if _norm(t)]
     content = ([t for t in tokens if t not in _CUE_STOPWORDS] or tokens)[:CUE_MAX_TOKENS]
     if not content:
         return None
-    normalized = [_norm(w.get("word", "")) for w in words]
-    for exact in (True, False):
-        for start in range(max(0, after_index), len(normalized)):
-            if not _token_match(normalized[start], content[0], exact):
+    stems = [_stem(t) for t in content]
+    spoken = [_stem(_norm(w.get("word", ""))) for w in words]
+    allowed_missing = len(content) // 3
+    best: Optional[Tuple[int, int]] = None
+    for start in range(max(0, after_index), len(spoken)):
+        for first in range(0, allowed_missing + 1):
+            if first >= len(stems) or spoken[start] != stems[first]:
                 continue
-            position, ok = start, True
-            for token in content[1:]:
+            missing, position = first, start
+            for stem in stems[first + 1:]:
                 found = next(
-                    (j for j in range(position + 1, min(len(normalized), position + 2 + max_gap))
-                     if _token_match(normalized[j], token, exact)),
+                    (j for j in range(position + 1, min(len(spoken), position + 2 + max_gap)) if spoken[j] == stem),
                     None,
                 )
                 if found is None:
-                    ok = False
-                    break
-                position = found
-            if ok:
-                return start
-    return None
+                    missing += 1
+                    if missing > allowed_missing:
+                        break
+                else:
+                    position = found
+            if missing <= allowed_missing and (best is None or missing < best[1]):
+                best = (start, missing)
+                if missing == 0:
+                    return start
+        if best is not None and best[0] < start - 2 * len(stems):
+            break
+    return best[0] if best else None
 
 
 def _stem(token: str) -> str:
-    for suffix in ("ing", "ies", "es", "ed", "s"):
-        if len(token) > len(suffix) + 2 and token.endswith(suffix):
-            return token[: -len(suffix)]
-    return token
-
-
-def _token_match(word: str, token: str, exact: bool) -> bool:
-    if exact:
-        return word == token
-    return bool(word) and (_stem(word) == _stem(token))
+    """Crude English stem: enough to equate inflected forms of one word."""
+    word = token
+    if len(word) > 4 and word.endswith("ies"):
+        word = word[:-3] + "y"
+    elif len(word) > 4 and re.search(r"(ss|x|z|ch|sh)es$", word):
+        word = word[:-2]
+    elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        word = word[:-1]
+    for suffix in ("ing", "ed"):
+        if len(word) > len(suffix) + 2 and word.endswith(suffix):
+            word = word[: -len(suffix)]
+            if len(word) > 2 and word[-1] == word[-2] and word[-1] not in "lsz":
+                word = word[:-1]
+            break
+    if len(word) > 3 and word.endswith("e"):
+        word = word[:-1]
+    return word
 
 
 def iter_sentences(words: Iterable[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
