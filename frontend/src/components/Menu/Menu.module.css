@@ -6,3 +6,4 @@
 .item:hover,.item:focus-visible{background:var(--surface-muted);outline:none;box-shadow:none!important}
 .item[aria-disabled=true]{color:var(--text-tertiary);cursor:not-allowed}
 .check{width:14px;display:inline-block;color:var(--accent)}
+.item.danger{color:var(--danger);border-top:1px solid var(--border);margin-top:4px}

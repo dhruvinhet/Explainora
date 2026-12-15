@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +32,10 @@ class AccountDeletionIncomplete(RuntimeError):
     """Deletion started (the account is locked) but did not finish yet."""
 
 
+class SoftDeleteUnavailable(RuntimeError):
+    """videos.deleted_at does not exist yet (migration 20261215000000 not applied)."""
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -41,6 +46,8 @@ class SupabaseStore:
         self.secret_key = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
         self.enabled = bool(self.url and self.secret_key and create_client)
         self._thread_clients = threading.local()
+        # None = not probed yet; (ready, checked_at) afterwards. See soft_delete_ready().
+        self._soft_delete_probe: Optional[Tuple[bool, float]] = None
 
     @property
     def client(self) -> Optional[Client]:
@@ -706,9 +713,9 @@ class SupabaseStore:
         """One filtered, sorted page of the user's videos plus the total count."""
         if not self.enabled or not user_id:
             return [], 0
-        query = self.client.table("videos").select(  # type: ignore[union-attr]
+        query = self._visible_videos(self.client.table("videos").select(  # type: ignore[union-attr]
             "id,title,audience,duration_seconds,poster_storage_path,created_at", count="exact"
-        ).eq("user_id", user_id)
+        ).eq("user_id", user_id))
         if audience:
             query = query.eq("audience", audience)
         if search:
@@ -732,18 +739,60 @@ class SupabaseStore:
             return None
         if not user_id:
             return []
-        response = self.client.table("videos").select(  # type: ignore[union-attr]
+        response = self._visible_videos(self.client.table("videos").select(  # type: ignore[union-attr]
             "id,title,audience,duration_seconds,poster_storage_path,created_at"
-        ).eq("user_id", user_id).order("created_at", desc=True).execute()
+        ).eq("user_id", user_id)).order("created_at", desc=True).execute()
         return list(response.data or [])
 
     def video_record(self, user_id: Optional[str], job_id: str) -> Optional[Dict[str, Any]]:
         if not self.enabled or not user_id:
             return None
-        response = self.client.table("videos").select("*").eq("id", job_id).eq(  # type: ignore[union-attr]
+        response = self._visible_videos(self.client.table("videos").select("*").eq("id", job_id).eq(  # type: ignore[union-attr]
             "user_id", user_id
-        ).maybe_single().execute()
+        )).maybe_single().execute()
         return response.data if response else None
+
+    # ------------------------------------------------------------------
+    # Soft delete: a deleted video is hidden from its owner, never removed.
+    # The row, its scenes and its storage files stay; the plan's usage count
+    # (profiles.videos_used) is a separate counter and is not touched.
+    # ------------------------------------------------------------------
+
+    SOFT_DELETE_RECHECK_SECONDS = 60.0
+
+    def soft_delete_ready(self) -> bool:
+        """Whether videos.deleted_at exists. Once seen it is cached for good;
+        until then it is re-probed at most once a minute, so the app keeps
+        working (nothing hidden, delete unavailable) before the migration."""
+        probe = self._soft_delete_probe
+        if probe and (probe[0] or time.monotonic() - probe[1] < self.SOFT_DELETE_RECHECK_SECONDS):
+            return probe[0]
+        if not self.enabled or not self.client:
+            return False
+        try:
+            self.client.table("videos").select("deleted_at").limit(1).execute()  # type: ignore[union-attr]
+            ready = True
+        except Exception as exc:
+            LOGGER.warning("videos.deleted_at unavailable (run migration 20261215000000): %s", type(exc).__name__)
+            ready = False
+        self._soft_delete_probe = (ready, time.monotonic())
+        return ready
+
+    def _visible_videos(self, query):
+        """Restrict a videos query to rows the owner has not deleted."""
+        return query.is_("deleted_at", "null") if self.soft_delete_ready() else query
+
+    def soft_delete_video(self, user_id: Optional[str], job_id: str) -> bool:
+        """Hide the caller's own video. True when a visible video was hidden;
+        False when there is no such visible video for this user."""
+        if not self.enabled or not user_id:
+            return False
+        if not self.soft_delete_ready():
+            raise SoftDeleteUnavailable("videos.deleted_at is missing")
+        response = self.client.table("videos").update({"deleted_at": _now()}).eq(  # type: ignore[union-attr]
+            "id", job_id
+        ).eq("user_id", user_id).is_("deleted_at", "null").execute()
+        return bool(response.data)
 
     def scene_records(self, user_id: Optional[str], job_id: str) -> List[Dict[str, Any]]:
         if not self.enabled or not user_id:

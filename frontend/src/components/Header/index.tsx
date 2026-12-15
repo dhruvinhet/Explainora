@@ -14,6 +14,7 @@ import styles from './Header.module.css'
 
 interface HeaderProps {
   jobActive: boolean
+  jobId: string
   jobScene: string
   jobProgress: number
 }
@@ -22,7 +23,7 @@ type ProgressStyle = CSSProperties & {
   '--p': string
 }
 
-export function Header({ jobActive, jobScene, jobProgress }: HeaderProps) {
+export function Header({ jobActive, jobId, jobScene, jobProgress }: HeaderProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const { stuck, progress } = useScrollProgress()
@@ -34,7 +35,7 @@ export function Header({ jobActive, jobScene, jobProgress }: HeaderProps) {
   const videosActive = location.pathname.startsWith('/app/videos')
   const accountActive = location.pathname.startsWith('/app/account')
   const activeLinkRef = videosActive ? myVideosRef : newVideoRef
-  const showJob = jobActive && location.pathname !== '/app/create'
+  const showJob = jobActive && Boolean(jobId) && location.pathname !== '/app/create'
   const clampedJobProgress = Math.min(100, Math.max(0, jobProgress))
 
   const movePill = useCallback(() => {
@@ -80,13 +81,19 @@ export function Header({ jobActive, jobScene, jobProgress }: HeaderProps) {
       <div className={`shell ${styles['topbar-in']}`}>
         <BrandLink compactOnSmallScreen ref={brandRef} />
 
-        <span className={jobPillClassName}>
-          <span
-            className={styles['mini-ring']}
-            style={{ '--p': `${clampedJobProgress}%` } as ProgressStyle}
-          />
-          <span className="mono">{jobScene} · {clampedJobProgress}%</span>
-        </span>
+        {showJob && (
+          <Link
+            aria-label={`Video in progress, ${clampedJobProgress}%: open its progress page`}
+            className={jobPillClassName}
+            to={`/app/create?job=${encodeURIComponent(jobId)}`}
+          >
+            <span
+              className={styles['mini-ring']}
+              style={{ '--p': `${clampedJobProgress}%` } as ProgressStyle}
+            />
+            <span className="mono">{jobScene} · {clampedJobProgress}%</span>
+          </Link>
+        )}
 
         <nav className={styles.nav} ref={navRef} aria-label="Primary navigation">
           <span className={`${styles['nav-pill']} ${accountActive ? styles.hidden : ''}`} ref={pillRef} />

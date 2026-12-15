@@ -110,10 +110,13 @@
 .reveal:global(.is-in){opacity:1;transform:none;filter:blur(0)}
 
 /* bento examples */
-.bento{display:grid;grid-template-columns:1.65fr 1fr;gap:var(--s4);align-items:start}
+/* The two right cards share the left card's height exactly (their media flexes; the
+   big card's media grows instead if the right column ever needs more room). */
+.bento{display:grid;grid-template-columns:1.65fr 1fr;gap:var(--s4);align-items:stretch}
 .bento-side{display:flex;flex-direction:column;gap:var(--s4)}
-.bento-side .vcard{flex:1}
-.bento-side .vcard .media{aspect-ratio:auto;flex:1;min-height:120px}
+.bento-side .vcard{flex:1 1 0}
+.bento-side .vcard .media{aspect-ratio:auto;flex:1 1 0;min-height:120px}
+.vcard.big .media{flex:1 0 auto}
 .vcard{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;box-shadow:var(--shadow-sm);position:relative;
   transition:transform var(--d3) var(--ease-out),box-shadow var(--d3) var(--ease-out),border-color var(--d3) var(--ease-out)}
 .vcard::before{content:'';position:absolute;inset:0;z-index:2;pointer-events:none;opacity:0;transition:opacity var(--d3);

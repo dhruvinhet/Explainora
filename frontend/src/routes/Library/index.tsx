@@ -7,11 +7,12 @@ import {
   type CSSProperties,
 } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { listVideos } from '../../lib/api'
+import { deleteVideo, listVideos, subscribeJob } from '../../lib/api'
 import type { LibrarySort, VideoSummary } from '../../lib/types'
 import { copyVideoLink, downloadVideo, videoDraftRoute } from '../../lib/videoActions'
 import { PencilLoader } from '../../components/ui/PencilLoader'
 import { Button } from '../../components/Button/Button'
+import { ConfirmDialog } from '../../components/ConfirmDialog/ConfirmDialog'
 import { Menu } from '../../components/Menu/Menu'
 import styles from './Library.module.css'
 
@@ -96,6 +97,45 @@ function Poster({ title, audience, url }: { title: string; audience: string; url
   )
 }
 
+/**
+ * Live progress of a render listed in the library, from the same job status
+ * the progress page polls, shown the same way (at least 3% until done). The
+ * list is reloaded once the render ends so the finished video replaces it.
+ */
+function useJobProgress(id: string, listed: number, onEnded: () => void) {
+  const [percent, setPercent] = useState(listed)
+  const onEndedRef = useRef(onEnded)
+  onEndedRef.current = onEnded
+
+  useEffect(() => subscribeJob(id, (job) => {
+    setPercent(job.status === 'done' ? 100 : job.percent)
+    if (job.status !== 'queued' && job.status !== 'running') onEndedRef.current()
+  }), [id])
+
+  return Math.max(3, Math.round(percent))
+}
+
+function GeneratingCard({ video, onEnded }: { video: VideoSummary; onEnded: () => void }) {
+  const progress = useJobProgress(video.id, video.progressPercent ?? 0, onEnded)
+  return (
+    <article className={`${styles.lcard} ${styles.working}`}>
+      <Link aria-label={`${video.title} (generating, ${progress}%)`} className={styles['card-link']} to={`/app/create?job=${encodeURIComponent(video.id)}`}>
+        <div className={styles.media}>
+          <div className={styles['working-media']}><PencilLoader label="Generating" progress={progress} size={76} /><div className={styles['working-copy']}>Creating your explanation</div></div>
+          <span aria-label={`${progress}% complete`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={progress} className={styles['card-progress']} role="progressbar" style={{ '--p': progress / 100 } as CSSProperties} />
+        </div>
+        <div className={styles.body}>
+          <h3>{video.title}</h3>
+          <div className={styles.meta}>
+            <span className={styles['live-tag']}><i />Generating</span>
+            <span className="mono">{formatDuration(video.durationSec)}</span> · {titleAudience(video.audience)} · {relativeDate(video.createdAt)}
+          </div>
+        </div>
+      </Link>
+    </article>
+  )
+}
+
 export function Library() {
   const navigate = useNavigate()
   const searchRef = useRef<HTMLInputElement>(null)
@@ -111,6 +151,9 @@ export function Library() {
   const [filter, setFilter] = useState<Filter>('All')
   const [sort, setSort] = useState<LibrarySort>('newest')
   const [reloadKey, setReloadKey] = useState(0)
+  const [pendingDelete, setPendingDelete] = useState<VideoSummary | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const noticeTimer = useRef<number | null>(null)
 
   // The server filters, sorts and pages; the search box is debounced.
@@ -193,6 +236,30 @@ export function Library() {
     }
   }
 
+  const askDelete = (video: VideoSummary) => {
+    setDeleteError('')
+    setPendingDelete(video)
+  }
+
+  const confirmDelete = async () => {
+    if (!pendingDelete || deleting) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await deleteVideo(pendingDelete.id)
+      const removed = pendingDelete.id
+      setVideos((current) => current.filter((video) => video.id !== removed))
+      setTotal((count) => Math.max(0, count - 1))
+      setNextOffset((offset) => (offset === null ? null : Math.max(0, offset - 1)))
+      setPendingDelete(null)
+      announce('Video deleted')
+    } catch (deleteFailure) {
+      setDeleteError(deleteFailure instanceof Error ? deleteFailure.message : 'The video could not be deleted.')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   const clearSearch = () => {
     setQuery('')
     setSearch('')
@@ -245,42 +312,39 @@ export function Library() {
           ))}
 
           {!loading && videos.map((video) => {
-            const generating = video.status === 'generating'
-            const progress = Math.max(3, Math.round(video.progressPercent ?? 0))
-            const href = generating ? `/app/create?job=${encodeURIComponent(video.id)}` : `/app/videos/${encodeURIComponent(video.id)}`
+            if (video.status === 'generating') {
+              return <GeneratingCard key={video.id} onEnded={() => setReloadKey((key) => key + 1)} video={video} />
+            }
+            const href = `/app/videos/${encodeURIComponent(video.id)}`
             return (
-              <article className={`${styles.lcard} ${generating ? styles.working : ''}`} key={video.id}>
-                <Link aria-label={generating ? `${video.title} (generating, ${progress}%)` : video.title} className={styles['card-link']} to={href}>
+              <article className={styles.lcard} key={video.id}>
+                <Link aria-label={video.title} className={styles['card-link']} to={href}>
                   <div className={styles.media}>
-                    {generating
-                      ? <div className={styles['working-media']}><PencilLoader label="Generating" progress={progress} size={76} /><div className={styles['working-copy']}>Creating your explanation</div></div>
-                      : <Poster audience={video.audience} title={video.title} url={video.posterUrl} />}
+                    <Poster audience={video.audience} title={video.title} url={video.posterUrl} />
                   </div>
                   <div className={styles.body}>
                     <h3>{video.title}</h3>
                     <div className={styles.meta}>
-                      {generating && <span className={styles['live-tag']}><i />Generating</span>}
                       <span className="mono">{formatDuration(video.durationSec)}</span> · {titleAudience(video.audience)} · {relativeDate(video.createdAt)}
                     </div>
                   </div>
                 </Link>
-                {!generating && (
-                  <div className={styles['menu-slot']}>
-                    <Menu
-                      buttonClassName={styles['menu-btn']}
-                      items={[
-                        { label: 'Open', onSelect: () => navigate(href) },
-                        { label: 'Edit & regenerate', onSelect: () => void runAction(async () => navigate(await videoDraftRoute(video.id)), 'Could not open this video for editing.') },
-                        { label: 'Duplicate', onSelect: () => void runAction(async () => navigate(await videoDraftRoute(video.id)), 'Could not duplicate this video.') },
-                        { label: 'Download MP4', onSelect: () => void runAction(() => downloadVideo(video.id), 'Could not start the download.') },
-                        { label: 'Copy link', onSelect: () => void runAction(async () => { await copyVideoLink(video.id); announce('Link copied') }, 'Could not copy the link.') },
-                      ]}
-                      label={`More options for ${video.title}`}
-                    >
-                      ⋯
-                    </Menu>
-                  </div>
-                )}
+                <div className={styles['menu-slot']}>
+                  <Menu
+                    buttonClassName={styles['menu-btn']}
+                    items={[
+                      { label: 'Open', onSelect: () => navigate(href) },
+                      { label: 'Edit & regenerate', onSelect: () => void runAction(async () => navigate(await videoDraftRoute(video.id)), 'Could not open this video for editing.') },
+                      { label: 'Duplicate', onSelect: () => void runAction(async () => navigate(await videoDraftRoute(video.id)), 'Could not duplicate this video.') },
+                      { label: 'Download MP4', onSelect: () => void runAction(() => downloadVideo(video.id), 'Could not start the download.') },
+                      { label: 'Copy link', onSelect: () => void runAction(async () => { await copyVideoLink(video.id); announce('Link copied') }, 'Could not copy the link.') },
+                      { label: 'Delete', danger: true, onSelect: () => askDelete(video) },
+                    ]}
+                    label={`More options for ${video.title}`}
+                  >
+                    ⋯
+                  </Menu>
+                </div>
               </article>
             )
           })}
@@ -296,6 +360,20 @@ export function Library() {
               : <div className={styles.empty}>No videos yet. Start with any question or idea.</div>
           )}
         </div>
+
+        <ConfirmDialog
+          busy={deleting}
+          busyLabel="Deleting…"
+          confirmLabel="Delete video"
+          error={deleteError}
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => void confirmDelete()}
+          open={pendingDelete !== null}
+          title="Delete this video?"
+        >
+          <p>“{pendingDelete?.title}” will be removed from My videos.</p>
+          <p>Deleting doesn’t give back a video from your plan’s usage.</p>
+        </ConfirmDialog>
 
         {!loading && nextOffset !== null && (
           <div className={styles.more}>

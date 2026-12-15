@@ -83,7 +83,7 @@ from animated_scene import (
 )
 from visual_quality import CandidateRegistry, semantic_fallback_plan
 from run_log import log_local_transform
-from supabase_store import AccountDeletionIncomplete, supabase_store
+from supabase_store import AccountDeletionIncomplete, SoftDeleteUnavailable, supabase_store
 from chat_api import chat_api
 
 
@@ -1842,8 +1842,18 @@ def _extract_document_text(path: Path) -> str:
     return ""
 
 
-def _load_video_manifest(job_id: str) -> Optional[Dict[str, Any]]:
+LOCAL_DELETED_MARKER = "deleted.json"
+
+
+def _locally_deleted(job_id: str) -> bool:
+    """Local mode's soft delete: a marker file beside the kept video files."""
+    return bool(re.fullmatch(r"[0-9a-f]{12}", job_id)) and (OUTPUT_DIR / job_id / LOCAL_DELETED_MARKER).is_file()
+
+
+def _load_video_manifest(job_id: str, include_deleted: bool = False) -> Optional[Dict[str, Any]]:
     if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        return None
+    if not include_deleted and _locally_deleted(job_id):
         return None
     manifest_path = OUTPUT_DIR / job_id / "manifest.json"
     if not manifest_path.is_file():
@@ -2137,7 +2147,7 @@ def _local_public_stats() -> Dict[str, int]:
     videos = scenes = 0
     if OUTPUT_DIR.is_dir():
         for manifest_path in OUTPUT_DIR.glob("*/manifest.json"):
-            manifest = _load_video_manifest(manifest_path.parent.name)
+            manifest = _load_video_manifest(manifest_path.parent.name, include_deleted=True)
             if manifest is None or not (manifest_path.parent / "final.mp4").is_file():
                 continue
             videos += 1
@@ -2313,6 +2323,39 @@ def video_detail(job_id: str):
     return jsonify(detail)
 
 
+@app.route("/api/videos/<job_id>", methods=["DELETE"])
+def delete_video(job_id: str):
+    """Soft delete: hide the caller's own finished video from them.
+
+    The video row and its files are kept, and the plan usage count is not
+    changed (it is profiles.videos_used, reserved when a render starts and
+    independent of which videos are listed).
+    """
+    user_id, auth_error = supabase_store.authenticate(request.headers.get("Authorization", ""))
+    if auth_error:
+        return jsonify({"error": auth_error}), _auth_error_status(auth_error)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", job_id):
+        return jsonify({"error": "video not found"}), 404
+    if supabase_store.enabled:
+        try:
+            deleted = supabase_store.soft_delete_video(user_id, job_id)
+        except SoftDeleteUnavailable:
+            return jsonify({"error": "Deleting videos is not available yet. Try again later.",
+                            "code": "delete_unavailable"}), 503
+        except Exception as exc:
+            app.logger.error("Unable to delete video %s: %s", job_id, type(exc).__name__)
+            return jsonify({"error": "The video could not be deleted. Try again."}), 503
+        if not deleted:
+            return jsonify({"error": "video not found"}), 404
+    else:
+        if _load_video_manifest(job_id) is None:
+            return jsonify({"error": "video not found"}), 404
+        (OUTPUT_DIR / job_id / LOCAL_DELETED_MARKER).write_text(
+            json.dumps({"deleted_at": _utc_now_iso()}), encoding="utf-8",
+        )
+    return jsonify({"id": job_id, "deleted": True}), 200
+
+
 @app.get("/api/videos/<job_id>/download")
 def video_download(job_id: str):
     user_id, denied = _authorized_job(job_id)
@@ -2336,7 +2379,7 @@ def video_download(job_id: str):
         if not download_url:
             return jsonify({"error": "Video export is temporarily unavailable."}), 503
     else:
-        if not re.fullmatch(r"[0-9a-f]{12}", job_id) or not (OUTPUT_DIR / job_id / "final.mp4").is_file():
+        if not re.fullmatch(r"[0-9a-f]{12}", job_id) or _locally_deleted(job_id)                 or not (OUTPUT_DIR / job_id / "final.mp4").is_file():
             return jsonify({"error": "video not found"}), 404
         download_url = _signed_media_url(f"/outputs/{job_id}/final.mp4") + "&download=1"
 

@@ -14,7 +14,7 @@ export function LandingFooter() {
       <section className={styles.ctaSection}>
         <div className={`shell ${styles.ctaBand} ${styles.reveal} ${ctaReveal.className}`} ref={ctaReveal.ref}>
           <div><h2>What do you want to understand?</h2><p>Turn the next question on your mind into a visual explanation.</p></div>
-          <div className={styles.ctaAction}><ButtonLink arrow className={styles.ctaButton} ref={ctaRef} to="/app" viewTransition>Open the studio</ButtonLink><small>No card needed · most videos take ~6 min</small></div>
+          <div className={styles.ctaAction}><ButtonLink arrow className={styles.ctaButton} ref={ctaRef} to="/app" viewTransition>Open the studio</ButtonLink><small>No card needed · most videos take ~1 min</small></div>
         </div>
       </section>
       <footer className={styles.footer}>
@@ -26,7 +26,7 @@ export function LandingFooter() {
             <div><h3>Legal & help</h3><Link to="/support">Support</Link><Link to="/privacy">Privacy</Link><Link to="/terms">Terms</Link><Link to="/refunds">Refunds</Link></div>
           </div>
           <div className={styles.legal}><span>© 2026 Explainora</span><span><Link to="/privacy">Privacy</Link> · <Link to="/terms">Terms</Link> · <Link to="/refunds">Refunds</Link></span><span><i />All systems operational</span></div>
-          <div className={`${styles.footerWordmark} ${styles.reveal} ${wordmark.className}`} ref={wordmark.ref}>EXPLAINORA</div>
+          <div className={`${styles.footerWordmark} ${styles.reveal} ${wordmark.className}`} ref={wordmark.ref}><span>EXPLAINORA</span></div>
         </div>
       </footer>
     </>

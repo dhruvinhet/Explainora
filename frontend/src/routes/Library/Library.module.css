@@ -44,7 +44,9 @@
 .shimmer{position:absolute;inset:0;background:linear-gradient(100deg,transparent 20%,rgba(255,255,255,.85) 50%,transparent 80%);transform:translateX(-100%);animation:var(--kf-sweep) 1.8s var(--ease-inout) infinite}
 
 .lcard.working{border-color:var(--accent-a16);cursor:pointer}
-.lcard.working::after{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:var(--accent);z-index:6}
+/* Real render progress on the line between the preview and the title. */
+.card-progress{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--accent-a16);z-index:6;overflow:hidden}
+.card-progress::after{content:'';position:absolute;inset:0;background:var(--accent);transform:scaleX(var(--p,0));transform-origin:left;transition:transform 600ms var(--ease-out)}
 .working-media{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:100%;height:100%;background:var(--surface-muted);position:relative}
 .working-copy{font-size:12px;color:var(--text-secondary)}
 .ring{width:60px;height:60px;border-radius:50%;background:conic-gradient(var(--accent) calc(var(--p,0)*1%),var(--surface-muted) 0);display:grid;place-items:center;position:relative;transition:background 400ms linear}

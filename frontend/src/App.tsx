@@ -29,6 +29,7 @@ function StudioLayout() {
     <>
       <Header
         jobActive={generating}
+        jobId={job?.id ?? ''}
         jobScene={activeScene?.title || job?.detail || 'Creating explanation'}
         jobProgress={Math.max(3, job?.percent ?? 0)}
       />

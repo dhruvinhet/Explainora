@@ -1,7 +1,8 @@
 .nav{position:sticky;top:0;z-index:70;background:rgba(255,255,255,.94);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border-bottom:2px solid var(--text);transition:box-shadow var(--d3) var(--ease-out),background var(--d3) var(--ease-out)}
 .nav.stuck{background:rgba(255,255,255,.98);box-shadow:0 4px 0 var(--brutal-blue)}
-.inner{height:66px;display:flex;align-items:center;gap:var(--s5);transition:height var(--d3) var(--ease-out)}
-.stuck .inner{height:58px}
+/* One fixed height (66px + 2px border = the landing --nav-h): the nav is sticky and in
+   the flow, so a height change while scrolling would move every section under it. */
+.inner{height:66px;display:flex;align-items:center;gap:var(--s5)}
 .desktopNav{margin-left:auto;display:flex;align-items:center;gap:8px}
 .links{display:flex;align-items:center;gap:4px}
 .links>a{height:40px;padding:0 14px;display:flex;align-items:center;border-radius:0;font-size:13.5px;font-weight:700;color:var(--text-secondary);position:relative;transition:color var(--d2) var(--ease-out),background var(--d2) var(--ease-out)}
@@ -19,7 +20,7 @@
   .cta:hover{box-shadow:6px 6px 0 var(--brutal-blue);transform:translate(-1px,-1px)}.cta:hover::before,.mobileCta:hover::before{transform:translateX(460%) skewX(-18deg)}.cta:hover span{transform:translateX(4px)}
 }
 @media(max-width:720px){
-  .inner{height:64px;gap:12px}.stuck .inner{height:58px}.desktopNav{display:none}
+  .inner{gap:12px}.desktopNav{display:none}
   .mobileAccount{display:block;margin-left:auto}.menuButton{margin-left:auto;width:44px;height:44px;border-radius:0;display:grid;place-content:center;gap:6px;border:2px solid var(--text);background:var(--surface);box-shadow:3px 3px 0 var(--brutal-blue);position:relative;z-index:2}
   .mobileAccount+.menuButton{margin-left:8px}
   .menuButton i{display:block;width:18px;height:1.5px;background:var(--text);transition:transform var(--d3) var(--ease-out)}
@@ -36,4 +37,4 @@
 }
 @media(max-width:360px){.inner{--brand-height:27px}}
 @keyframes dock-shine{0%,68%{transform:translateX(0) skewX(-18deg)}88%,100%{transform:translateX(520%) skewX(-18deg)}}
-@media(prefers-reduced-motion:reduce){.nav,.inner,.links>a::after,.menuButton i,.mobileSheet,.cta::before,.mobileCta::before{transition:none}.cta::before,.mobileCta::before,.mobileDock::before{display:none}}
+@media(prefers-reduced-motion:reduce){.nav,.links>a::after,.menuButton i,.mobileSheet,.cta::before,.mobileCta::before{transition:none}.cta::before,.mobileCta::before,.mobileDock::before{display:none}}

@@ -15,6 +15,8 @@ export interface MenuItem {
   /** Renders as a checkable item (menuitemradio) when defined. */
   checked?: boolean
   disabled?: boolean
+  /** A destructive action, shown in the danger colour. */
+  danger?: boolean
 }
 
 interface MenuProps {
@@ -125,7 +127,7 @@ export function Menu({ label, children, items, buttonClassName, align = 'end' }:
             <button
               aria-checked={item.checked === undefined ? undefined : item.checked}
               aria-disabled={item.disabled || undefined}
-              className={styles.item}
+              className={`${styles.item} ${item.danger ? styles.danger : ''}`}
               key={item.label}
               onClick={(event) => {
                 event.preventDefault()

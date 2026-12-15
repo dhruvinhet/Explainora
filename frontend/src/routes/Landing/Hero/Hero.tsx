@@ -72,7 +72,7 @@ export function LandingHero() {
           <div className={styles.actions}>
             <div className={styles.primaryGroup}>
               <ButtonLink arrow className={styles.primary} ref={primaryRef} to="/app" viewTransition>Start explaining</ButtonLink>
-              <small>~6 min · no editing</small>
+              <small>~1 min · no editing</small>
             </div>
             <Button className={styles.secondary} onClick={openVideoDemo} variant="ghost">▶ <span>Watch a 30s demo</span></Button>
           </div>

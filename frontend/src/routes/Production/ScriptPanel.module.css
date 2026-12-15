@@ -1,4 +1,4 @@
-.panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);border-bottom:1px solid var(--border)}
+.panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);border-top:1px solid var(--border)}
 .answer,.script{padding:var(--s5) var(--s6);min-width:0}
 .answer{border-right:1px solid var(--border)}
 .answer h3{margin-top:10px;font-size:18px;letter-spacing:-.02em}

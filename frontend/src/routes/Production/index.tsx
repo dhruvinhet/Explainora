@@ -192,8 +192,6 @@ export function Production() {
             </div>
           )}
 
-          {!failed && job?.script && job.status !== 'done' && <ScriptPanel jobId={job.id} reviewSubmitted={job.reviewSubmitted} script={job.script} />}
-
           {!failed && (
             <div className={styles['prod-body']}>
               <div className={styles.pipeline}>
@@ -268,9 +266,10 @@ export function Production() {
             {job?.status === 'done' && <Button className={styles['btn-ghost']} onClick={() => navigate(`/app/videos/${encodeURIComponent(job.id)}`)} variant="ghost">Open finished video</Button>}
             <Button className={`${styles['btn-ghost']} ${styles.notify}`} variant="ghost">🔔 Notify me</Button>
           </div>
+          {!failed && job?.script && job.status !== 'done' && <ScriptPanel jobId={job.id} reviewSubmitted={job.reviewSubmitted} script={job.script} />}
           <div className={styles['safe-note']}>
             <span className={styles['status-dot']} />
-            <span>Your video is saved automatically — you can leave this page. Most videos finish in about 6 minutes.</span>
+            <span>Your video is saved automatically — you can leave this page. Most videos finish in about a minute.</span>
             <span className={styles['tab-title']}>tab title: “{displayPercent}% · Explainora”</span>
           </div>
         </div>

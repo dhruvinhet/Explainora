@@ -417,6 +417,14 @@ export async function listVideos(query: LibraryQuery = {}, signal?: AbortSignal)
   return { videos: raw.videos, total: raw.total, nextOffset: raw.next_offset ?? null }
 }
 
+/**
+ * Delete one of the caller's videos. It is hidden from them (the server keeps
+ * the record and files) and the plan's usage count does not change.
+ */
+export function deleteVideo(id: string) {
+  return apiRequest<{ id: string; deleted: boolean }>(`/videos/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 export function getVideo(id: string): Promise<VideoDetail> {
   return apiRequest<VideoDetail>(`/videos/${encodeURIComponent(id)}`)
 }
